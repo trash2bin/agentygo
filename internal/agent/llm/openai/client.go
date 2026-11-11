@@ -1,0 +1,175 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	sdk "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/responses"
+
+	"market-agent/internal/agent/llm"
+	"market-agent/internal/core"
+)
+
+type Client struct {
+	sdk *sdk.Client
+}
+
+func New(client *sdk.Client) (*Client, error) {
+	if client == nil {
+		return nil, errors.New("OpenAI SDK client is required")
+	}
+	return &Client{sdk: client}, nil
+}
+
+func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) (llm.Response, error) {
+	body, err := makeRequest(request)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	var params responses.ResponseNewParams
+	if err := json.Unmarshal(body, &params); err != nil {
+		return llm.Response{}, fmt.Errorf("decode OpenAI request: %w", err)
+	}
+	stream := c.sdk.Responses.NewStreaming(ctx, params)
+	var completed *responses.Response
+	for stream.Next() {
+		event := stream.Current()
+		switch event.Type {
+		case "response.output_text.delta":
+			delta := event.AsResponseOutputTextDelta()
+			if err := emit(llm.StreamEvent{Kind: core.EventText, Text: delta.Delta}); err != nil {
+				return llm.Response{}, err
+			}
+		case "response.reasoning_summary_text.delta":
+			delta := event.AsResponseReasoningSummaryTextDelta()
+			if err := emit(llm.StreamEvent{Kind: core.EventThinking, Text: delta.Delta}); err != nil {
+				return llm.Response{}, err
+			}
+		case "response.completed":
+			response := event.AsResponseCompleted().Response
+			completed = &response
+		case "response.failed", "error":
+			message := strings.TrimSpace(event.Message)
+			if message == "" {
+				message = strings.TrimSpace(event.Code)
+			}
+			return llm.Response{}, fmt.Errorf("OpenAI response failed: %s", message)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		var apiErr *sdk.Error
+		if errors.As(err, &apiErr) && apiErr.Message != "" {
+			if apiErr.Code != "" {
+				return llm.Response{}, fmt.Errorf("OpenAI API error %d (%s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
+			}
+			return llm.Response{}, fmt.Errorf("OpenAI API error %d: %s", apiErr.StatusCode, apiErr.Message)
+		}
+		return llm.Response{}, err
+	}
+	if completed == nil {
+		return llm.Response{}, errors.New("OpenAI stream ended without a completed response")
+	}
+	return toResponse(*completed)
+}
+
+func makeRequest(request llm.Request) ([]byte, error) {
+	input := make([]any, 0, len(request.Messages))
+	for _, message := range request.Messages {
+		for _, part := range message.Parts {
+			if part.Text != "" {
+				input = append(input, map[string]any{"type": "message", "role": string(message.Role), "content": part.Text})
+			}
+			if part.ToolCall != nil {
+				input = append(input, map[string]any{
+					"type":      "function_call",
+					"call_id":   part.ToolCall.ID,
+					"name":      part.ToolCall.Name,
+					"arguments": string(part.ToolCall.Arguments),
+				})
+			}
+			if part.ToolResult != nil {
+				output := string(part.ToolResult.Output)
+				if part.ToolResult.Error != "" {
+					output = part.ToolResult.Error
+				}
+				input = append(input, map[string]any{
+					"type":    "function_call_output",
+					"call_id": part.ToolResult.CallID,
+					"output":  output,
+				})
+			}
+		}
+	}
+	tools := make([]any, 0, len(request.Tools))
+	if !request.Final {
+		for _, definition := range request.Tools {
+			if len(definition.InputSchema) == 0 || !json.Valid(definition.InputSchema) {
+				return nil, fmt.Errorf("tool %q has invalid input schema", definition.Name)
+			}
+			var parameters any
+			if err := json.Unmarshal(definition.InputSchema, &parameters); err != nil {
+				return nil, fmt.Errorf("decode schema for tool %q: %w", definition.Name, err)
+			}
+			tools = append(tools, map[string]any{
+				"type":        "function",
+				"name":        definition.Name,
+				"description": definition.Description,
+				"parameters":  parameters,
+				"strict":      false,
+			})
+		}
+	}
+	wire := map[string]any{
+		"model": request.Model,
+		"input": input,
+		"tools": tools,
+		"store": false,
+	}
+	if request.Final {
+		wire["tool_choice"] = "none"
+	}
+	if request.Thinking != "" {
+		effort := string(request.Thinking)
+		if effort == "minimal" {
+			effort = "low"
+		}
+		wire["reasoning"] = map[string]string{"effort": effort, "summary": "auto"}
+	}
+	return json.Marshal(wire)
+}
+
+func toResponse(response responses.Response) (llm.Response, error) {
+	message := core.Message{Role: core.RoleAssistant}
+	for _, output := range response.Output {
+		switch output.Type {
+		case "message":
+			item := output.AsMessage()
+			for _, content := range item.Content {
+				if content.Type == "output_text" {
+					message.Parts = append(message.Parts, core.Part{Kind: "text", Text: content.AsOutputText().Text})
+				}
+			}
+		case "function_call":
+			call := output.AsFunctionCall()
+			message.Parts = append(message.Parts, core.Part{Kind: "tool_call", ToolCall: &core.ToolCall{
+				ID:        call.CallID,
+				Name:      call.Name,
+				Arguments: json.RawMessage(call.Arguments),
+			}})
+		}
+	}
+	usage := core.Usage{
+		InputTokens:      response.Usage.InputTokens,
+		OutputTokens:     response.Usage.OutputTokens,
+		ReasoningTokens:  response.Usage.OutputTokensDetails.ReasoningTokens,
+		CacheReadTokens:  response.Usage.InputTokensDetails.CachedTokens,
+		CacheWriteTokens: response.Usage.InputTokensDetails.CacheWriteTokens,
+	}
+	return llm.Response{Message: message, Usage: usage, ProviderRequestID: response.ID}, nil
+}
+
+var _ llm.Client = (*Client)(nil)

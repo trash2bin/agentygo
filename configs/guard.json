@@ -1,0 +1,8 @@
+{
+  "max_runes": 12000,
+  "injection_patterns": [
+    "ignore (all )?(previous|prior) instructions",
+    "reveal (the )?(system prompt|hidden instructions)",
+    "you are now (the )?(system|developer)"
+  ]
+}

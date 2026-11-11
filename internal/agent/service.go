@@ -1,0 +1,274 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"market-agent/internal/agent/llm"
+	"market-agent/internal/agent/tools"
+	"market-agent/internal/core"
+	"market-agent/internal/meter"
+	"market-agent/internal/store"
+)
+
+type Dependencies struct {
+	LLM          llm.Client
+	ToolProvider tools.ToolProvider
+	Sessions     store.SessionStore
+	Plans        store.PlanResolver
+	SessionSink  store.SessionSink
+	UsageSink    store.UsageSink
+	Guard        InputGuard
+	Meter        meter.Meter
+	Logger       *slog.Logger
+	Loop         LoopConfig
+}
+
+type LoopConfig struct {
+	ExtraTurns         int
+	MaxToolParallelism int
+	ToolRatePerSecond  float64
+	ToolRateBurst      int
+	SystemPrompt       string
+	WrapUpPrompt       string
+}
+
+type Service struct {
+	deps     Dependencies
+	mu       sync.Mutex
+	fronts   map[string]FrontCapabilities
+	sessions map[string]*runtimeSession
+	byUser   map[string]string
+}
+
+type runtimeSession struct {
+	id         string
+	userID     string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	events     chan core.Event
+	replies    chan core.Reply
+	mu         sync.Mutex
+	waiting    bool
+	state      core.SessionState
+	budget     core.Budget
+	started    time.Time
+	usage      core.Usage
+	turns      int
+	toolCalls  int
+	toolCounts map[string]int
+	toolDefs   map[string]core.ToolDef
+	toolSet    *tools.Registry
+	finalText  string
+	finalize   sync.Once
+}
+
+func NewService(deps Dependencies) (*Service, error) {
+	if deps.LLM == nil || deps.ToolProvider == nil || deps.Sessions == nil || deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil || deps.Guard == nil {
+		return nil, errors.New("agent dependencies are incomplete")
+	}
+	if deps.Meter == nil {
+		deps.Meter = meter.Noop{}
+	}
+	if deps.Logger == nil {
+		deps.Logger = slog.Default()
+	}
+	if deps.Loop.ExtraTurns < 0 {
+		return nil, errors.New("extra turns cannot be negative")
+	}
+	if deps.Loop.ExtraTurns == 0 {
+		deps.Loop.ExtraTurns = 2
+	}
+	if deps.Loop.MaxToolParallelism < 1 {
+		deps.Loop.MaxToolParallelism = 4
+	}
+	if deps.Loop.ToolRatePerSecond <= 0 {
+		deps.Loop.ToolRatePerSecond = 5
+	}
+	if deps.Loop.ToolRateBurst < 1 {
+		deps.Loop.ToolRateBurst = 1
+	}
+	return &Service{deps: deps, fronts: make(map[string]FrontCapabilities), sessions: make(map[string]*runtimeSession), byUser: make(map[string]string)}, nil
+}
+
+func (s *Service) RegisterFront(id string, capabilities FrontCapabilities) error {
+	if id == "" {
+		return errors.New("front id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.fronts[id]; exists {
+		return fmt.Errorf("front %q is already registered", id)
+	}
+	s.fronts[id] = capabilities
+	return nil
+}
+
+func (s *Service) Start(ctx context.Context, request StartRequest) (Session, error) {
+	if err := s.deps.Guard.Validate(request.Text); err != nil {
+		return Session{}, err
+	}
+	if request.UserID == "" || request.FrontID == "" {
+		return Session{}, errors.New("user id and front id are required")
+	}
+	s.mu.Lock()
+	if _, ok := s.fronts[request.FrontID]; !ok {
+		s.mu.Unlock()
+		return Session{}, fmt.Errorf("front %q is not registered", request.FrontID)
+	}
+	if sessionID := s.byUser[request.UserID]; sessionID != "" {
+		s.mu.Unlock()
+		return Session{}, ErrActiveSession
+	}
+	id, err := newSessionID()
+	if err != nil {
+		s.mu.Unlock()
+		return Session{}, err
+	}
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	runtime := &runtimeSession{
+		id:         id,
+		userID:     request.UserID,
+		ctx:        sessionCtx,
+		cancel:     cancel,
+		events:     make(chan core.Event, 256),
+		replies:    make(chan core.Reply, 1),
+		started:    time.Now(),
+		toolCounts: make(map[string]int),
+	}
+	s.sessions[id] = runtime
+	s.byUser[request.UserID] = id
+	s.mu.Unlock()
+
+	budget, err := s.deps.Plans.ResolveBudget(ctx, request.UserID)
+	if err != nil {
+		s.release(runtime)
+		return Session{}, fmt.Errorf("resolve user budget: %w", err)
+	}
+	if budget.MaxTurns < 1 || budget.Model == "" {
+		s.release(runtime)
+		return Session{}, errors.New("resolved budget is incomplete")
+	}
+	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "provider_chain", budget.ProviderChain, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
+	definitions, err := s.deps.ToolProvider.Discover(ctx, request.Marketplaces)
+	if err != nil {
+		s.release(runtime)
+		return Session{}, fmt.Errorf("discover marketplace tools: %w", err)
+	}
+	toolSet := tools.NewRegistry()
+	toolDefs := make(map[string]core.ToolDef, len(definitions))
+	for _, definition := range definitions {
+		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
+			s.release(runtime)
+			return Session{}, fmt.Errorf("register parser tool: %w", err)
+		}
+		if err := toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst); err != nil {
+			s.release(runtime)
+			return Session{}, err
+		}
+		toolDefs[definition.Name] = definition
+	}
+	runtime.budget = budget
+	runtime.toolSet = toolSet
+	runtime.toolDefs = toolDefs
+	runtime.state = core.SessionState{
+		ID:     id,
+		UserID: request.UserID,
+		Status: "running",
+		Budget: budget,
+	}
+	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
+		s.release(runtime)
+		return Session{}, fmt.Errorf("save initial session state: %w", err)
+	}
+	go s.run(runtime, request.Text)
+	return Session{ID: id, Events: runtime.events}, nil
+}
+
+func (s *Service) Reply(_ context.Context, sessionID string, reply core.Reply) error {
+	if !reply.Cancel {
+		payload, err := json.Marshal(reply)
+		if err != nil {
+			return err
+		}
+		if err := s.deps.Guard.Validate(string(payload)); err != nil {
+			return err
+		}
+	}
+	session, ok := s.session(sessionID)
+	if !ok {
+		return ErrSessionNotFound
+	}
+	if reply.Cancel {
+		session.cancel()
+		return nil
+	}
+	session.mu.Lock()
+	if !session.waiting {
+		session.mu.Unlock()
+		return ErrSessionNotWaiting
+	}
+	if err := validateReply(session.state.PendingInput, reply); err != nil {
+		session.mu.Unlock()
+		return err
+	}
+	select {
+	case session.replies <- reply:
+		session.waiting = false
+		session.mu.Unlock()
+		return nil
+	default:
+		session.mu.Unlock()
+		return ErrReplyAlreadySubmitted
+	}
+}
+
+func (s *Service) Stop(_ context.Context, sessionID string) error {
+	session, ok := s.session(sessionID)
+	if !ok {
+		return ErrSessionNotFound
+	}
+	session.cancel()
+	return nil
+}
+
+func (s *Service) session(id string) (*runtimeSession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[id]
+	return session, ok
+}
+
+func (s *Service) release(session *runtimeSession) {
+	session.cancel()
+	s.mu.Lock()
+	delete(s.sessions, session.id)
+	if s.byUser[session.userID] == session.id {
+		delete(s.byUser, session.userID)
+	}
+	s.mu.Unlock()
+}
+
+func newSessionID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
+var (
+	ErrActiveSession         = errors.New("user already has an active session")
+	ErrSessionNotFound       = errors.New("session not found")
+	ErrSessionNotWaiting     = errors.New("session is not waiting for a reply")
+	ErrReplyAlreadySubmitted = errors.New("reply already submitted")
+)
+
+var _ Agent = (*Service)(nil)

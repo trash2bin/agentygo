@@ -1,0 +1,179 @@
+{
+  "models": {
+    "nvidia/nemotron-3.5-lightning-30b-a3b": {
+      "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "provider": "nvidia",
+      "pool": "free",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high", "max"]
+      },
+      "pricing": {
+        "input_per_million": 0,
+        "output_per_million": 0,
+        "cache_read_per_million": 0,
+        "cache_write_per_million": 0,
+        "reasoning_per_million": 0
+      }
+    },
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": {
+      "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "provider": "nvidia",
+      "pool": "free",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high", "max"]
+      },
+      "pricing": {
+        "input_per_million": 0,
+        "output_per_million": 0,
+        "cache_read_per_million": 0,
+        "cache_write_per_million": 0,
+        "reasoning_per_million": 0
+      }
+    },
+    "gpt-6-luna": {
+      "id": "gpt-6-luna",
+      "provider": "openai",
+      "pool": "paid",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high", "max"]
+      },
+      "pricing": {
+        "input_per_million": 0.10,
+        "output_per_million": 0.50,
+        "cache_read_per_million": 0.01,
+        "cache_write_per_million": 0.125,
+        "reasoning_per_million": 0.50
+      }
+    },
+    "gpt-6.1-terra": {
+      "id": "gpt-6.1-terra",
+      "provider": "openai",
+      "pool": "paid",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high", "max"]
+      },
+      "pricing": {
+        "input_per_million": 1.0,
+        "output_per_million": 5.0,
+        "cache_read_per_million": 0.05,
+        "cache_write_per_million": 1.25,
+        "reasoning_per_million": 5.0
+      }
+    },
+    "claude-fable-5-2": {
+      "id": "claude-fable-5-2",
+      "provider": "anthropic",
+      "pool": "paid",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high", "max"]
+      },
+      "pricing": {
+        "input_per_million": 8.0,
+        "output_per_million": 40.0,
+        "cache_read_per_million": 0.8,
+        "cache_write_per_million": 10.0,
+        "reasoning_per_million": 40.0
+      }
+    },
+    "openai/gpt-6-luna": {
+      "id": "openai/gpt-6-luna",
+      "provider": "polza",
+      "pool": "paid",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "medium", "high"]
+      },
+      "pricing": {
+        "input_per_million": 0.07147305,
+        "output_per_million": 0.35736524,
+        "cache_read_per_million": 0.0071473,
+        "cache_write_per_million": 0.08934131,
+        "reasoning_per_million": 0.35736524
+      }
+    },
+    "xiaomi/mimo-v2.6-flash": {
+      "id": "xiaomi/mimo-v2.6-flash",
+      "provider": "polza",
+      "pool": "paid",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": []
+      },
+      "pricing": {
+        "input_per_million": 0.09860858,
+        "output_per_million": 0.39455545,
+        "cache_read_per_million": 0.09860858,
+        "cache_write_per_million": 0.09860858,
+        "reasoning_per_million": 0.39455545
+      }
+    }
+  },
+  "providers": {
+    "openai": {
+      "name": "openai",
+      "pool": "paid",
+      "retries": 3,
+      "timeout_ms": 120000,
+      "rate_per_second": 5,
+      "burst": 2,
+      "error_patterns": [
+        {"pattern": "429|rate limit", "wait": "1m"},
+        {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"}
+      ]
+    },
+    "anthropic": {
+      "name": "anthropic",
+      "pool": "paid",
+      "retries": 3,
+      "timeout_ms": 120000,
+      "rate_per_second": 5,
+      "burst": 2,
+      "error_patterns": [
+        {"pattern": "429|rate limit", "wait": "1m"},
+        {"pattern": "401|unauthorized|invalid x-api-key|authentication", "wait": "until_tomorrow"}
+      ]
+    },
+    "polza": {
+      "name": "polza",
+      "pool": "paid",
+      "retries": 1,
+      "timeout_ms": 60000,
+      "rate_per_second": 1,
+      "burst": 1,
+      "error_patterns": [
+        {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"},
+        {"pattern": "402|insufficient balance", "wait": "until_tomorrow"},
+        {"pattern": "429|rate limit", "wait": "1m"}
+      ]
+    },
+    "nvidia": {
+      "name": "nvidia",
+      "pool": "free",
+      "retries": 1,
+      "timeout_ms": 30000,
+      "rate_per_second": 0.5,
+      "burst": 1,
+      "serialize_requests": true,
+      "error_patterns": [
+        {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"},
+        {"pattern": "429|rate limit|too many requests", "wait": "1m"}
+      ]
+    }
+  },
+  "provider_chains": {
+    "free": ["nvidia"],
+    "paid": ["polza"]
+  }
+}

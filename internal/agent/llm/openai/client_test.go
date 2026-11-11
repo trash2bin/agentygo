@@ -1,0 +1,91 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	sdk "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+
+	"market-agent/internal/agent/llm"
+	"market-agent/internal/core"
+)
+
+func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
+	var gotRequest map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotRequest); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"logprobs\":[]}\n\n")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":20,\"cache_write_tokens\":0,\"cache_write_tokens_details\":{}},\"output_tokens\":10,\"output_tokens_details\":{\"reasoning_tokens\":4},\"total_tokens\":110}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chunks []llm.StreamEvent
+	response, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+		Thinking: core.ThinkingMedium,
+		Final:    true,
+	}, func(event llm.StreamEvent) error {
+		chunks = append(chunks, event)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) != 1 || chunks[0].Kind != core.EventText || chunks[0].Text != "Hello" {
+		t.Fatalf("stream chunks = %+v", chunks)
+	}
+	if response.ProviderRequestID != "resp_1" || response.Usage.CacheReadTokens != 20 || response.Usage.ReasoningTokens != 4 {
+		t.Fatalf("response = %+v", response)
+	}
+	if gotRequest["tool_choice"] != "none" || gotRequest["store"] != false {
+		t.Fatalf("request did not disable tools/storage: %+v", gotRequest)
+	}
+	input := gotRequest["input"].([]any)
+	if input[0].(map[string]any)["type"] != "message" {
+		t.Fatalf("input message type missing: %+v", input[0])
+	}
+	if gotRequest["tools"] == nil || len(gotRequest["tools"].([]any)) != 0 {
+		t.Fatalf("final request tools = %#v", gotRequest["tools"])
+	}
+	if !strings.Contains(fmt.Sprint(gotRequest["reasoning"]), "medium") {
+		t.Fatalf("reasoning level missing from request: %+v", gotRequest)
+	}
+}
+
+func TestResponsesAPIErrorIncludesProviderMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"unsupported parameter reasoning.effort","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_parameter"}}`)
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "xiaomi/mimo-v2.6-flash",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "unsupported parameter reasoning.effort") {
+		t.Fatalf("error = %v", err)
+	}
+}
