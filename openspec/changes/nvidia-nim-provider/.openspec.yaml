@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-11-11
+goal: Подключить две hosted Nemotron-модели к бесплатной цепочке и проверить
+  реальный SSE, reasoning, tool calls и usage

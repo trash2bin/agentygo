@@ -1,0 +1,33 @@
+# Spec Delta
+
+## Purpose
+
+Allows a session to continue with an alternate model on the same provider when a model-specific error prevents the selected model from answering.
+
+## ADDED Requirements
+
+### Requirement: Ordered model fallback
+
+The system SHALL try the selected model first, then configured fallback models in order, using the session's provider chain. It SHALL advance to the next model after retries are exhausted for a model-specific error that does not place the provider in cooldown.
+
+#### Scenario: Restricted model falls back on the same provider
+
+- **GIVEN** a session selects a restricted model and configures an allowed fallback model on the same provider
+- **WHEN** the selected model returns an access error without putting the provider in cooldown
+- **THEN** the system attempts the fallback model through that provider and may complete the request
+
+#### Scenario: Provider cooldown skips its remaining models
+
+- **GIVEN** a model attempt places its provider in cooldown
+- **WHEN** the router considers later fallback models on that provider
+- **THEN** it skips those attempts until the cooldown expires
+
+### Requirement: Model fallback attempts are accounted separately
+
+The system SHALL record each attempted model with its provider, attempt number, latency, usage, cost, and error, using that model's configured pricing.
+
+#### Scenario: Failed primary and successful fallback are recorded
+
+- **GIVEN** a primary model fails and a fallback model succeeds
+- **WHEN** the router completes the request
+- **THEN** usage records identify both models and the successful response reports the fallback model's usage and cost
