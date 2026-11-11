@@ -16,7 +16,7 @@ For Lightning 30B, map the four configured thinking levels to `reasoning_budget`
 
 ### D3. Free-only default chain
 
-Use Super VL 120B as the default model and Lightning 30B as its model fallback. Both are registered with zero hosted-endpoint prices. The free chain tries NVIDIA before paid Polza, as required by the LLM abstraction. Polza is registered only when `POLZA_API_KEY` is configured; startup requires the NVIDIA key because NVIDIA is the configured default provider. The NVIDIA provider uses `serialize_requests: true`, one request per two seconds, a one-request burst, a 30-second timeout, and no provider retry; generic model errors can proceed to the other configured model, while 429 errors cool down the shared NVIDIA provider. Live testing showed 120B returning in 1–4 seconds, while 30B returned a tool-call error once and then timed out at 60 seconds, so the default uses 120B until 30B's hosted endpoint is verified healthy.
+Use Super VL 120B as the default model and Lightning 30B as its model fallback. Both are registered with zero hosted-endpoint prices. The free chain tries NVIDIA before paid Polza, as required by the LLM abstraction. Polza is registered only when `POLZA_API_KEY` is configured; startup requires the NVIDIA key because NVIDIA is the configured default provider. The NVIDIA provider uses `serialize_requests: true`, one request per two seconds, a one-request burst, a 30-second timeout (`timeout_ms: 30000` in `configs/models.json`), and no provider retry; generic model errors can proceed to the other configured model, while 429 errors cool down the shared NVIDIA provider. Live testing before that limit was applied showed 120B returning in 1–4 seconds, while 30B returned a tool-call error once and then hit the pre-limit 60-second timeout, so the default uses 120B until 30B's hosted endpoint is verified healthy.
 
 ### D4. Keep key configuration external
 
@@ -30,4 +30,4 @@ Hosted endpoint Super VL accepts images and video, but the agent's `core.Message
 
 - Hosted free endpoints may throttle, queue, or be temporarily unavailable. The configured request limiter is deliberately conservative; actual account/model limits remain controlled by NVIDIA.
 - Reasoning tokens may be included inside completion token usage; project cost remains zero for these hosted free endpoints.
-- A slow 120B fallback can consume the full provider timeout. The two-minute total ceiling is bounded by the existing router timeout.
+- A slow 120B fallback can consume the full provider timeout: every attempt is bounded by the provider's `timeout_ms` from the registry (NVIDIA currently 30000 ms; the pre-limit live tests ran with 60000 ms per attempt). The earlier two-minute total ceiling described the pre-limit configuration, not the current one.
