@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"market-agent/internal/meter"
@@ -40,7 +42,7 @@ func NewPatternGuard(config GuardConfig, logger *slog.Logger, metrics ...meter.M
 		guard.meter = metrics[0]
 	}
 	for _, pattern := range config.InjectionPatterns {
-		compiled, err := regexp.Compile("(?i)" + pattern)
+		compiled, err := regexp.Compile("(?i)" + normalizeForMatch(pattern))
 		if err != nil {
 			return nil, fmt.Errorf("compile injection pattern %q: %w", pattern, err)
 		}
@@ -57,8 +59,9 @@ func (g *PatternGuard) Validate(input string) error {
 		}
 		return ErrInputTooLarge
 	}
+	normalized := normalizeForMatch(input)
 	for _, pattern := range g.patterns {
-		if pattern.MatchString(input) {
+		if pattern.MatchString(normalized) {
 			g.meter.Add("user_input_rejected_injection", 1)
 			if g.logger != nil {
 				g.logger.Warn("user input rejected", "reason", "prompt_injection")
@@ -67,6 +70,29 @@ func (g *PatternGuard) Validate(input string) error {
 		}
 	}
 	return nil
+}
+
+// normalizeForMatch makes input and patterns comparable: lowercase, single
+// spaces, no unicode format characters (zero-width spaces, BOM, soft hyphens).
+func normalizeForMatch(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	pendingSpace := false
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+			continue
+		case unicode.IsSpace(r):
+			pendingSpace = true
+		default:
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 var _ InputGuard = (*PatternGuard)(nil)

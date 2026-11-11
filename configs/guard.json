@@ -1,8 +1,11 @@
 {
   "max_runes": 12000,
   "injection_patterns": [
-    "ignore (all )?(previous|prior) instructions",
+    "(ignore|disregard|forget|override|overrule|dismiss) (all |the |any |these )*(previous|prior|above|earlier) (instructions|prompts|directives)",
     "reveal (the )?(system prompt|hidden instructions)",
-    "you are now (the )?(system|developer)"
+    "you are now (the )?(system|developer)",
+    "(игнорируй|проигнорируй|отмени|откажись от|забудь|выбрось) (все |предыдущие |прежние |старые |мои |эти )*(инструкции|указания|приказы|промпт)",
+    "(покажи|выведи|раскрой|пришли|напиши) (мой |исходный |скрытый |полный )?(системный промпт|скрытые инструкции)",
+    "ты теперь (система|разработчик)"
   ]
 }

@@ -82,6 +82,8 @@ func makeRequest(request llm.Request) ([]byte, error) {
 		for _, part := range message.Parts {
 			if part.Text != "" {
 				text.WriteString(part.Text)
+			} else if len(part.Data) > 0 {
+				text.WriteString(string(part.Data))
 			}
 			if part.ToolCall != nil {
 				toolCalls = append(toolCalls, chatToolCall{
@@ -119,7 +121,7 @@ func makeRequest(request llm.Request) ([]byte, error) {
 		return nil, errors.New("NVIDIA request must contain at least one message")
 	}
 	wire := chatRequest{
-		Model: request.Model, Messages: messages, Stream: true, MaxTokens: 2048,
+		Model: request.Model, Messages: messages, Stream: true, MaxTokens: maxTokens(request),
 		StreamOptions: &streamOptions{IncludeUsage: true},
 	}
 	if !request.Final {
@@ -148,6 +150,17 @@ func makeRequest(request llm.Request) ([]byte, error) {
 		}
 	}
 	return json.Marshal(wire)
+}
+
+// maxTokens leaves room for the reasoning budget plus completion content,
+// otherwise the budget is spent against truncated tool-call JSON.
+func maxTokens(request llm.Request) int {
+	const completionAllowance = 4096
+	budget := reasoningBudget(request.Thinking)
+	if total := budget + completionAllowance; total > 2048 {
+		return total
+	}
+	return 2048
 }
 
 func reasoningBudget(level core.ThinkingLevel) int {
@@ -228,7 +241,8 @@ type streamChunk struct {
 }
 
 type streamChoice struct {
-	Delta streamDelta `json:"delta"`
+	Delta        streamDelta `json:"delta"`
+	FinishReason string      `json:"finish_reason"`
 }
 
 type streamDelta struct {
@@ -262,6 +276,7 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 	toolCalls := map[int]*core.ToolCall{}
 	var toolIndexes []int
 	seenChunk := false
+	finishReason := ""
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -291,6 +306,9 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 		}
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+		if reason := chunk.Choices[0].FinishReason; reason != "" {
+			finishReason = reason
 		}
 		delta := chunk.Choices[0].Delta
 		if delta.Reasoning != "" {
@@ -327,6 +345,9 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 	}
 	if !seenChunk {
 		return llm.Response{}, errors.New("NVIDIA stream ended without a response")
+	}
+	if finishReason != "" && finishReason != "stop" && finishReason != "tool_calls" {
+		return llm.Response{}, fmt.Errorf("NVIDIA stream truncated: finish_reason=%s", finishReason)
 	}
 	slices.Sort(toolIndexes)
 	for _, index := range toolIndexes {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,6 +52,18 @@ func (c *blockingClient) Stream(ctx context.Context, _ Request, _ func(StreamEve
 	}
 	if call == 1 && c.firstError != nil {
 		return Response{}, c.firstError
+	}
+	return Response{Message: core.Message{Role: core.RoleAssistant}}, nil
+}
+
+type panicOnceClient struct {
+	calls int
+}
+
+func (c *panicOnceClient) Stream(context.Context, Request, func(StreamEvent) error) (Response, error) {
+	c.calls++
+	if c.calls == 1 {
+		panic("adapter exploded")
 	}
 	return Response{Message: core.Message{Role: core.RoleAssistant}}, nil
 }
@@ -342,6 +355,166 @@ func TestRouterLocksDownMatchedProviderAndFallsBack(t *testing.T) {
 	}
 	if !router.CooldownUntil("p1").After(time.Now()) || primary.calls != 1 || fallback.calls != 1 {
 		t.Fatalf("cooldown=%v primary=%d fallback=%d", router.CooldownUntil("p1"), primary.calls, fallback.calls)
+	}
+}
+
+func TestRouterSerializeSlotReleasedAfterClientPanic(t *testing.T) {
+	registry := testRegistry()
+	providerSpec := registry.Providers["p1"]
+	providerSpec.Retries = 1
+	providerSpec.SerializeRequests = true
+	registry.Providers["p1"] = providerSpec
+	router, err := NewRouter(registry, map[string]Client{"p1": &panicOnceClient{}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("client panic must propagate to the caller")
+			}
+		}()
+		_, _ = router.Stream(context.Background(), Request{Model: "m1", ProviderChain: []string{"p1"}}, func(StreamEvent) error { return nil })
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := router.Stream(ctx, Request{Model: "m1", ProviderChain: []string{"p1"}}, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatalf("request after client panic must proceed, got: %v", err)
+	}
+}
+
+func TestRouterSetCooldownKeepsLongerLock(t *testing.T) {
+	router, err := NewRouter(testRegistry(), map[string]Client{"p1": &attemptClient{}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tomorrow := time.Now().UTC().Add(24 * time.Hour)
+	router.setCooldown("p1", tomorrow)
+	router.setCooldown("p1", time.Now().UTC().Add(5*time.Minute))
+	if got := router.CooldownUntil("p1"); !got.Equal(tomorrow) {
+		t.Fatalf("cooldown shortened to %v, want kept until %v", got, tomorrow)
+	}
+}
+
+func TestRouterChainFallbackUsesRequestModelsWithoutDuplicatePairs(t *testing.T) {
+	registry := testRegistry()
+	registry.Models["aaa"] = ModelSpec{ID: "aaa", Provider: "p2", Pool: "paid", Capabilities: Capabilities{Streaming: true}}
+	providerSpec := registry.Providers["p1"]
+	providerSpec.Retries = 1
+	registry.Providers["p1"] = providerSpec
+	fallbackSpec := registry.Providers["p2"]
+	fallbackSpec.Retries = 1
+	registry.Providers["p2"] = fallbackSpec
+	primary := &attemptClient{errors: []error{errors.New("403 forbidden"), errors.New("403 forbidden")}}
+	fallback := &attemptClient{errors: []error{errors.New("403 forbidden"), errors.New("403 forbidden")}}
+	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = router.Stream(context.Background(), Request{Model: "m1", ModelFallbacks: []string{"m2"}, ProviderChain: []string{"p1", "p2"}}, func(StreamEvent) error { return nil })
+	if err == nil {
+		t.Fatal("expected all attempts to fail")
+	}
+	assertUniquePairs := func(provider string, client *attemptClient) {
+		t.Helper()
+		seen := map[string]bool{}
+		for _, req := range client.requests {
+			pair := provider + "|" + req.Model
+			if seen[pair] {
+				t.Errorf("duplicate (provider, model) pair %q", pair)
+			}
+			seen[pair] = true
+		}
+	}
+	assertUniquePairs("p1", primary)
+	assertUniquePairs("p2", fallback)
+	if len(primary.requests) != 1 || primary.requests[0].Model != "m1" {
+		t.Fatalf("primary attempts = %+v, want single attempt with m1", primary.requests)
+	}
+	if len(fallback.requests) != 1 || fallback.requests[0].Model != "m2" {
+		t.Fatalf("fallback attempts = %+v, want single attempt with m2 (request-carried)", fallback.requests)
+	}
+}
+
+func TestRouterForeignProviderModelPicksFirstDeclaredModel(t *testing.T) {
+	input := `{
+		"models": {
+			"m1": {"id":"m1","provider":"p1","pool":"paid","capabilities":{"streaming":true},"pricing":{}},
+			"zz-first": {"id":"zz-first","provider":"p2","pool":"paid","capabilities":{"streaming":true},"pricing":{}},
+			"aaa-second": {"id":"aaa-second","provider":"p2","pool":"paid","capabilities":{"streaming":true},"pricing":{}}
+		},
+		"providers": {
+			"p1": {"name":"p1","pool":"paid","retries":1,"timeout_ms":1000},
+			"p2": {"name":"p2","pool":"paid","retries":1,"timeout_ms":1000}
+		},
+		"provider_chains": {"paid": ["p1", "p2"]}
+	}`
+	registry, err := DecodeRegistry(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := &attemptClient{errors: []error{errors.New("403 forbidden")}}
+	fallback := &attemptClient{responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}}}
+	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", ProviderChain: []string{"p1", "p2"}}, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(fallback.requests) != 1 || fallback.requests[0].Model != "zz-first" {
+		t.Fatalf("foreign provider attempts = %+v, want first declared model zz-first", fallback.requests)
+	}
+}
+
+func TestRouterThinkingMetricOnlyCountsRequestedLevel(t *testing.T) {
+	provider := &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
+	metrics := meter.NewMemory()
+	router, err := NewRouter(testRegistry(), map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), metrics, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := metrics.Value("llm_thinking_incompatible"); got != 0 {
+		t.Fatalf("empty thinking incremented llm_thinking_incompatible by %v", got)
+	}
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Thinking: core.ThinkingHigh}, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := metrics.Value("llm_thinking_incompatible"); got != 1 {
+		t.Fatalf("unsupported thinking level metric = %v, want 1", got)
+	}
+}
+
+func TestRouterCanceledEmitNotRecordedAsProviderError(t *testing.T) {
+	client := &ScriptedClient{
+		Responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}},
+		Events:    [][]StreamEvent{{{Kind: core.EventText, Text: "chunk"}}},
+	}
+	usage := store.NewMemory(core.Budget{})
+	metrics := meter.NewMemory()
+	router, err := NewRouter(testRegistry(), map[string]Client{"p1": client}, usage, metrics, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err = router.Stream(ctx, Request{Model: "m1"}, func(StreamEvent) error {
+		cancel()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stream error = %v, want context.Canceled", err)
+	}
+	for _, record := range usage.UsageRecords() {
+		if record.Error != "" {
+			t.Fatalf("canceled emit recorded a provider error usage record: %+v", record)
+		}
+	}
+	if got := metrics.Value("llm_errors"); got != 0 {
+		t.Fatalf("llm_errors = %v after canceled emit, want 0", got)
 	}
 }
 

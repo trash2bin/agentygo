@@ -134,6 +134,85 @@ func TestSuperVLUsesReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestMaxTokensCoversReasoningBudget(t *testing.T) {
+	var captured chatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client, err := newClient("test-key", server.URL+"/v1", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+		Thinking: core.ThinkingHigh,
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captured.ReasoningBudget == nil || *captured.ReasoningBudget != 8192 {
+		t.Fatalf("reasoning budget = %+v", captured.ReasoningBudget)
+	}
+	if captured.MaxTokens < *captured.ReasoningBudget+2048 {
+		t.Fatalf("max_tokens %d cannot fit reasoning budget %d plus completion", captured.MaxTokens, *captured.ReasoningBudget)
+	}
+}
+
+func TestStreamRejectsTruncatedFinishReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client, err := newClient("test-key", server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "length") {
+		t.Fatalf("truncated stream error = %v, want finish_reason length surfaced", err)
+	}
+}
+
+func TestDataPartIncludedInWireRequest(t *testing.T) {
+	var captured chatRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client, err := newClient("test-key", server.URL+"/v1", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"answers":[{"question_id":"q1","values":["red"]}]}`
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "data", Data: json.RawMessage(payload)}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.Messages) != 1 || !strings.Contains(fmt.Sprint(captured.Messages[0].Content), "question_id") {
+		t.Fatalf("data part dropped from wire request: %+v", captured.Messages)
+	}
+}
+
 func TestAPIErrorIncludesStatusAndMessage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":{"message":"rate limit exceeded"}}`, http.StatusTooManyRequests)

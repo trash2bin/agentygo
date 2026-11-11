@@ -117,7 +117,8 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	limiter := r.limiters[call.Name]
 	r.mu.RUnlock()
 	if !ok {
-		return core.ToolResult{}, fmt.Errorf("unknown tool %q", call.Name)
+		err := fmt.Errorf("unknown tool %q", call.Name)
+		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
 	if limiter != nil {
 		if err := limiter.Wait(ctx); err != nil {
@@ -196,7 +197,7 @@ func (r *Registry) ExecuteAllWithHook(ctx context.Context, calls []core.ToolCall
 				return nil
 			}
 			started := time.Now()
-			result, _ := r.Execute(ctx, calls[i])
+			result := r.executeCall(ctx, calls[i])
 			results[i] = result
 			if completed != nil {
 				completed(i, result, time.Since(started))
@@ -206,6 +207,21 @@ func (r *Registry) ExecuteAllWithHook(ctx context.Context, calls []core.ToolCall
 	}
 	_ = group.Wait()
 	return results
+}
+
+// executeCall converts panics inside a tool into error results so one bad tool
+// cannot kill the errgroup goroutine and with it the whole process.
+func (r *Registry) executeCall(ctx context.Context, call core.ToolCall) (result core.ToolResult) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = core.ToolResult{CallID: call.ID, Name: call.Name, Error: fmt.Sprintf("panic: %v", recovered)}
+		}
+	}()
+	result, err := r.Execute(ctx, call)
+	if err != nil && result.Error == "" {
+		result.Error = err.Error()
+	}
+	return result
 }
 
 func compileSchema(raw json.RawMessage) (*jsonschema.Schema, error) {

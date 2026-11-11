@@ -103,6 +103,7 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 	}
 	var failures []error
 	attemptNumber := 0
+	seenPairs := map[string]struct{}{}
 	for _, modelID := range modelIDs {
 		selectedModel := r.registry.Models[modelID]
 		chain := append([]string(nil), request.ProviderChain...)
@@ -116,11 +117,16 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 				failures = append(failures, fmt.Errorf("provider %q is not configured", providerName))
 				continue
 			}
-			providerModel, err := r.modelForProvider(providerName, modelID)
+			providerModel, err := r.modelForProvider(providerName, modelID, modelIDs)
 			if err != nil {
 				failures = append(failures, err)
 				continue
 			}
+			pair := providerName + "\x00" + providerModel.ID
+			if _, seen := seenPairs[pair]; seen {
+				continue
+			}
+			seenPairs[pair] = struct{}{}
 			if r.isCoolingDown(providerName) {
 				failures = append(failures, fmt.Errorf("provider %q is in cooldown", providerName))
 				continue
@@ -144,29 +150,54 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 				attemptRequest.Model = providerModel.ID
 				attemptRequest.ModelFallbacks = nil
 				attemptRequest.ProviderChain = nil
-				if !slices.Contains(providerModel.Capabilities.ThinkingLevels, request.Thinking) {
+				if request.Thinking != "" && !slices.Contains(providerModel.Capabilities.ThinkingLevels, request.Thinking) {
 					attemptRequest.Thinking = ""
 					r.meter.Add("llm_thinking_incompatible", 1)
 				}
-				attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(providerSpec.TimeoutMillis)*time.Millisecond)
-				started := r.now()
+				// defer guarantees the serialize slot and attempt context are released even if the client panics;
+				// cooldown is set inside so waiters never observe the slot free before the lock
+				var response Response
+				var callErr error
+				var emitErr error
+				var canceledErr error
 				var firstEvent time.Time
-				response, callErr := client.Stream(attemptCtx, attemptRequest, func(event StreamEvent) error {
-					if firstEvent.IsZero() {
-						firstEvent = r.now()
-					}
-					return emit(event)
-				})
-				cancel()
-				finished := r.now()
+				var finished time.Time
 				var cooldown time.Duration
-				if callErr != nil {
-					cooldown = r.cooldownFor(providerSpec, callErr)
-					if cooldown > 0 {
-						r.setCooldown(providerName, finished.Add(cooldown))
+				started := r.now()
+				func() {
+					defer release()
+					attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(providerSpec.TimeoutMillis)*time.Millisecond)
+					defer cancel()
+					response, callErr = client.Stream(attemptCtx, attemptRequest, func(event StreamEvent) error {
+						if firstEvent.IsZero() {
+							firstEvent = r.now()
+						}
+						if err := emit(event); err != nil {
+							emitErr = err
+							return err
+						}
+						return nil
+					})
+					finished = r.now()
+					// caller-side failure (ctx canceled or emit rejected): not a provider error, no cooldown
+					if callErr != nil && (ctx.Err() != nil || emitErr != nil) {
+						if ctx.Err() != nil {
+							canceledErr = ctx.Err()
+						} else {
+							canceledErr = callErr
+						}
+						return
 					}
+					if callErr != nil {
+						cooldown = r.cooldownFor(providerSpec, callErr)
+						if cooldown > 0 {
+							r.setCooldown(providerName, finished.Add(cooldown))
+						}
+					}
+				}()
+				if canceledErr != nil {
+					return Response{}, canceledErr
 				}
-				release()
 				usage := response.Usage
 				usage.Provider = providerName
 				usage.Model = providerModel.ID
@@ -224,22 +255,31 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 	return Response{}, errors.Join(append([]error{ErrNoProvidersAvailable}, failures...)...)
 }
 
-func (r *Router) modelForProvider(provider, requested string) (ModelSpec, error) {
+func (r *Router) modelForProvider(provider, requested string, candidates []string) (ModelSpec, error) {
 	model := r.registry.Models[requested]
 	if model.Provider == provider {
 		return model, nil
 	}
-	ids := make([]string, 0, len(r.registry.Models))
-	for id, candidate := range r.registry.Models {
-		if candidate.Provider == provider {
-			ids = append(ids, id)
+	// rule: requested model if it belongs to the provider, else first request-carried model for it, else the provider's first declared model (config order; sorted ids for code-built registries)
+	for _, id := range candidates {
+		if candidate := r.registry.Models[id]; candidate.Provider == provider {
+			return candidate, nil
 		}
 	}
-	slices.Sort(ids)
-	if len(ids) == 0 {
-		return ModelSpec{}, fmt.Errorf("provider %q has no configured model", provider)
+	order := r.registry.modelOrder
+	if len(order) == 0 {
+		order = make([]string, 0, len(r.registry.Models))
+		for id := range r.registry.Models {
+			order = append(order, id)
+		}
+		slices.Sort(order)
 	}
-	return r.registry.Models[ids[0]], nil
+	for _, id := range order {
+		if candidate, ok := r.registry.Models[id]; ok && candidate.Provider == provider {
+			return candidate, nil
+		}
+	}
+	return ModelSpec{}, fmt.Errorf("provider %q has no configured model", provider)
 }
 
 func (r *Router) waitRateLimit(ctx context.Context, provider string) error {
@@ -296,7 +336,9 @@ func (r *Router) isCoolingDown(provider string) bool {
 
 func (r *Router) setCooldown(provider string, until time.Time) {
 	r.mu.Lock()
-	r.cooldowns[provider] = until
+	if current, ok := r.cooldowns[provider]; !ok || until.After(current) {
+		r.cooldowns[provider] = until
+	}
 	r.mu.Unlock()
 }
 

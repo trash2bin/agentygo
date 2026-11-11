@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,9 @@ type Registry struct {
 	Models         map[string]ModelSpec    `json:"models"`
 	Providers      map[string]ProviderSpec `json:"providers"`
 	ProviderChains map[string][]string     `json:"provider_chains"`
+
+	// model ids in config declaration order; empty for registries built in code
+	modelOrder []string
 }
 
 type ModelSpec struct {
@@ -68,7 +72,11 @@ func LoadRegistry(path string) (Registry, error) {
 }
 
 func DecodeRegistry(reader io.Reader) (Registry, error) {
-	decoder := json.NewDecoder(reader)
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return Registry{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var registry Registry
 	if err := decoder.Decode(&registry); err != nil {
@@ -80,10 +88,64 @@ func DecodeRegistry(reader io.Reader) (Registry, error) {
 		}
 		return Registry{}, fmt.Errorf("decode model registry: %w", err)
 	}
+	registry.modelOrder, err = declaredModelIDs(data)
+	if err != nil {
+		return Registry{}, fmt.Errorf("decode model registry: %w", err)
+	}
 	if err := registry.Validate(); err != nil {
 		return Registry{}, err
 	}
 	return registry, nil
+}
+
+// declaredModelIDs walks the raw JSON to keep model ids in declaration order (maps lose it).
+func declaredModelIDs(data []byte) ([]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, errors.New("registry JSON must be an object")
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if key == "models" {
+			return objectKeys(dec)
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func objectKeys(dec *json.Decoder) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, errors.New("models must be an object")
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil, errors.New("model key must be a string")
+		}
+		keys = append(keys, key)
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 func (r Registry) Validate() error {
@@ -130,8 +192,14 @@ func (r Registry) Validate() error {
 			if _, err := regexp.Compile(pattern.Pattern); err != nil {
 				return fmt.Errorf("provider %q error pattern %d is invalid: %w", name, i, err)
 			}
-			if _, err := time.ParseDuration(pattern.Wait); err != nil && pattern.Wait != "until_tomorrow" {
-				return fmt.Errorf("provider %q error pattern %d has invalid wait: %w", name, i, err)
+			if pattern.Wait != "until_tomorrow" {
+				wait, err := time.ParseDuration(pattern.Wait)
+				if err != nil {
+					return fmt.Errorf("provider %q error pattern %d has invalid wait: %w", name, i, err)
+				}
+				if wait <= 0 {
+					return fmt.Errorf("provider %q error pattern %d wait must be positive, got %q", name, i, pattern.Wait)
+				}
 			}
 		}
 	}

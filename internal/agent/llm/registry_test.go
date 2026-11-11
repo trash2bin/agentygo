@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -37,5 +38,25 @@ func TestDecodeRegistryRejectsInvalidErrorPatternAndReference(t *testing.T) {
 	input := `{"models":{"m":{"id":"m","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"[","wait":"1s"}]}}}`
 	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil {
 		t.Fatal("invalid regex was accepted")
+	}
+}
+
+func TestDecodeRegistryRejectsNonPositiveWait(t *testing.T) {
+	template := `{"models":{"m":{"id":"m","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"429","wait":"%s"}]}}}`
+	for _, wait := range []string{"-5m", "0s"} {
+		if _, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(template, wait))); err == nil {
+			t.Errorf("negative/zero wait %q was accepted", wait)
+		}
+	}
+}
+
+func TestDecodeRegistryPreservesModelDeclarationOrder(t *testing.T) {
+	input := `{"models":{"zz-first":{"id":"zz-first","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}},"aaa-second":{"id":"aaa-second","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+	registry, err := DecodeRegistry(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(registry.modelOrder) != 2 || registry.modelOrder[0] != "zz-first" || registry.modelOrder[1] != "aaa-second" {
+		t.Fatalf("model declaration order = %v, want [zz-first aaa-second]", registry.modelOrder)
 	}
 }

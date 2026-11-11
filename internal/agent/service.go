@@ -32,6 +32,7 @@ type Dependencies struct {
 }
 
 type LoopConfig struct {
+	// ExtraTurns: -1 = unset (default 2), 0 = extra turns disabled
 	ExtraTurns         int
 	MaxToolParallelism int
 	ToolRatePerSecond  float64
@@ -49,25 +50,26 @@ type Service struct {
 }
 
 type runtimeSession struct {
-	id         string
-	userID     string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	events     chan core.Event
-	replies    chan core.Reply
-	mu         sync.Mutex
-	waiting    bool
-	state      core.SessionState
-	budget     core.Budget
-	started    time.Time
-	usage      core.Usage
-	turns      int
-	toolCalls  int
-	toolCounts map[string]int
-	toolDefs   map[string]core.ToolDef
-	toolSet    *tools.Registry
-	finalText  string
-	finalize   sync.Once
+	id           string
+	userID       string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	events       chan core.Event
+	replies      chan core.Reply
+	mu           sync.Mutex
+	waiting      bool
+	state        core.SessionState
+	budget       core.Budget
+	started      time.Time
+	usage        core.Usage
+	turns        int
+	toolCalls    int
+	toolCounts   map[string]int
+	toolDefs     map[string]core.ToolDef
+	toolSet      *tools.Registry
+	finalText    string
+	finalize     sync.Once
+	eventsClosed bool
 }
 
 func NewService(deps Dependencies) (*Service, error) {
@@ -80,10 +82,10 @@ func NewService(deps Dependencies) (*Service, error) {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
 	}
-	if deps.Loop.ExtraTurns < 0 {
-		return nil, errors.New("extra turns cannot be negative")
+	if deps.Loop.ExtraTurns < -1 {
+		return nil, errors.New("extra turns must be -1 (unset) or non-negative")
 	}
-	if deps.Loop.ExtraTurns == 0 {
+	if deps.Loop.ExtraTurns == -1 {
 		deps.Loop.ExtraTurns = 2
 	}
 	if deps.Loop.MaxToolParallelism < 1 {
@@ -142,6 +144,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		replies:    make(chan core.Reply, 1),
 		started:    time.Now(),
 		toolCounts: make(map[string]int),
+		state:      core.SessionState{ID: id, UserID: request.UserID},
 	}
 	s.sessions[id] = runtime
 	s.byUser[request.UserID] = id
@@ -149,28 +152,31 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 
 	budget, err := s.deps.Plans.ResolveBudget(ctx, request.UserID)
 	if err != nil {
-		s.release(runtime)
-		return Session{}, fmt.Errorf("resolve user budget: %w", err)
+		err = fmt.Errorf("resolve user budget: %w", err)
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
 	}
 	if budget.MaxTurns < 1 || budget.Model == "" {
-		s.release(runtime)
-		return Session{}, errors.New("resolved budget is incomplete")
+		err = errors.New("resolved budget is incomplete")
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
 	}
 	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "provider_chain", budget.ProviderChain, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
 	definitions, err := s.deps.ToolProvider.Discover(ctx, request.Marketplaces)
 	if err != nil {
-		s.release(runtime)
-		return Session{}, fmt.Errorf("discover marketplace tools: %w", err)
+		err = fmt.Errorf("discover marketplace tools: %w", err)
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
 	}
 	toolSet := tools.NewRegistry()
 	toolDefs := make(map[string]core.ToolDef, len(definitions))
 	for _, definition := range definitions {
 		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
-			s.release(runtime)
-			return Session{}, fmt.Errorf("register parser tool: %w", err)
+			s.deps.Logger.Error("register parser tool", "session_id", id, "tool", definition.Name, "error", err)
+			continue
 		}
 		if err := toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst); err != nil {
-			s.release(runtime)
+			s.finalize(runtime, core.SessionFailed, err)
 			return Session{}, err
 		}
 		toolDefs[definition.Name] = definition
@@ -185,8 +191,9 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		Budget: budget,
 	}
 	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
-		s.release(runtime)
-		return Session{}, fmt.Errorf("save initial session state: %w", err)
+		err = fmt.Errorf("save initial session state: %w", err)
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
 	}
 	go s.run(runtime, request.Text)
 	return Session{ID: id, Events: runtime.events}, nil
@@ -212,6 +219,12 @@ func (s *Service) Reply(_ context.Context, sessionID string, reply core.Reply) e
 	}
 	session.mu.Lock()
 	if !session.waiting {
+		if !session.eventsClosed {
+			select {
+			case session.events <- core.Event{SessionID: session.id, Kind: core.EventWarning, Text: "Сессия не ожидает ответа."}:
+			default:
+			}
+		}
 		session.mu.Unlock()
 		return ErrSessionNotWaiting
 	}

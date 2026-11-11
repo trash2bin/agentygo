@@ -35,12 +35,16 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		return llm.Response{}, fmt.Errorf("decode OpenAI request: %w", err)
 	}
 	stream := c.sdk.Responses.NewStreaming(ctx, params)
-	var completed *responses.Response
+	var completed, incomplete *responses.Response
+	partial := core.Message{Role: core.RoleAssistant}
+	calls := map[int64]*core.ToolCall{}
+	var callOrder []int64
 	for stream.Next() {
 		event := stream.Current()
 		switch event.Type {
 		case "response.output_text.delta":
 			delta := event.AsResponseOutputTextDelta()
+			partial.Parts = append(partial.Parts, core.Part{Kind: "text", Text: delta.Delta})
 			if err := emit(llm.StreamEvent{Kind: core.EventText, Text: delta.Delta}); err != nil {
 				return llm.Response{}, err
 			}
@@ -49,9 +53,36 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 			if err := emit(llm.StreamEvent{Kind: core.EventThinking, Text: delta.Delta}); err != nil {
 				return llm.Response{}, err
 			}
+		case "response.output_item.added":
+			item := event.AsResponseOutputItemAdded()
+			if item.Item.Type == "function_call" {
+				call := item.Item.AsFunctionCall()
+				calls[item.OutputIndex] = &core.ToolCall{ID: call.CallID, Name: call.Name}
+				callOrder = append(callOrder, item.OutputIndex)
+			}
+		case "response.function_call_arguments.delta":
+			delta := event.AsResponseFunctionCallArgumentsDelta()
+			call := calls[delta.OutputIndex]
+			if call == nil {
+				call = &core.ToolCall{}
+				calls[delta.OutputIndex] = call
+				callOrder = append(callOrder, delta.OutputIndex)
+			}
+			call.Arguments = append(call.Arguments, delta.Delta...)
+			if err := emit(llm.StreamEvent{Kind: core.EventStatus, Text: delta.Delta, ToolCall: &core.ToolCall{ID: call.ID, Name: call.Name}}); err != nil {
+				return llm.Response{}, err
+			}
+		case "response.function_call_arguments.done":
+			done := event.AsResponseFunctionCallArgumentsDone()
+			if call := calls[done.OutputIndex]; call != nil {
+				call.Arguments = json.RawMessage(done.Arguments)
+			}
 		case "response.completed":
 			response := event.AsResponseCompleted().Response
 			completed = &response
+		case "response.incomplete":
+			response := event.AsResponseIncomplete().Response
+			incomplete = &response
 		case "response.failed", "error":
 			message := strings.TrimSpace(event.Message)
 			if message == "" {
@@ -70,18 +101,34 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		}
 		return llm.Response{}, err
 	}
-	if completed == nil {
-		return llm.Response{}, errors.New("OpenAI stream ended without a completed response")
+	if completed != nil {
+		return toResponse(*completed)
 	}
-	return toResponse(*completed)
+	if incomplete != nil {
+		response, err := toResponse(*incomplete)
+		if err == nil && len(response.Message.Parts) > 0 {
+			return response, nil
+		}
+	}
+	if len(partial.Parts) > 0 || len(callOrder) > 0 {
+		for _, index := range callOrder {
+			partial.Parts = append(partial.Parts, core.Part{Kind: "tool_call", ToolCall: calls[index]})
+		}
+		return llm.Response{Message: partial}, nil
+	}
+	return llm.Response{}, errors.New("OpenAI stream ended without a completed response")
 }
 
 func makeRequest(request llm.Request) ([]byte, error) {
 	input := make([]any, 0, len(request.Messages))
 	for _, message := range request.Messages {
 		for _, part := range message.Parts {
-			if part.Text != "" {
-				input = append(input, map[string]any{"type": "message", "role": string(message.Role), "content": part.Text})
+			content := part.Text
+			if content == "" && len(part.Data) > 0 {
+				content = string(part.Data)
+			}
+			if content != "" {
+				input = append(input, map[string]any{"type": "message", "role": string(message.Role), "content": content})
 			}
 			if part.ToolCall != nil {
 				input = append(input, map[string]any{

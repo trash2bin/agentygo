@@ -55,13 +55,10 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			return "", errors.New("session cost budget exhausted")
 		}
 		session.turns = turn
-		wrapUp := turn >= session.budget.MaxTurns
 		finalCall := turn > session.budget.MaxTurns+s.deps.Loop.ExtraTurns
-		if wrapUp {
-			if turn == session.budget.MaxTurns {
-				if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Лимит ходов почти исчерпан."}); err != nil {
-					return "", err
-				}
+		if turn == session.budget.MaxTurns {
+			if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Лимит ходов почти исчерпан."}); err != nil {
+				return "", err
 			}
 			if s.deps.Loop.WrapUpPrompt != "" {
 				if err := s.appendMessage(session, core.Message{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.WrapUpPrompt}}}); err != nil {
@@ -74,15 +71,15 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			definitions = nil
 		}
 		request := llm.Request{
-			SessionID:     session.id,
-			Turn:          turn,
-			Model:         session.budget.Model,
+			SessionID:      session.id,
+			Turn:           turn,
+			Model:          session.budget.Model,
 			ModelFallbacks: append([]string(nil), session.budget.ModelFallbacks...),
-			ProviderChain: append([]string(nil), session.budget.ProviderChain...),
-			Messages:      cloneHistory(session.state.History),
-			Tools:         definitions,
-			Thinking:      session.budget.Thinking,
-			Final:         finalCall,
+			ProviderChain:  append([]string(nil), session.budget.ProviderChain...),
+			Messages:       cloneHistory(session.state.History),
+			Tools:          definitions,
+			Thinking:       session.budget.Thinking,
+			Final:          finalCall,
 		}
 		response, err := s.deps.LLM.Stream(session.ctx, request, func(chunk llm.StreamEvent) error {
 			return s.emit(session, core.Event{Kind: chunk.Kind, Text: chunk.Text, ToolCallID: toolCallID(chunk.ToolCall), ToolName: toolName(chunk.ToolCall)})
@@ -150,7 +147,6 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		if call.Name == "ask_user" || call.Name == "finish" {
 			continue
 		}
-		session.toolCalls++
 		definition, exists := session.toolDefs[call.Name]
 		if !exists {
 			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "неизвестный инструмент"}
@@ -160,11 +156,12 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		if definition.CallLimit != nil {
 			limit = *definition.CallLimit
 		}
-		session.toolCounts[call.Name]++
-		if session.budget.MaxToolCalls >= 0 && session.toolCalls > session.budget.MaxToolCalls || limit > 0 && session.toolCounts[call.Name] > limit {
+		if session.budget.MaxToolCalls >= 0 && session.toolCalls+1 > session.budget.MaxToolCalls || limit > 0 && session.toolCounts[call.Name]+1 > limit {
 			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "достигнут лимит вызовов инструмента"}
 			continue
 		}
+		session.toolCalls++
+		session.toolCounts[call.Name]++
 		eligible = append(eligible, call)
 		indices = append(indices, i)
 		_ = s.emit(session, core.Event{Kind: core.EventToolStarted, ToolCallID: call.ID, ToolName: call.Name})
@@ -210,6 +207,16 @@ func (s *Service) askUser(session *runtimeSession, call core.ToolCall) core.Tool
 		if question.ID == "" || question.Title == "" {
 			return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "вопросы должны иметь идентификаторы и заголовки"}
 		}
+		if question.Kind == core.QuestionSingleChoice || question.Kind == core.QuestionMultiChoice {
+			if len(question.Options) == 0 {
+				return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "вопросы с выбором должны содержать варианты"}
+			}
+			for _, option := range question.Options {
+				if option.ID == "" {
+					return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "варианты ответов должны иметь идентификаторы"}
+				}
+			}
+		}
 	}
 	interactionCopy := interaction
 	session.mu.Lock()
@@ -218,9 +225,11 @@ func (s *Service) askUser(session *runtimeSession, call core.ToolCall) core.Tool
 	session.state.PendingInput = &interactionCopy
 	session.mu.Unlock()
 	if err := s.saveState(session); err != nil {
+		s.resetWaiting(session)
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось сохранить ожидание ответа"}
 	}
 	if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
+		s.resetWaiting(session)
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось доставить опросник"}
 	}
 	select {
@@ -242,6 +251,14 @@ func (s *Service) askUser(session *runtimeSession, call core.ToolCall) core.Tool
 		encoded, _ := json.Marshal(reply)
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Output: encoded}
 	}
+}
+
+func (s *Service) resetWaiting(session *runtimeSession) {
+	session.mu.Lock()
+	session.waiting = false
+	session.state.Status = "running"
+	session.state.PendingInput = nil
+	session.mu.Unlock()
 }
 
 func (s *Service) toolDefinitions(session *runtimeSession) []core.ToolDef {
@@ -314,7 +331,10 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 		case <-timer.C:
 		}
 		timer.Stop()
+		session.mu.Lock()
+		session.eventsClosed = true
 		close(session.events)
+		session.mu.Unlock()
 	})
 }
 

@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	sdk "github.com/openai/openai-go/v3"
@@ -50,24 +54,42 @@ type application struct {
 	userID       string
 	marketplaces []string
 	outputMu     sync.Mutex
+	active       atomic.Pointer[cliSession]
 }
 
 func main() {
+	configDir := flag.String("config", "configs", "directory with agent configuration files")
+	flag.Parse()
 	demo := os.Getenv("AGENT_DEMO") == "1"
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	app, err := wire(demo, logger)
+	app, err := wire(demo, logger, *configDir)
 	if err != nil {
 		logger.Error("initialize agent", "error", err)
 		os.Exit(1)
 	}
-	if err := app.run(os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
-		logger.Error("CLI stopped", "error", err)
-		os.Exit(1)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.run(os.Stdin, os.Stdout) }()
+	select {
+	case <-ctx.Done():
+		logger.Info("signal received, stopping")
+		app.shutdown()
+		_ = os.Stdin.Close()
+		select {
+		case <-runErr:
+		case <-time.After(3 * time.Second):
+		}
+	case err := <-runErr:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("CLI stopped", "error", err)
+			os.Exit(1)
+		}
 	}
 }
 
-func wire(demo bool, logger *slog.Logger) (*application, error) {
-	registry, err := llm.LoadRegistry("configs/models.json")
+func wire(demo bool, logger *slog.Logger, configDir string) (*application, error) {
+	registry, err := llm.LoadRegistry(filepath.Join(configDir, "models.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -77,11 +99,11 @@ func wire(demo bool, logger *slog.Logger) (*application, error) {
 	}
 	sort.Strings(modelIDs)
 	logger.Info("configured models", "models", modelIDs)
-	budget, err := store.LoadDefaultBudget("configs/default-plan.json")
+	budget, err := store.LoadDefaultBudget(filepath.Join(configDir, "default-plan.json"))
 	if err != nil {
 		return nil, err
 	}
-	guardData, err := os.ReadFile("configs/guard.json")
+	guardData, err := os.ReadFile(filepath.Join(configDir, "guard.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +111,7 @@ func wire(demo bool, logger *slog.Logger) (*application, error) {
 	if err := json.Unmarshal(guardData, &guardConfig); err != nil {
 		return nil, err
 	}
-	runtimeData, err := os.ReadFile("configs/agent.json")
+	runtimeData, err := os.ReadFile(filepath.Join(configDir, "agent.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -182,10 +204,15 @@ func wire(demo bool, logger *slog.Logger) (*application, error) {
 	return &application{api: service, userID: userID, marketplaces: envList("MARKETPLACES", []string{"demo-market"})}, nil
 }
 
+const maxLineBytes = 1 << 20
+
 func (a *application) run(input io.Reader, output io.Writer) error {
-	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 4096), 1<<20)
+	reader := bufio.NewReader(input)
 	var active *cliSession
+	setActive := func(session *cliSession) {
+		active = session
+		a.active.Store(session)
+	}
 	finished := make(chan string, 1)
 	print := func(format string, args ...any) {
 		a.outputMu.Lock()
@@ -193,57 +220,103 @@ func (a *application) run(input io.Reader, output io.Writer) error {
 		a.outputMu.Unlock()
 	}
 	print("Market agent. Enter a request; use :stop, :quit.\n> ")
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		select {
-		case id := <-finished:
-			if active != nil && active.api.ID == id {
-				active = nil
+	for {
+		scanner := bufio.NewScanner(reader)
+		scanner.Buffer(make([]byte, 4096), maxLineBytes)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			select {
+			case id := <-finished:
+				if active != nil && active.api.ID == id {
+					setActive(nil)
+				}
+			default:
 			}
-		default:
+			if line == "" {
+				print("> ")
+				continue
+			}
+			if line == ":quit" {
+				if active != nil {
+					_ = a.api.Stop(context.Background(), active.api.ID)
+				}
+				return nil
+			}
+			if active != nil {
+				switch {
+				case line == ":stop":
+					if err := a.api.Stop(context.Background(), active.api.ID); err != nil {
+						print("Stop failed: %v\n", err)
+					}
+				case active.paused.Load():
+					if err := a.api.Reply(context.Background(), active.api.ID, coreReply(line)); err != nil {
+						print("Reply failed: %v\n", err)
+					} else {
+						active.paused.Store(false)
+					}
+				default:
+					print("Session %s is still running; use :stop to cancel it.\n", active.api.ID)
+				}
+				print("> ")
+				continue
+			}
+			session, err := a.api.Start(context.Background(), agent.StartRequest{FrontID: "cli", UserID: a.userID, Text: line, Marketplaces: a.marketplaces})
+			if err != nil {
+				print("Could not start session: %v\n> ", err)
+				continue
+			}
+			setActive(&cliSession{api: session})
+			print("Session %s started.\n", session.ID)
+			go a.printEvents(active, output, finished)
+			print("Type :stop to cancel.\n> ")
 		}
-		if line == "" {
-			print("> ")
-			continue
-		}
-		if line == ":quit" {
+		if err := scanner.Err(); err != nil {
+			if errors.Is(err, bufio.ErrTooLong) {
+				print("Input line too long (limit %d bytes); line ignored.\n> ", maxLineBytes)
+				if err := discardRestOfLine(reader); err != nil {
+					return err
+				}
+				continue
+			}
 			if active != nil {
 				_ = a.api.Stop(context.Background(), active.api.ID)
 			}
-			return nil
+			return err
 		}
 		if active != nil {
-			switch {
-			case line == ":stop":
-				if err := a.api.Stop(context.Background(), active.api.ID); err != nil {
-					print("Stop failed: %v\n", err)
-				}
-			case active.paused.Load():
-				if err := a.api.Reply(context.Background(), active.api.ID, coreReply(line)); err != nil {
-					print("Reply failed: %v\n", err)
-				} else {
-					active.paused.Store(false)
-				}
-			default:
-				print("Session %s is still running; use :stop to cancel it.\n", active.api.ID)
-			}
-			print("> ")
-			continue
+			_ = a.api.Stop(context.Background(), active.api.ID)
 		}
-		session, err := a.api.Start(context.Background(), agent.StartRequest{FrontID: "cli", UserID: a.userID, Text: line, Marketplaces: a.marketplaces})
+		return nil
+	}
+}
+
+// shutdown best-effort stops the active session on signal; Stop only cancels
+// the session context, so a short timeout bounds the wait.
+func (a *application) shutdown() {
+	session := a.active.Load()
+	if session == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = a.api.Stop(ctx, session.api.ID)
+}
+
+// discardRestOfLine drops the remainder of an oversized line so reading can
+// resume at the next line; EOF ends input gracefully.
+func discardRestOfLine(r *bufio.Reader) error {
+	for {
+		b, err := r.ReadByte()
 		if err != nil {
-			print("Could not start session: %v\n> ", err)
-			continue
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
-		active = &cliSession{api: session}
-		print("Session %s started.\n", session.ID)
-		go a.printEvents(active, output, finished)
-		print("Type :stop to cancel.\n> ")
+		if b == '\n' {
+			return nil
+		}
 	}
-	if active != nil {
-		_ = a.api.Stop(context.Background(), active.api.ID)
-	}
-	return scanner.Err()
 }
 
 func (a *application) printEvents(session *cliSession, output io.Writer, finished chan<- string) {

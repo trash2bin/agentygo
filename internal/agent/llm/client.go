@@ -7,15 +7,15 @@ import (
 )
 
 type Request struct {
-	SessionID     string             `json:"session_id,omitempty"`
-	Turn          int                `json:"turn,omitempty"`
-	Model         string             `json:"model"`
-	ModelFallbacks []string          `json:"model_fallbacks,omitempty"`
-	ProviderChain []string           `json:"provider_chain,omitempty"`
-	Messages      []core.Message     `json:"messages"`
-	Tools         []core.ToolDef     `json:"tools,omitempty"`
-	Thinking      core.ThinkingLevel `json:"thinking,omitempty"`
-	Final         bool               `json:"final,omitempty"`
+	SessionID      string             `json:"session_id,omitempty"`
+	Turn           int                `json:"turn,omitempty"`
+	Model          string             `json:"model"`
+	ModelFallbacks []string           `json:"model_fallbacks,omitempty"`
+	ProviderChain  []string           `json:"provider_chain,omitempty"`
+	Messages       []core.Message     `json:"messages"`
+	Tools          []core.ToolDef     `json:"tools,omitempty"`
+	Thinking       core.ThinkingLevel `json:"thinking,omitempty"`
+	Final          bool               `json:"final,omitempty"`
 }
 
 type StreamEvent struct {

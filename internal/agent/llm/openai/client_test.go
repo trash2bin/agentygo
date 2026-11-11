@@ -69,6 +69,124 @@ func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 	}
 }
 
+func TestResponsesStreamsFunctionCallArgumentDeltas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"sequence_number\":1,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"in_progress\",\"call_id\":\"call_1\",\"name\":\"search\",\"arguments\":\"\"}}\n\n")
+		fmt.Fprint(w, "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"sequence_number\":2,\"delta\":\"{\\\"query\\\":\"}\n\n")
+		fmt.Fprint(w, "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"sequence_number\":3,\"delta\":\"\\\"laptop\\\"}\"}\n\n")
+		fmt.Fprint(w, "event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":0,\"sequence_number\":4,\"arguments\":\"{\\\"query\\\":\\\"laptop\\\"}\"}\n\n")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":5,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_1\",\"name\":\"search\",\"arguments\":\"{\\\"query\\\":\\\"laptop\\\"}\"}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":2},\"total_tokens\":15}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []llm.StreamEvent
+	response, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}}},
+		Tools:    []core.ToolDef{{Name: "search", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	}, func(event llm.StreamEvent) error {
+		events = append(events, event)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var argEvents []llm.StreamEvent
+	for _, event := range events {
+		if event.Kind == core.EventStatus && event.ToolCall != nil {
+			argEvents = append(argEvents, event)
+		}
+	}
+	if len(argEvents) != 2 || argEvents[0].Text != `{"query":` || argEvents[1].Text != `"laptop"}` {
+		t.Fatalf("argument delta events = %+v, want two status deltas", events)
+	}
+	for _, event := range argEvents {
+		if event.ToolCall.ID != "call_1" || event.ToolCall.Name != "search" {
+			t.Fatalf("delta tool call = %+v", event.ToolCall)
+		}
+	}
+	var call *core.ToolCall
+	for _, part := range response.Message.Parts {
+		if part.ToolCall != nil {
+			call = part.ToolCall
+		}
+	}
+	if call == nil || string(call.Arguments) != `{"query":"laptop"}` {
+		t.Fatalf("assembled tool call = %+v", call)
+	}
+}
+
+func TestResponsesIncompleteReturnsPartialText(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial answer\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0}\n\n")
+		fmt.Fprint(w, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":2,\"response\":{\"id\":\"resp_2\",\"object\":\"response\",\"created_at\":1,\"status\":\"incomplete\",\"model\":\"gpt-6-luna\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Partial answer\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":15}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatalf("incomplete response discarded as error: %v", err)
+	}
+	if !strings.Contains(messageTextOf(response.Message), "Partial answer") {
+		t.Fatalf("partial text lost: %+v", response.Message)
+	}
+}
+
+func messageTextOf(message core.Message) string {
+	var text strings.Builder
+	for _, part := range message.Parts {
+		text.WriteString(part.Text)
+	}
+	return text.String()
+}
+
+func TestDataPartIncludedInRequestInput(t *testing.T) {
+	var gotRequest map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotRequest); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[],\"usage\":{\"input_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":0,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"answers":[{"question_id":"q1","values":["red"]}]}`
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "data", Data: json.RawMessage(payload)}}}},
+		Final:    true,
+	}, func(llm.StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, _ := gotRequest["input"].([]any)
+	for _, raw := range input {
+		item, _ := raw.(map[string]any)
+		if fmt.Sprint(item["content"]) == payload {
+			return
+		}
+	}
+	t.Fatalf("data part dropped from wire request: %#v", input)
+}
+
 func TestResponsesAPIErrorIncludesProviderMessage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
