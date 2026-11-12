@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"market-agent/internal/core"
 )
 
 func TestLoadDefaultRegistry(t *testing.T) {
@@ -43,6 +45,98 @@ func TestLoadDefaultRegistry(t *testing.T) {
 	}
 	if model, ok := registry.Models["openai/gpt-6-luna"]; !ok || model.Provider != "polza" {
 		t.Fatalf("unexpected Polza fallback model config: %+v", model)
+	}
+	lightning := registry.Models["nvidia/nemotron-3.5-lightning-30b-a3b"].Capabilities.Thinking
+	if lightning.Budget[core.ThinkingHigh] != 8192 || len(lightning.Effort) != 0 {
+		t.Fatalf("Lightning thinking declaration = %+v, want a budget", lightning)
+	}
+	super := registry.Models["nvidia/nemotron-3.5-super-vl-120b-a12b"].Capabilities.Thinking
+	if super.Effort[core.ThinkingMedium] != "medium" || len(super.Budget) != 0 {
+		t.Fatalf("Super VL thinking declaration = %+v, want medium effort", super)
+	}
+	for id, model := range registry.Models {
+		for _, level := range model.Capabilities.ThinkingLevels {
+			if _, ok := model.Capabilities.Thinking.Budget[level]; ok {
+				continue
+			}
+			if _, ok := model.Capabilities.Thinking.Effort[level]; !ok {
+				t.Fatalf("model %q declares level %q without a thinking parameter", id, level)
+			}
+		}
+	}
+}
+
+func thinkingRegistryJSON(capabilities string) string {
+	return `{"models":{"m":{"id":"m","provider":"p","capabilities":{` + capabilities + `},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+}
+
+func TestDecodeRegistryValidatesThinkingDeclaration(t *testing.T) {
+	tests := []struct {
+		name         string
+		capabilities string
+		wantErr      string
+	}{
+		{
+			name:         "budget declaration",
+			capabilities: `"streaming":true,"thinking_levels":["low","medium"],"thinking":{"budget":{"low":1024,"medium":4096}}`,
+		},
+		{
+			name:         "effort declaration",
+			capabilities: `"streaming":true,"thinking_levels":["low"],"thinking":{"effort":{"low":"low"}}`,
+		},
+		{
+			name:         "no thinking at all",
+			capabilities: `"streaming":true`,
+		},
+		{
+			name:         "declared level has no parameter",
+			capabilities: `"streaming":true,"thinking_levels":["low","medium"],"thinking":{"budget":{"low":1024}}`,
+			wantErr:      `misses declared level "medium"`,
+		},
+		{
+			name:         "parameter declares an undeclared level",
+			capabilities: `"streaming":true,"thinking_levels":["low"],"thinking":{"budget":{"low":1024,"medium":4096}}`,
+			wantErr:      `absent from thinking_levels`,
+		},
+		{
+			name:         "both modes declared",
+			capabilities: `"streaming":true,"thinking_levels":["low"],"thinking":{"budget":{"low":1024},"effort":{"low":"low"}}`,
+			wantErr:      "both thinking budget and effort",
+		},
+		{
+			name:         "non-positive budget",
+			capabilities: `"streaming":true,"thinking_levels":["low"],"thinking":{"budget":{"low":0}}`,
+			wantErr:      "must be positive",
+		},
+		{
+			name:         "levels without a declaration",
+			capabilities: `"streaming":true,"thinking_levels":["low"]`,
+			wantErr:      "without a thinking parameter",
+		},
+		{
+			name:         "declaration without levels",
+			capabilities: `"streaming":true,"thinking":{"effort":{"low":"low"}}`,
+			wantErr:      "without thinking levels",
+		},
+		{
+			name:         "unknown thinking level",
+			capabilities: `"streaming":true,"thinking_levels":["turbo"],"thinking":{"effort":{"turbo":"turbo"}}`,
+			wantErr:      `invalid thinking level "turbo"`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := DecodeRegistry(strings.NewReader(thinkingRegistryJSON(test.capabilities)))
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("registry rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("error = %v, want %q", err, test.wantErr)
+			}
+		})
 	}
 }
 

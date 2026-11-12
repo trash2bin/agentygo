@@ -611,7 +611,7 @@ func TestRouterCanceledEmitNotRecordedAsProviderError(t *testing.T) {
 func testRegistry() Registry {
 	return Registry{
 		Models: map[string]ModelSpec{
-			"m1": {ID: "m1", Provider: "p1", Capabilities: Capabilities{Streaming: true, ThinkingLevels: []core.ThinkingLevel{core.ThinkingMedium}}, Pricing: Pricing{InputPerMillion: 2, OutputPerMillion: 3, ReasoningPerMillion: 3}},
+			"m1": {ID: "m1", Provider: "p1", Capabilities: Capabilities{Streaming: true, ThinkingLevels: []core.ThinkingLevel{core.ThinkingMedium}, Thinking: ThinkingSpec{Budget: map[core.ThinkingLevel]int{core.ThinkingMedium: 4096}}}, Pricing: Pricing{InputPerMillion: 2, OutputPerMillion: 3, ReasoningPerMillion: 3}},
 			"m2": {ID: "m2", Provider: "p2", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{

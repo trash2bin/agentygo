@@ -69,7 +69,7 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 				callOrder = append(callOrder, delta.OutputIndex)
 			}
 			call.Arguments = append(call.Arguments, delta.Delta...)
-			if err := emit(llm.StreamEvent{Kind: core.EventStatus, Text: delta.Delta, ToolCall: &core.ToolCall{ID: call.ID, Name: call.Name}}); err != nil {
+			if err := emit(llm.StreamEvent{Kind: core.EventToolArgsDelta, Text: delta.Delta, ToolCall: &core.ToolCall{ID: call.ID, Name: call.Name}}); err != nil {
 				return llm.Response{}, err
 			}
 		case "response.function_call_arguments.done":
@@ -180,12 +180,8 @@ func makeRequest(request llm.Request) ([]byte, error) {
 	if request.Final {
 		wire["tool_choice"] = "none"
 	}
-	if request.Thinking != "" {
-		effort := string(request.Thinking)
-		if effort == "minimal" {
-			effort = "low"
-		}
-		wire["reasoning"] = map[string]string{"effort": effort, "summary": "auto"}
+	if request.ThinkingEffort != "" {
+		wire["reasoning"] = map[string]string{"effort": request.ThinkingEffort, "summary": "auto"}
 	}
 	return json.Marshal(wire)
 }

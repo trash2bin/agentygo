@@ -6,7 +6,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high", "max"]
+        "thinking_levels": ["low", "medium", "high", "max"],
+        "thinking": {"budget": {"low": 2048, "medium": 4096, "high": 8192, "max": 16384}}
       },
       "pricing": {
         "input_per_million": 0,
@@ -22,7 +23,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high", "max"]
+        "thinking_levels": ["low", "medium", "high"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high"}}
       },
       "pricing": {
         "input_per_million": 0,
@@ -38,7 +40,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high", "max"]
+        "thinking_levels": ["low", "medium", "high", "max"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high", "max": "max"}}
       },
       "pricing": {
         "input_per_million": 0.10,
@@ -54,7 +57,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high", "max"]
+        "thinking_levels": ["low", "medium", "high", "max"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high", "max": "max"}}
       },
       "pricing": {
         "input_per_million": 1.0,
@@ -70,7 +74,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high", "max"]
+        "thinking_levels": ["low", "medium", "high", "max"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high", "max": "max"}}
       },
       "pricing": {
         "input_per_million": 8.0,
@@ -86,7 +91,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high"]
+        "thinking_levels": ["low", "medium", "high"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high"}}
       },
       "pricing": {
         "input_per_million": 0.07147305,

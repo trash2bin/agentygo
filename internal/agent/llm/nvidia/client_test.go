@@ -12,6 +12,8 @@ import (
 
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/core"
+	"market-agent/internal/meter"
+	"market-agent/internal/store"
 )
 
 func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
@@ -51,7 +53,6 @@ func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
 	var events []llm.StreamEvent
 	response, err := client.Stream(context.Background(), llm.Request{
 		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
-		Thinking: core.ThinkingLow,
 		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Text: "find x"}}}},
 	}, func(event llm.StreamEvent) error {
 		events = append(events, event)
@@ -63,8 +64,20 @@ func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
 	if response.ProviderRequestID != "req-1" || response.Usage.InputTokens != 12 || response.Usage.OutputTokens != 8 || response.Usage.ReasoningTokens != 5 || response.Usage.CacheReadTokens != 3 {
 		t.Fatalf("response metadata = %+v", response)
 	}
-	if len(events) != 2 || events[0].Kind != core.EventThinking || events[0].Text != "check" || events[1].Kind != core.EventText || events[1].Text != "hello" {
-		t.Fatalf("events = %+v", events)
+	wantKinds := []core.EventKind{core.EventThinking, core.EventText, core.EventToolArgsDelta, core.EventToolArgsDelta}
+	if len(events) != len(wantKinds) {
+		t.Fatalf("events = %+v, want kinds %v", events, wantKinds)
+	}
+	for i, kind := range wantKinds {
+		if events[i].Kind != kind {
+			t.Fatalf("event %d kind = %q, want %q", i, events[i].Kind, kind)
+		}
+	}
+	if events[0].Text != "check" || events[1].Text != "hello" {
+		t.Fatalf("text events = %+v", events[:2])
+	}
+	if events[2].Text != `{"q":"` || events[3].Text != `x"}` {
+		t.Fatalf("argument fragments = %+v", events[2:])
 	}
 	if len(response.Message.Parts) != 2 || response.Message.Parts[0].Text != "hello" {
 		t.Fatalf("message = %+v", response.Message)
@@ -75,10 +88,10 @@ func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
 	}
 }
 
-func TestMakeRequestMapsToolsHistoryAndReasoning(t *testing.T) {
+func TestMakeRequestMapsToolsHistoryAndFinalTurn(t *testing.T) {
 	callLimit := 2
 	request := llm.Request{
-		Model: "nvidia/nemotron-3.5-lightning-30b-a3b", Thinking: core.ThinkingHigh,
+		Model: "nvidia/nemotron-3.5-lightning-30b-a3b",
 		Messages: []core.Message{
 			{Role: core.RoleSystem, Parts: []core.Part{{Text: "system"}}},
 			{Role: core.RoleAssistant, Parts: []core.Part{{ToolCall: &core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"id":1}`)}}}},
@@ -94,8 +107,8 @@ func TestMakeRequestMapsToolsHistoryAndReasoning(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ReasoningBudget == nil || *got.ReasoningBudget != 8192 || got.ReasoningEffort != "" {
-		t.Fatalf("reasoning settings = %+v", got)
+	if got.ReasoningBudget != nil || got.ReasoningEffort != "" {
+		t.Fatalf("thinking parameter sent without a resolved value: %+v", got)
 	}
 	if len(got.Messages) != 3 || got.Messages[1].ToolCalls[0].Function.Name != "lookup" || got.Messages[2].ToolCallID != "c1" || got.Messages[2].Content != `{"ok":true}` {
 		t.Fatalf("messages = %+v", got.Messages)
@@ -117,31 +130,109 @@ func TestMakeRequestMapsToolsHistoryAndReasoning(t *testing.T) {
 	}
 }
 
-func TestSuperVLUsesReasoningEffort(t *testing.T) {
-	body, err := makeRequest(llm.Request{
-		Model: "nvidia/nemotron-3.5-super-vl-120b-a12b", Thinking: core.ThinkingMedium,
-		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Text: "hello"}}}},
-	})
+// thinkingRegistry — реестр для wire-тестов разрешения thinking: объявленный
+// бюджет, объявленное усилие и модель без thinking вообще.
+const thinkingRegistry = `{
+	"models": {
+		"budget-model": {"id":"budget-model","provider":"nvidia","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"budget":{"low":2048,"medium":4096}}},"pricing":{}},
+		"effort-model": {"id":"effort-model","provider":"nvidia","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"effort":{"low":"low","medium":"medium"}}},"pricing":{}},
+		"plain-model": {"id":"plain-model","provider":"nvidia","capabilities":{"streaming":true},"pricing":{}}
+	},
+	"providers": {"nvidia": {"name":"nvidia","pool":"free","retries":1,"timeout_ms":5000}}
+}`
+
+func newThinkingRouter(t *testing.T, client llm.Client, metrics meter.Meter) *llm.Router {
+	t.Helper()
+	registry, err := llm.DecodeRegistry(strings.NewReader(thinkingRegistry))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got chatRequest
-	if err := json.Unmarshal(body, &got); err != nil {
+	router, err := llm.NewRouter(registry, map[string]llm.Client{"nvidia": client}, store.NewMemory(core.Budget{}), metrics, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ReasoningEffort != "low" || got.ReasoningBudget != nil {
-		t.Fatalf("reasoning settings = %+v", got)
+	return router
+}
+
+func TestThinkingParameterResolvedFromRegistry(t *testing.T) {
+	tests := []struct {
+		name   string
+		model  string
+		level  core.ThinkingLevel
+		budget float64
+		effort string
+		misses int
+	}{
+		{name: "declared budget", model: "budget-model", level: core.ThinkingMedium, budget: 4096},
+		{name: "declared effort", model: "effort-model", level: core.ThinkingMedium, effort: "medium"},
+		{name: "model without thinking", model: "plain-model", level: core.ThinkingHigh, misses: 1},
+		{name: "undeclared level", model: "budget-model", level: core.ThinkingHigh, misses: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var captured map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer server.Close()
+			client, err := newClient("test-key", server.URL+"/v1", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics := meter.NewMemory()
+			router := newThinkingRouter(t, client, metrics)
+			_, err = router.Stream(context.Background(), llm.Request{
+				Model:    test.model,
+				Pool:     "free",
+				Thinking: test.level,
+				Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
+			}, func(llm.StreamEvent) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := metrics.Value("llm_thinking_incompatible"); got != float64(test.misses) {
+				t.Fatalf("llm_thinking_incompatible = %v, want %d", got, test.misses)
+			}
+			budget, hasBudget := captured["reasoning_budget"]
+			effort, hasEffort := captured["reasoning_effort"]
+			switch {
+			case test.effort != "":
+				if hasBudget || effort != test.effort {
+					t.Fatalf("reasoning parameter = budget %v, effort %v; want effort %q", budget, effort, test.effort)
+				}
+			case test.budget != 0:
+				if hasEffort || budget != test.budget {
+					t.Fatalf("reasoning parameter = budget %v, effort %v; want budget %v", budget, effort, test.budget)
+				}
+				if maxTokens, _ := captured["max_tokens"].(float64); maxTokens < test.budget+2048 {
+					t.Fatalf("max_tokens %v cannot fit reasoning budget %v plus completion", maxTokens, test.budget)
+				}
+			default:
+				if hasBudget || hasEffort {
+					t.Fatalf("thinking parameter sent without a declared level: budget %v, effort %v", budget, effort)
+				}
+			}
+		})
 	}
 }
 
-func TestMaxTokensCoversReasoningBudget(t *testing.T) {
-	var captured chatRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
-			t.Errorf("decode request: %v", err)
-		}
+func TestStreamEmitsToolArgumentFragments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		writeChunk := func(chunk streamChunk) {
+			data, err := json.Marshal(chunk)
+			if err != nil {
+				t.Errorf("marshal chunk: %v", err)
+			}
+			fmt.Fprintf(w, "data: %s\n\n", data)
+		}
+		writeChunk(streamChunk{ID: "req-1", Choices: []streamChoice{{Delta: streamDelta{ToolCalls: []toolCallDelta{{Index: 0, ID: "call-1", Function: chatFunctionCall{Name: "search", Arguments: `{"query":`}}}}}}})
+		writeChunk(streamChunk{Choices: []streamChoice{{Delta: streamDelta{ToolCalls: []toolCallDelta{{Index: 0, Function: chatFunctionCall{Arguments: `"laptop"}`}}}}}}})
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
@@ -149,19 +240,38 @@ func TestMaxTokensCoversReasoningBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.Stream(context.Background(), llm.Request{
+	var fragments []llm.StreamEvent
+	response, err := client.Stream(context.Background(), llm.Request{
 		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
-		Thinking: core.ThinkingHigh,
-		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
-	}, func(llm.StreamEvent) error { return nil })
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}}},
+	}, func(event llm.StreamEvent) error {
+		if event.Kind == core.EventStatus {
+			t.Fatalf("adapter emitted a status event: %+v", event)
+		}
+		if event.Kind == core.EventToolArgsDelta {
+			fragments = append(fragments, event)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if captured.ReasoningBudget == nil || *captured.ReasoningBudget != 8192 {
-		t.Fatalf("reasoning budget = %+v", captured.ReasoningBudget)
+	if len(fragments) != 2 || fragments[0].Text != `{"query":` || fragments[1].Text != `"laptop"}` {
+		t.Fatalf("argument fragments = %+v", fragments)
 	}
-	if captured.MaxTokens < *captured.ReasoningBudget+2048 {
-		t.Fatalf("max_tokens %d cannot fit reasoning budget %d plus completion", captured.MaxTokens, *captured.ReasoningBudget)
+	for _, fragment := range fragments {
+		if fragment.ToolCall == nil || fragment.ToolCall.ID != "call-1" || fragment.ToolCall.Name != "search" {
+			t.Fatalf("fragment tool call = %+v", fragment.ToolCall)
+		}
+	}
+	var call *core.ToolCall
+	for _, part := range response.Message.Parts {
+		if part.ToolCall != nil {
+			call = part.ToolCall
+		}
+	}
+	if call == nil || string(call.Arguments) != `{"query":"laptop"}` {
+		t.Fatalf("assembled tool call = %+v", call)
 	}
 }
 

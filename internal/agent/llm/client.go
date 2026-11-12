@@ -7,14 +7,17 @@ import (
 )
 
 type Request struct {
-	SessionID      string             `json:"session_id,omitempty"`
-	Turn           int                `json:"turn,omitempty"`
-	Model          string             `json:"model"`
-	ModelFallbacks []string           `json:"model_fallbacks,omitempty"`
-	Pool           string             `json:"pool,omitempty"`
-	Messages       []core.Message     `json:"messages"`
-	Tools          []core.ToolDef     `json:"tools,omitempty"`
+	SessionID      string         `json:"session_id,omitempty"`
+	Turn           int            `json:"turn,omitempty"`
+	Model          string         `json:"model"`
+	ModelFallbacks []string       `json:"model_fallbacks,omitempty"`
+	Pool           string         `json:"pool,omitempty"`
+	Messages       []core.Message `json:"messages"`
+	Tools          []core.ToolDef `json:"tools,omitempty"`
+	// Thinking — намерение из бюджета сессии; разрешённый параметр кладёт роутер.
 	Thinking       core.ThinkingLevel `json:"thinking,omitempty"`
+	ThinkingBudget int                `json:"thinking_budget,omitempty"`
+	ThinkingEffort string             `json:"thinking_effort,omitempty"`
 	Final          bool               `json:"final,omitempty"`
 }
 

@@ -127,8 +127,14 @@ func TestRouterThinkingPassThroughByCapability(t *testing.T) {
 	if provider.requests[0].Thinking != "" {
 		t.Fatalf("unsupported thinking level passed through: %q", provider.requests[0].Thinking)
 	}
+	if provider.requests[0].ThinkingBudget != 0 || provider.requests[0].ThinkingEffort != "" {
+		t.Fatalf("unsupported thinking level resolved to a parameter: %+v", provider.requests[0])
+	}
 	if provider.requests[1].Thinking != core.ThinkingMedium {
 		t.Fatalf("supported thinking level = %q, want %q", provider.requests[1].Thinking, core.ThinkingMedium)
+	}
+	if provider.requests[1].ThinkingBudget != 4096 || provider.requests[1].ThinkingEffort != "" {
+		t.Fatalf("resolved thinking parameter = %+v, want budget 4096", provider.requests[1])
 	}
 	if got := metrics.Value(metricThinkingIncompatible); got != 1 {
 		t.Fatalf("llm_thinking_incompatible = %v, want 1", got)

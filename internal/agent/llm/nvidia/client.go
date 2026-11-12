@@ -141,50 +141,25 @@ func makeRequest(request llm.Request) ([]byte, error) {
 	} else {
 		wire.ToolChoice = "none"
 	}
-	if request.Thinking != "" {
-		if strings.Contains(request.Model, "nemotron-3.5-lightning-30b") {
-			budget := reasoningBudget(request.Thinking)
-			wire.ReasoningBudget = &budget
-		} else if strings.Contains(request.Model, "nemotron-3.5-super-vl-120b") {
-			wire.ReasoningEffort = reasoningEffort(request.Thinking)
-		}
+	if request.ThinkingBudget > 0 {
+		budget := request.ThinkingBudget
+		wire.ReasoningBudget = &budget
 	}
+	wire.ReasoningEffort = request.ThinkingEffort
 	return json.Marshal(wire)
 }
 
-// maxTokens leaves room for the reasoning budget plus completion content,
+// maxTokens leaves room for the declared reasoning budget plus completion content,
 // otherwise the budget is spent against truncated tool-call JSON.
 func maxTokens(request llm.Request) int {
-	const completionAllowance = 4096
-	budget := reasoningBudget(request.Thinking)
-	if total := budget + completionAllowance; total > 2048 {
+	const (
+		completionAllowance = 4096
+		minimumMaxTokens    = 2048
+	)
+	if total := request.ThinkingBudget + completionAllowance; total > minimumMaxTokens {
 		return total
 	}
-	return 2048
-}
-
-func reasoningBudget(level core.ThinkingLevel) int {
-	switch level {
-	case core.ThinkingLow:
-		return 2048
-	case core.ThinkingMedium:
-		return 4096
-	case core.ThinkingHigh:
-		return 8192
-	case core.ThinkingMax:
-		return 16384
-	default:
-		return 0
-	}
-}
-
-func reasoningEffort(level core.ThinkingLevel) string {
-	switch level {
-	case core.ThinkingHigh, core.ThinkingMax:
-		return "high"
-	default:
-		return "low"
-	}
+	return minimumMaxTokens
 }
 
 type chatRequest struct {
@@ -337,6 +312,10 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 			}
 			if call.Function.Arguments != "" {
 				current.Arguments = append(current.Arguments, call.Function.Arguments...)
+				fragment := llm.StreamEvent{Kind: core.EventToolArgsDelta, Text: call.Function.Arguments, ToolCall: &core.ToolCall{ID: current.ID, Name: current.Name}}
+				if err := emit(fragment); err != nil {
+					return llm.Response{}, err
+				}
 			}
 		}
 	}

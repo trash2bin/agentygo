@@ -813,3 +813,34 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamedToolArgumentFragmentsReachFront(t *testing.T) {
+	storage := testMemoryStore()
+	fragment := func(text string) []llm.StreamEvent {
+		return []llm.StreamEvent{{Kind: core.EventToolArgsDelta, Text: text, ToolCall: &core.ToolCall{ID: "call-1", Name: "search_market"}}}
+	}
+	model := &llm.ScriptedClient{
+		Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "ok"}}}}},
+		Events:    [][]llm.StreamEvent{append(fragment(`{"query":`), fragment(`"laptop"}`)...)},
+	}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fragments []core.Event
+	for _, event := range collectUntilCompleted(t, session.Events) {
+		if event.Kind == core.EventToolArgsDelta {
+			fragments = append(fragments, event)
+		}
+	}
+	if len(fragments) != 2 || fragments[0].Text != `{"query":` || fragments[1].Text != `"laptop"}` {
+		t.Fatalf("tool argument fragments = %+v", fragments)
+	}
+	for _, fragment := range fragments {
+		if fragment.ToolCallID != "call-1" || fragment.ToolName != "search_market" {
+			t.Fatalf("fragment call identity = %+v", fragment)
+		}
+	}
+}

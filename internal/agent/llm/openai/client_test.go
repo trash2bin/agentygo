@@ -14,7 +14,83 @@ import (
 
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/core"
+	"market-agent/internal/meter"
+	"market-agent/internal/store"
 )
+
+const completedStream = "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[],\"usage\":{\"input_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n"
+
+// reasoningRegistry — реестр для wire-тестов разрешения thinking: объявленное усилие и модель без thinking.
+const reasoningRegistry = `{
+	"models": {
+		"effort-model": {"id":"effort-model","provider":"openai","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"effort":{"low":"low","medium":"medium"}}},"pricing":{}},
+		"plain-model": {"id":"plain-model","provider":"openai","capabilities":{"streaming":true},"pricing":{}}
+	},
+	"providers": {"openai": {"name":"openai","pool":"paid","retries":1,"timeout_ms":5000}}
+}`
+
+func TestReasoningEffortResolvedFromRegistry(t *testing.T) {
+	tests := []struct {
+		name   string
+		model  string
+		level  core.ThinkingLevel
+		effort string
+		misses int
+	}{
+		{name: "declared effort", model: "effort-model", level: core.ThinkingMedium, effort: "medium"},
+		{name: "minimal is not downgraded", model: "effort-model", level: core.ThinkingMinimal, misses: 1},
+		{name: "model without thinking", model: "plain-model", level: core.ThinkingHigh, misses: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var captured map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, completedStream)
+			}))
+			defer server.Close()
+			sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+			client, err := New(&sdkClient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry, err := llm.DecodeRegistry(strings.NewReader(reasoningRegistry))
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics := meter.NewMemory()
+			router, err := llm.NewRouter(registry, map[string]llm.Client{"openai": client}, store.NewMemory(core.Budget{}), metrics, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = router.Stream(context.Background(), llm.Request{
+				Model:    test.model,
+				Pool:     "paid",
+				Thinking: test.level,
+				Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
+			}, func(llm.StreamEvent) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := metrics.Value("llm_thinking_incompatible"); got != float64(test.misses) {
+				t.Fatalf("llm_thinking_incompatible = %v, want %d", got, test.misses)
+			}
+			reasoning, ok := captured["reasoning"].(map[string]any)
+			if test.effort == "" {
+				if ok {
+					t.Fatalf("reasoning sent without a declared level: %+v", reasoning)
+				}
+				return
+			}
+			if !ok || reasoning["effort"] != test.effort {
+				t.Fatalf("reasoning = %+v, want effort %q", captured["reasoning"], test.effort)
+			}
+		})
+	}
+}
 
 func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 	var gotRequest map[string]any
@@ -39,7 +115,6 @@ func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 	response, err := client.Stream(context.Background(), llm.Request{
 		Model:    "gpt-6-luna",
 		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
-		Thinking: core.ThinkingMedium,
 		Final:    true,
 	}, func(event llm.StreamEvent) error {
 		chunks = append(chunks, event)
@@ -64,8 +139,8 @@ func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 	if gotRequest["tools"] == nil || len(gotRequest["tools"].([]any)) != 0 {
 		t.Fatalf("final request tools = %#v", gotRequest["tools"])
 	}
-	if !strings.Contains(fmt.Sprint(gotRequest["reasoning"]), "medium") {
-		t.Fatalf("reasoning level missing from request: %+v", gotRequest)
+	if _, ok := gotRequest["reasoning"]; ok {
+		t.Fatalf("reasoning sent without a resolved effort: %+v", gotRequest)
 	}
 }
 
@@ -98,16 +173,19 @@ func TestResponsesStreamsFunctionCallArgumentDeltas(t *testing.T) {
 	}
 	var argEvents []llm.StreamEvent
 	for _, event := range events {
-		if event.Kind == core.EventStatus && event.ToolCall != nil {
+		if event.Kind == core.EventStatus {
+			t.Fatalf("adapter emitted a status event: %+v", event)
+		}
+		if event.Kind == core.EventToolArgsDelta {
 			argEvents = append(argEvents, event)
 		}
 	}
 	if len(argEvents) != 2 || argEvents[0].Text != `{"query":` || argEvents[1].Text != `"laptop"}` {
-		t.Fatalf("argument delta events = %+v, want two status deltas", events)
+		t.Fatalf("argument fragment events = %+v, want two fragments", events)
 	}
 	for _, event := range argEvents {
-		if event.ToolCall.ID != "call_1" || event.ToolCall.Name != "search" {
-			t.Fatalf("delta tool call = %+v", event.ToolCall)
+		if event.ToolCall == nil || event.ToolCall.ID != "call_1" || event.ToolCall.Name != "search" {
+			t.Fatalf("fragment tool call = %+v", event.ToolCall)
 		}
 	}
 	var call *core.ToolCall

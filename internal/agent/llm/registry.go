@@ -35,6 +35,17 @@ type Capabilities struct {
 	Streaming      bool                 `json:"streaming"`
 	ToolCalling    bool                 `json:"tool_calling"`
 	ThinkingLevels []core.ThinkingLevel `json:"thinking_levels"`
+	Thinking       ThinkingSpec         `json:"thinking,omitempty"`
+}
+
+// ThinkingSpec — объявление thinking-параметра модели: «уровень → значение», ровно один режим из двух.
+type ThinkingSpec struct {
+	Budget map[core.ThinkingLevel]int    `json:"budget,omitempty"`
+	Effort map[core.ThinkingLevel]string `json:"effort,omitempty"`
+}
+
+func (spec ThinkingSpec) empty() bool {
+	return len(spec.Budget) == 0 && len(spec.Effort) == 0
 }
 
 type Pricing struct {
@@ -169,10 +180,8 @@ func (r Registry) Validate() error {
 		if err := validatePrices(model.Pricing); err != nil {
 			return fmt.Errorf("model %q: %w", id, err)
 		}
-		for _, level := range model.Capabilities.ThinkingLevels {
-			if !slices.Contains([]core.ThinkingLevel{core.ThinkingMinimal, core.ThinkingLow, core.ThinkingMedium, core.ThinkingHigh, core.ThinkingMax}, level) {
-				return fmt.Errorf("model %q has invalid thinking level %q", id, level)
-			}
+		if err := validateThinking(model.Capabilities); err != nil {
+			return fmt.Errorf("model %q: %w", id, err)
 		}
 	}
 	for name, provider := range r.Providers {
@@ -201,6 +210,60 @@ func (r Registry) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validateThinking(capabilities Capabilities) error {
+	levels := capabilities.ThinkingLevels
+	for _, level := range levels {
+		if !knownThinkingLevel(level) {
+			return fmt.Errorf("invalid thinking level %q", level)
+		}
+	}
+	thinking := capabilities.Thinking
+	if len(thinking.Budget) > 0 && len(thinking.Effort) > 0 {
+		return errors.New("declares both thinking budget and effort")
+	}
+	switch {
+	case len(levels) == 0 && !thinking.empty():
+		return errors.New("declares thinking parameters without thinking levels")
+	case len(levels) > 0 && thinking.empty():
+		return errors.New("declares thinking levels without a thinking parameter")
+	}
+	for level, budget := range thinking.Budget {
+		if !knownThinkingLevel(level) {
+			return fmt.Errorf("thinking budget has invalid level %q", level)
+		}
+		if !slices.Contains(levels, level) {
+			return fmt.Errorf("thinking budget declares level %q absent from thinking_levels", level)
+		}
+		if budget <= 0 {
+			return fmt.Errorf("thinking budget for level %q must be positive, got %d", level, budget)
+		}
+	}
+	for level, effort := range thinking.Effort {
+		if !knownThinkingLevel(level) {
+			return fmt.Errorf("thinking effort has invalid level %q", level)
+		}
+		if !slices.Contains(levels, level) {
+			return fmt.Errorf("thinking effort declares level %q absent from thinking_levels", level)
+		}
+		if strings.TrimSpace(effort) == "" {
+			return fmt.Errorf("thinking effort for level %q is empty", level)
+		}
+	}
+	for _, level := range levels {
+		if _, ok := thinking.Budget[level]; ok {
+			continue
+		}
+		if _, ok := thinking.Effort[level]; !ok {
+			return fmt.Errorf("thinking parameter misses declared level %q", level)
+		}
+	}
+	return nil
+}
+
+func knownThinkingLevel(level core.ThinkingLevel) bool {
+	return slices.Contains([]core.ThinkingLevel{core.ThinkingMinimal, core.ThinkingLow, core.ThinkingMedium, core.ThinkingHigh, core.ThinkingMax}, level)
 }
 
 func validatePrices(pricing Pricing) error {

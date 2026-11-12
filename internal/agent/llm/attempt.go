@@ -149,19 +149,29 @@ func guardEmit(emit func(StreamEvent) error, event StreamEvent) (err error) {
 }
 
 // attemptRequest переводит запрос в вид цели: модель провайдера, без
-// фолбэков и пула; неподдерживаемый уровень thinking отбрасывается с метрикой.
+// фолбэков и пула, с разрешённым по capabilities thinking-параметром;
+// неподдерживаемый уровень отбрасывается с метрикой.
 func (r *Router) attemptRequest(target planTarget, request Request) Request {
 	attemptRequest := request
 	attemptRequest.Model = target.model.ID
 	attemptRequest.ModelFallbacks = nil
 	attemptRequest.Pool = ""
-	if request.Thinking != "" && !slices.Contains(
-		target.model.Capabilities.ThinkingLevels,
-		request.Thinking) {
-
+	attemptRequest.ThinkingBudget = 0
+	attemptRequest.ThinkingEffort = ""
+	if request.Thinking == "" {
+		return attemptRequest
+	}
+	capabilities := target.model.Capabilities
+	if !slices.Contains(capabilities.ThinkingLevels, request.Thinking) {
 		attemptRequest.Thinking = ""
 		r.meter.Add(metricThinkingIncompatible, 1)
+		return attemptRequest
 	}
+	if budget, ok := capabilities.Thinking.Budget[request.Thinking]; ok {
+		attemptRequest.ThinkingBudget = budget
+		return attemptRequest
+	}
+	attemptRequest.ThinkingEffort = capabilities.Thinking.Effort[request.Thinking]
 	return attemptRequest
 }
 

@@ -75,20 +75,22 @@ type Usage struct {
 type EventKind string
 
 const (
-	EventText         EventKind = "text"
-	EventThinking     EventKind = "thinking"
-	EventStatus       EventKind = "status"
-	EventToolStarted  EventKind = "tool_started"
-	EventToolFinished EventKind = "tool_finished"
-	EventBudget       EventKind = "budget"
-	EventInteraction  EventKind = "interaction"
-	EventCompleted    EventKind = "completed"
-	EventFinalText    EventKind = "final_text"
-	EventFailed       EventKind = "failed"
-	EventCancelled    EventKind = "cancelled"
-	EventSuperseded   EventKind = "superseded"
-	EventExpired      EventKind = "expired"
-	EventWarning      EventKind = "warning"
+	EventText     EventKind = "text"
+	EventThinking EventKind = "thinking"
+	// EventToolArgsDelta — фрагмент аргументов: Text несёт фрагмент, ToolCallID/ToolName — вызов.
+	EventToolArgsDelta EventKind = "tool_args_delta"
+	EventStatus        EventKind = "status"
+	EventToolStarted   EventKind = "tool_started"
+	EventToolFinished  EventKind = "tool_finished"
+	EventBudget        EventKind = "budget"
+	EventInteraction   EventKind = "interaction"
+	EventCompleted     EventKind = "completed"
+	EventFinalText     EventKind = "final_text"
+	EventFailed        EventKind = "failed"
+	EventCancelled     EventKind = "cancelled"
+	EventSuperseded    EventKind = "superseded"
+	EventExpired       EventKind = "expired"
+	EventWarning       EventKind = "warning"
 )
 
 type Event struct {
