@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -96,15 +97,12 @@ func (m *Memory) ResolveBudget(_ context.Context, userID string) (core.Budget, e
 }
 
 func (m *Memory) SaveState(_ context.Context, state core.SessionState) error {
+	if err := state.Validate(); err != nil {
+		return err
+	}
+	state = cloneState(state)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	state.History = cloneMessages(state.History)
-	state.Budget = cloneBudget(state.Budget)
-	if state.PendingInput != nil {
-		pending := *state.PendingInput
-		pending.Questions = append([]core.Question(nil), pending.Questions...)
-		state.PendingInput = &pending
-	}
 	m.states[state.ID] = state
 	return nil
 }
@@ -116,15 +114,9 @@ func (m *Memory) LoadState(_ context.Context, sessionID string) (core.SessionSta
 	if !ok {
 		return core.SessionState{}, ErrNotFound
 	}
-	state.History = cloneMessages(state.History)
-	state.Budget = cloneBudget(state.Budget)
-	if state.PendingInput != nil {
-		pending := *state.PendingInput
-		pending.Questions = append([]core.Question(nil), pending.Questions...)
-		for i := range pending.Questions {
-			pending.Questions[i].Options = append([]core.Option(nil), pending.Questions[i].Options...)
-		}
-		state.PendingInput = &pending
+	state = cloneState(state)
+	if err := state.Validate(); err != nil {
+		return core.SessionState{}, fmt.Errorf("session state %q is not resumable: %w", sessionID, err)
 	}
 	return state, nil
 }
@@ -212,6 +204,28 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 		return core.Budget{}, errors.New("default budget is incomplete")
 	}
 	return budget, nil
+}
+
+func cloneState(state core.SessionState) core.SessionState {
+	state.History = cloneMessages(state.History)
+	state.Budget = cloneBudget(state.Budget)
+	state.Marketplaces = append([]string{}, state.Marketplaces...)
+	if state.ToolCounts != nil {
+		counts := make(map[string]int, len(state.ToolCounts))
+		for name, count := range state.ToolCounts {
+			counts[name] = count
+		}
+		state.ToolCounts = counts
+	}
+	if state.PendingInput != nil {
+		pending := *state.PendingInput
+		pending.Questions = append([]core.Question(nil), pending.Questions...)
+		for i := range pending.Questions {
+			pending.Questions[i].Options = append([]core.Option(nil), pending.Questions[i].Options...)
+		}
+		state.PendingInput = &pending
+	}
+	return state
 }
 
 func cloneBudget(budget core.Budget) core.Budget {

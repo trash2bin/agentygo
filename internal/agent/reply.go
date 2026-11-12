@@ -11,7 +11,9 @@ func validateReply(interaction *core.Interaction, reply core.Reply) error {
 	if interaction == nil {
 		return errors.New("session has no pending interaction")
 	}
-	if reply.Text != "" {
+	// отказ и свободный текст закрывают вызов без ответов: проверять нечего,
+	// обязательные вопросы остаются без ответа по решению пользователя.
+	if reply.Declined || reply.Text != "" {
 		return nil
 	}
 	questions := make(map[string]core.Question, len(interaction.Questions))

@@ -39,6 +39,8 @@ type runtimeConfig struct {
 	MaxToolParallelism int     `json:"max_tool_parallelism"`
 	ToolRatePerSecond  float64 `json:"tool_rate_per_second"`
 	ToolRateBurst      int     `json:"tool_rate_burst"`
+	EventSendTimeoutMS int     `json:"event_send_timeout_ms"`
+	ParkingTTLMS       int64   `json:"parking_ttl_ms"`
 	ParserRetries      int     `json:"parser_retries"`
 	ParserTimeoutMS    int     `json:"parser_timeout_ms"`
 	ToolCacheTTLMS     int     `json:"tool_cache_ttl_ms"`
@@ -189,7 +191,7 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 		Guard:        guard,
 		Meter:        metrics,
 		Logger:       logger,
-		Loop:         agent.LoopConfig{ExtraTurns: runtime.ExtraTurns, MaxToolParallelism: runtime.MaxToolParallelism, ToolRatePerSecond: runtime.ToolRatePerSecond, ToolRateBurst: runtime.ToolRateBurst, SystemPrompt: systemPrompt, WrapUpPrompt: wrapUpPrompt},
+		Loop:         agent.LoopConfig{ExtraTurns: runtime.ExtraTurns, MaxToolParallelism: runtime.MaxToolParallelism, ToolRatePerSecond: runtime.ToolRatePerSecond, ToolRateBurst: runtime.ToolRateBurst, EventSendTimeoutMillis: runtime.EventSendTimeoutMS, ParkingTTLMillis: runtime.ParkingTTLMS, SystemPrompt: systemPrompt, WrapUpPrompt: wrapUpPrompt},
 	})
 	if err != nil {
 		return nil, err
@@ -343,6 +345,8 @@ func (a *application) printEvents(session *cliSession, output io.Writer, finishe
 			fmt.Fprintf(output, "\n[failed] %s\n", event.Error)
 		case core.EventCancelled:
 			fmt.Fprintln(output, "\n[cancelled]")
+		case core.EventSuperseded, core.EventExpired:
+			fmt.Fprintf(output, "\n[%s]\n", event.Kind)
 		}
 		a.outputMu.Unlock()
 	}

@@ -91,8 +91,8 @@ func TestSpikeSchemaRequiredSemantics(t *testing.T) {
 	if len(schema.Required) != 1 || schema.Required[0] != "questions" {
 		t.Fatalf("root required = %v, want [questions]", schema.Required)
 	}
-	if _, ok := schema.Properties.Get("id"); !ok {
-		t.Fatal("interaction id property missing")
+	if _, ok := schema.Properties.Get("id"); ok {
+		t.Fatal("interaction id must not be a model field: it is assigned from the call id")
 	}
 	questions, _ := schema.Properties.Get("questions")
 	item := questions.Items

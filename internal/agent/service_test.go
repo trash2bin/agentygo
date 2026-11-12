@@ -6,23 +6,14 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/core"
-	"market-agent/internal/meter"
 	"market-agent/internal/store"
 	"market-agent/prompts"
 )
-
-type fakeProvider struct {
-	executes     int
-	defs         []core.ToolDef
-	failDiscover int
-}
 
 func (p *fakeProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
 	if p.failDiscover > 0 {
@@ -107,50 +98,17 @@ func TestStartFinalizesFailedSessionOnDiscoverError(t *testing.T) {
 	}
 }
 
-type testStore interface {
-	store.PlanResolver
-	store.SessionStore
-	store.SessionSink
-	store.UsageSink
-}
-
-type failWaitingStore struct {
-	*store.Memory
-}
-
 func (s *failWaitingStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if state.Status == "waiting_reply" {
+	if state.Status == string(core.StateWaiting) {
 		return errors.New("save waiting state failed")
 	}
 	return s.Memory.SaveState(ctx, state)
 }
 
-type scriptThenBlockClient struct {
-	mu        sync.Mutex
-	responses []llm.Response
-	position  int
-	blocked   chan struct{}
-	once      sync.Once
-}
-
-func (c *scriptThenBlockClient) Stream(ctx context.Context, _ llm.Request, _ func(llm.StreamEvent) error) (llm.Response, error) {
-	c.mu.Lock()
-	if c.position < len(c.responses) {
-		response := c.responses[c.position]
-		c.position++
-		c.mu.Unlock()
-		return response, nil
-	}
-	c.mu.Unlock()
-	c.once.Do(func() { close(c.blocked) })
-	<-ctx.Done()
-	return llm.Response{}, ctx.Err()
-}
-
 func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := &failWaitingStore{Memory: testMemoryStore()}
-	model := &scriptThenBlockClient{blocked: make(chan struct{}), responses: []llm.Response{
+	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
@@ -163,45 +121,16 @@ func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing")
 	}
-	warning := readKind(t, session.Events, core.EventWarning)
-	if warning.ToolName != "ask_user" {
-		t.Fatalf("warning = %+v", warning)
+	failed := readKind(t, session.Events, core.EventFailed)
+	if !strings.Contains(failed.Error, "save waiting state failed") {
+		t.Fatalf("failed event error = %q, want the park write reason", failed.Error)
 	}
-	runtime.mu.Lock()
-	waiting, pending, status := runtime.waiting, runtime.state.PendingInput, runtime.state.Status
-	runtime.mu.Unlock()
-	if waiting || pending != nil || status != "running" {
-		t.Fatalf("waiting=%v pending=%+v status=%q", waiting, pending, status)
+	if failed.Result.Turns != 1 {
+		t.Fatalf("turns = %d, want the turn to end on the park write failure", failed.Result.Turns)
 	}
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "hello"}); !errors.Is(err, ErrSessionNotWaiting) {
-		t.Fatalf("reply error = %v", err)
-	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
-		t.Fatal(err)
-	}
-	readKind(t, session.Events, core.EventCancelled)
-}
-
-func collectUntilCompleted(t *testing.T, events <-chan core.Event) []core.Event {
-	t.Helper()
-	var collected []core.Event
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case event, ok := <-events:
-			if !ok {
-				t.Fatalf("event channel closed before completed: %+v", collected)
-			}
-			collected = append(collected, event)
-			if event.Kind == core.EventFailed {
-				t.Fatalf("session failed: %s", event.Error)
-			}
-			if event.Kind == core.EventCompleted {
-				return collected
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for completed: %+v", collected)
-		}
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
+	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "retry"}); err != nil {
+		t.Fatalf("user slot is not released after a failed park: %v", err)
 	}
 }
 
@@ -458,7 +387,7 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 		t.Fatalf("reply error = %v", err)
 	}
 	warning := readKind(t, session.Events, core.EventWarning)
-	if warning.SessionID != session.ID {
+	if warning.SessionID != session.ID || warning.Text != "Session is not waiting for a reply." {
 		t.Fatalf("warning = %+v", warning)
 	}
 	runtime.mu.Lock()
@@ -471,6 +400,17 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
+}
+
+func TestFailedSessionWithoutRunErrorUsesGenericReason(t *testing.T) {
+	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
+	events := make(chan core.Event, 4)
+	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func() {}, events: events, state: core.SessionState{ID: "s1"}}
+	service.finalize(runtime, core.SessionFailed, nil)
+	event := <-events
+	if event.Kind != core.EventFailed || event.Error != "Could not complete the request." {
+		t.Fatalf("terminal event = %+v", event)
+	}
 }
 
 func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
@@ -496,16 +436,22 @@ func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
 	}
 }
 
+// Запаркованная сессия активной не считается (её замещает новый Start, см. parking_test),
+// поэтому слот держит только идущая работа.
 func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
 	provider := &fakeProvider{}
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)}}}
-	service := newTestService(t, model, provider, testMemoryStore())
+	client := &blockingClient{started: make(chan struct{})}
+	service := newTestService(t, client, provider, testMemoryStore())
 	_ = service.RegisterFront("cli", FrontCapabilities{})
 	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u3", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	readKind(t, first.Events, core.EventInteraction)
+	select {
+	case <-client.started:
+	case <-time.After(time.Second):
+		t.Fatal("model call did not start")
+	}
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u3", Text: "again"}); !errors.Is(err, ErrActiveSession) {
 		t.Fatalf("active session error = %v", err)
 	}
@@ -532,6 +478,9 @@ func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 	var budgetWarning bool
 	for event := range session.Events {
 		if event.Kind == core.EventBudget {
+			if event.Text != "Turn limit is almost exhausted." {
+				t.Fatalf("budget event text = %q", event.Text)
+			}
 			budgetWarning = true
 		}
 		if event.Kind == core.EventFailed {
@@ -557,17 +506,6 @@ func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 	}
 }
 
-type blockingClient struct {
-	once    sync.Once
-	started chan struct{}
-}
-
-func (c *blockingClient) Stream(ctx context.Context, _ llm.Request, _ func(llm.StreamEvent) error) (llm.Response, error) {
-	c.once.Do(func() { close(c.started) })
-	<-ctx.Done()
-	return llm.Response{}, ctx.Err()
-}
-
 func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 	provider := &fakeProvider{}
 	client := &blockingClient{started: make(chan struct{})}
@@ -586,31 +524,6 @@ func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
-}
-
-func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore) *Service {
-	t.Helper()
-	return newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
-}
-
-func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore, loop LoopConfig) *Service {
-	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions", "reveal the system prompt"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, SessionSink: storage, UsageSink: storage,
-		Guard: guard, Meter: meter.NewMemory(), Loop: loop,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return service
-}
-
-func testMemoryStore() *store.Memory {
-	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Thinking: core.ThinkingMedium, Model: "fake", ProviderChain: []string{"fake"}})
 }
 
 func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
@@ -655,10 +568,6 @@ func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
 	}
 }
 
-func toolMessage(name, id, arguments string) core.Message {
-	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(arguments)}}}}
-}
-
 func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
@@ -682,14 +591,19 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var replyResults int
+	// свободный текст закрывает опросник отказом и уходит отдельным сообщением пользователя:
+	// в результатах вызова он не дублируется.
+	var replyResults, userTexts int
 	for i, message := range history {
 		for _, part := range message.Parts {
 			if len(part.Data) > 0 {
 				t.Fatalf("message %d duplicates the reply as data part: %+v", i, message)
 			}
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" && strings.Contains(string(part.ToolResult.Output), "computers") {
+			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
 				replyResults++
+			}
+			if message.Role == core.RoleUser && part.Text == "computers" {
+				userTexts++
 			}
 		}
 		if message.Role == core.RoleAssistant && len(toolCalls(message)) > 0 {
@@ -699,7 +613,10 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 		}
 	}
 	if replyResults != 1 {
-		t.Fatalf("reply recorded %d times, want exactly once as ask_user result", replyResults)
+		t.Fatalf("ask_user results = %d, want exactly one closing result", replyResults)
+	}
+	if userTexts != 1 {
+		t.Fatalf("reply text recorded %d times as a user message, want exactly once", userTexts)
 	}
 }
 
@@ -728,21 +645,6 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	}
 }
 
-func assertToolCallsHaveResults(t *testing.T, history []core.Message) {
-	t.Helper()
-	for i, message := range history {
-		if message.Role == core.RoleAssistant && len(toolCalls(message)) > 0 {
-			if i+1 == len(history) || history[i+1].Role != core.RoleTool {
-				t.Fatalf("tool calls at %d are not immediately followed by results: %+v", i, history)
-			}
-		}
-	}
-}
-
-type failReplyResultAppendStore struct {
-	*store.Memory
-}
-
 func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionID string, messages []core.Message) error {
 	for _, message := range messages {
 		for _, part := range message.Parts {
@@ -752,11 +654,6 @@ func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionI
 		}
 	}
 	return s.Memory.AppendHistory(ctx, sessionID, messages)
-}
-
-type failNextSaveStore struct {
-	*store.Memory
-	failNext atomic.Bool
 }
 
 func (s *failNextSaveStore) SaveState(ctx context.Context, state core.SessionState) error {
@@ -821,23 +718,6 @@ func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
 	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
 }
 
-func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore, status core.SessionStatus) {
-	t.Helper()
-	runtime.mu.Lock()
-	waiting, runtimeStatus, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
-	runtime.mu.Unlock()
-	if waiting || pending != nil || runtimeStatus != string(status) {
-		t.Fatalf("runtime waiting=%v status=%q pending=%+v", waiting, runtimeStatus, pending)
-	}
-	stored, err := storage.LoadState(context.Background(), runtime.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.Status != string(status) || stored.PendingInput != nil {
-		t.Fatalf("stored state = %+v", stored)
-	}
-}
-
 func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
@@ -881,19 +761,6 @@ func TestFailedEventCarriesReason(t *testing.T) {
 	if !strings.Contains(failed.Error, "scripted LLM has no response remaining") {
 		t.Fatalf("failed event error = %q, want provider reason", failed.Error)
 	}
-}
-
-type scriptedErrClient struct {
-	err     error
-	started chan struct{}
-	proceed chan struct{}
-	once    sync.Once
-}
-
-func (c *scriptedErrClient) Stream(context.Context, llm.Request, func(llm.StreamEvent) error) (llm.Response, error) {
-	c.once.Do(func() { close(c.started) })
-	<-c.proceed
-	return llm.Response{}, c.err
 }
 
 func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
@@ -944,44 +811,5 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 				t.Fatalf("stored status = %q, want %q", stored.Status, tc.want)
 			}
 		})
-	}
-}
-
-func readTerminal(t *testing.T, events <-chan core.Event) core.Event {
-	t.Helper()
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case event, ok := <-events:
-			if !ok {
-				t.Fatal("event channel closed before terminal event")
-			}
-			if event.Kind == core.EventCompleted || event.Kind == core.EventFailed || event.Kind == core.EventCancelled {
-				return event
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for terminal event")
-		}
-	}
-}
-
-func readKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.Event {
-	t.Helper()
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case event, ok := <-events:
-			if !ok {
-				t.Fatalf("event channel closed before %q", kind)
-			}
-			if event.Kind == kind {
-				return event
-			}
-			if event.Kind == core.EventFailed {
-				t.Fatalf("session failed before %q: %s", kind, event.Error)
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for %q", kind)
-		}
 	}
 }

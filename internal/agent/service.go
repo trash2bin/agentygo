@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"market-agent/internal/agent/control"
@@ -38,9 +39,17 @@ type LoopConfig struct {
 	MaxToolParallelism int
 	ToolRatePerSecond  float64
 	ToolRateBurst      int
-	SystemPrompt       string
-	WrapUpPrompt       string
+	// EventSendTimeoutMillis ограничивает любую отправку события фронту,
+	// включая терминальные: фронт, переставший читать, не должен держать сессию.
+	EventSendTimeoutMillis int
+	// ParkingTTLMillis — сколько живёт запаркованное состояние; 0 = значение по умолчанию.
+	ParkingTTLMillis int64
+	SystemPrompt     string
+	WrapUpPrompt     string
 }
+
+// sessionEventBuffer — ёмкость канала событий сессии: фронт читает его асинхронно.
+const sessionEventBuffer = 256
 
 type Service struct {
 	deps     Dependencies
@@ -56,20 +65,23 @@ type runtimeSession struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	events       chan core.Event
-	replies      chan core.Reply
+	sendMu       sync.Mutex // сериализует отправку события и закрытие потока
+	eventsClosed bool       // под sendMu; session.mu под ним не берётся
 	mu           sync.Mutex
 	waiting      bool
+	resumed      bool
+	parked       atomic.Bool
 	state        core.SessionState
 	budget       core.Budget
-	started      time.Time
 	usage        core.Usage
 	turns        int
 	toolCalls    int
 	toolCounts   map[string]int
+	activeMillis int64
+	activeSince  time.Time
 	toolSet      *tools.Registry
 	finalText    string
 	finalize     sync.Once
-	eventsClosed bool
 }
 
 func NewService(deps Dependencies) (*Service, error) {
@@ -96,6 +108,12 @@ func NewService(deps Dependencies) (*Service, error) {
 	}
 	if deps.Loop.ToolRateBurst < 1 {
 		deps.Loop.ToolRateBurst = 1
+	}
+	if deps.Loop.EventSendTimeoutMillis < 1 {
+		deps.Loop.EventSendTimeoutMillis = 1000
+	}
+	if deps.Loop.ParkingTTLMillis < 1 {
+		deps.Loop.ParkingTTLMillis = 24 * 60 * 60 * 1000
 	}
 	return &Service{deps: deps, fronts: make(map[string]FrontCapabilities), sessions: make(map[string]*runtimeSession), byUser: make(map[string]string)}, nil
 }
@@ -125,12 +143,25 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.mu.Unlock()
 		return Session{}, fmt.Errorf("front %q is not registered", request.FrontID)
 	}
+	// захват под мьютексом сервиса закрывает гонку с одновременным Reply:
+	// либо запаркованную сессию замещает новый старт, либо она уже возобновляется.
+	var superseded *runtimeSession
 	if sessionID := s.byUser[request.UserID]; sessionID != "" {
-		s.mu.Unlock()
-		return Session{}, ErrActiveSession
+		existing := s.sessions[sessionID]
+		if existing == nil {
+			delete(s.byUser, request.UserID)
+		} else if existing.capture() {
+			superseded = existing
+		} else {
+			s.mu.Unlock()
+			return Session{}, ErrActiveSession
+		}
 	}
 	id, err := newSessionID()
 	if err != nil {
+		if superseded != nil {
+			superseded.uncapture()
+		}
 		s.mu.Unlock()
 		return Session{}, err
 	}
@@ -140,15 +171,20 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		userID:     request.UserID,
 		ctx:        sessionCtx,
 		cancel:     cancel,
-		events:     make(chan core.Event, 256),
-		replies:    make(chan core.Reply, 1),
-		started:    time.Now(),
+		events:     make(chan core.Event, sessionEventBuffer),
 		toolCounts: make(map[string]int),
 		state:      core.SessionState{ID: id, UserID: request.UserID},
 	}
 	s.sessions[id] = runtime
 	s.byUser[request.UserID] = id
 	s.mu.Unlock()
+	if superseded != nil {
+		status := core.StateSuperseded
+		if superseded.expiryReached() {
+			status = core.StateExpired
+		}
+		s.settleParked(superseded, status)
+	}
 
 	budget, err := s.deps.Plans.ResolveBudget(ctx, request.UserID)
 	if err != nil {
@@ -162,46 +198,55 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		return Session{}, err
 	}
 	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "provider_chain", budget.ProviderChain, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
-	definitions, err := s.deps.ToolProvider.Discover(ctx, request.Marketplaces)
-	if err != nil {
-		err = fmt.Errorf("discover marketplace tools: %w", err)
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
-	toolSet := tools.NewRegistry()
-	if err := control.RegisterAll(toolSet, controlSession{service: s, runtime: runtime}); err != nil {
-		err = fmt.Errorf("register control tools: %w", err)
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
-	for _, definition := range definitions {
-		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
-			s.deps.Logger.Error("register parser tool", "session_id", id, "tool", definition.Name, "error", err)
-			continue
-		}
-		if err := toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst); err != nil {
-			s.finalize(runtime, core.SessionFailed, err)
-			return Session{}, err
-		}
-	}
 	runtime.budget = budget
-	runtime.toolSet = toolSet
 	runtime.state = core.SessionState{
-		ID:     id,
-		UserID: request.UserID,
-		Status: "running",
-		Budget: budget,
+		ID:           id,
+		UserID:       request.UserID,
+		Status:       string(core.StateRunning),
+		Budget:       budget,
+		Marketplaces: append([]string{}, request.Marketplaces...),
+	}
+	if err := s.buildTools(runtime, request.Marketplaces); err != nil {
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
 	}
 	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
 		err = fmt.Errorf("save initial session state: %w", err)
 		s.finalize(runtime, core.SessionFailed, err)
 		return Session{}, err
 	}
+	runtime.mu.Lock()
+	runtime.startActive()
+	runtime.mu.Unlock()
 	go s.run(runtime, request.Text)
 	return Session{ID: id, Events: runtime.events}, nil
 }
 
-func (s *Service) Reply(_ context.Context, sessionID string, reply core.Reply) error {
+// buildTools собирает набор тулов сессии: control-тулы плюс тулы маркетплейсов
+// из сохранённого списка — возобновление собирает тот же набор, что и старт.
+func (s *Service) buildTools(session *runtimeSession, marketplaces []string) error {
+	definitions, err := s.deps.ToolProvider.Discover(session.ctx, marketplaces)
+	if err != nil {
+		return fmt.Errorf("discover marketplace tools: %w", err)
+	}
+	toolSet := tools.NewRegistry()
+	if err := control.RegisterAll(toolSet, controlSession{runtime: session}); err != nil {
+		return fmt.Errorf("register control tools: %w", err)
+	}
+	for _, definition := range definitions {
+		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
+			s.deps.Logger.Error("register parser tool", "session_id", session.id, "tool", definition.Name, "error", err)
+			continue
+		}
+		if err := toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst); err != nil {
+			return err
+		}
+	}
+	session.toolSet = toolSet
+	return nil
+}
+
+func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply) error {
 	if !reply.Cancel {
 		payload, err := json.Marshal(reply)
 		if err != nil {
@@ -213,44 +258,48 @@ func (s *Service) Reply(_ context.Context, sessionID string, reply core.Reply) e
 	}
 	session, ok := s.session(sessionID)
 	if !ok {
-		return ErrSessionNotFound
+		return s.replyDetached(ctx, sessionID, reply)
 	}
 	if reply.Cancel {
-		session.cancel()
+		s.stopParked(session)
 		return nil
 	}
-	session.mu.Lock()
-	if !session.waiting {
-		if !session.eventsClosed {
-			select {
-			case session.events <- core.Event{SessionID: session.id, Kind: core.EventWarning, Text: "Сессия не ожидает ответа."}:
-			default:
-			}
+	if err := s.captureParked(session); err != nil {
+		if errors.Is(err, ErrSessionNotWaiting) {
+			s.rejectReply(session)
 		}
-		session.mu.Unlock()
-		return ErrSessionNotWaiting
-	}
-	if err := validateReply(session.state.PendingInput, reply); err != nil {
-		session.mu.Unlock()
 		return err
 	}
+	session.mu.Lock()
+	pending := session.state.PendingInput
+	session.mu.Unlock()
+	if err := validateReply(pending, reply); err != nil {
+		session.uncapture()
+		return err
+	}
+	go s.resume(session, reply)
+	return nil
+}
+
+// rejectReply сообщает фронту, что идущая сессия не ждёт ответа.
+func (s *Service) rejectReply(session *runtimeSession) {
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
+	if session.eventsClosed {
+		return
+	}
 	select {
-	case session.replies <- reply:
-		session.waiting = false
-		session.mu.Unlock()
-		return nil
+	case session.events <- core.Event{SessionID: session.id, Kind: core.EventWarning, Text: "Session is not waiting for a reply."}:
 	default:
-		session.mu.Unlock()
-		return ErrReplyAlreadySubmitted
 	}
 }
 
-func (s *Service) Stop(_ context.Context, sessionID string) error {
+func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	session, ok := s.session(sessionID)
 	if !ok {
-		return ErrSessionNotFound
+		return s.replyDetached(ctx, sessionID, core.Reply{Cancel: true})
 	}
-	session.cancel()
+	s.stopParked(session)
 	return nil
 }
 
@@ -284,6 +333,8 @@ var (
 	ErrSessionNotFound       = errors.New("session not found")
 	ErrSessionNotWaiting     = errors.New("session is not waiting for a reply")
 	ErrReplyAlreadySubmitted = errors.New("reply already submitted")
+	ErrSessionDetached       = errors.New("session is parked without an attached front: no event stream is available")
+	ErrSessionExpired        = errors.New("parked session expired")
 )
 
 var _ Agent = (*Service)(nil)

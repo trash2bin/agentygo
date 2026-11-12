@@ -1,27 +1,23 @@
 package control
 
 import (
-	"context"
 	"errors"
 
 	"market-agent/internal/core"
 )
 
-// ErrResumption — ошибка записи при возобновлении: ответ уже потреблён,
-// турн нельзя продолжать в состоянии, расходящемся с сохранённым.
-var ErrResumption = errors.New("resumption state write failed")
+// ErrParked — не ошибка: интерактивный тул объявил ожидаемый ввод, loop
+// приостанавливает сессию до Reply, горутина loop завершается.
+var ErrParked = errors.New("session parked awaiting user reply")
 
-// Session — узкий контур сессии, нужный хендлерам control-тулов:
-// ожидание Reply, запись состояния/истории и доставка событий.
+// AskUserName — имя интерактивного тула: единственный тул, который паркует сессию.
+const AskUserName = "ask_user"
+
+// Session — узкий контур сессии для хендлеров control-тулов: хендлер только
+// объявляет, что именно спросить. Запись состояния паузы и выдача опросника
+// фронту — шаги loop, у которого есть полный турн.
 type Session interface {
-	// BeginWait фиксирует ожидание ответа в памяти и сохраняет состояние сессии.
-	BeginWait(interaction core.Interaction) error
-	// Deliver доставляет опросник фронту.
-	Deliver(interaction core.Interaction) error
-	// WaitReply ждёт Reply или отмены сессии.
-	WaitReply(ctx context.Context) (core.Reply, error)
-	// ResetWait сбрасывает ожидание в памяти без сохранения.
-	ResetWait()
-	// CommitWait снимает ожидание в памяти и сохраняет состояние сессии.
-	CommitWait() error
+	// SetPending объявляет ожидаемый ввод в памяти: в store ничего не пишет
+	// и парковку не фиксирует.
+	SetPending(interaction core.Interaction)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"market-agent/internal/agent/control"
@@ -16,6 +17,37 @@ import (
 )
 
 func (s *Service) run(session *runtimeSession, initialText string) {
+	s.execute(session, func() error {
+		if s.deps.Loop.SystemPrompt != "" {
+			if err := s.appendMessage(session, core.Message{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}}}); err != nil {
+				return err
+			}
+		}
+		if err := s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: initialText}}}); err != nil {
+			return err
+		}
+		text, err := s.runLoop(session)
+		session.setFinalText(text)
+		return err
+	})
+}
+
+// finalText пишут горутины старта и возобновления: доступ только под session.mu.
+func (session *runtimeSession) setFinalText(text string) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.finalText = text
+}
+
+func (session *runtimeSession) finalAnswer() string {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.finalText
+}
+
+// execute — общая обёртка работы loop для старта и возобновления: паника и ошибка
+// финализируют сессию, парковка — нет.
+func (s *Service) execute(session *runtimeSession, body func() error) {
 	status := core.SessionFailed
 	var runErr error
 	defer func() {
@@ -24,19 +56,12 @@ func (s *Service) run(session *runtimeSession, initialText string) {
 			status = core.SessionFailed
 			s.deps.Logger.Error("agent loop panic", "session_id", session.id, "panic", recovered)
 		}
-		s.finalize(session, status, runErr)
-	}()
-	if s.deps.Loop.SystemPrompt != "" {
-		if err := s.appendMessage(session, core.Message{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}}}); err != nil {
-			runErr = err
+		if errors.Is(runErr, control.ErrParked) {
 			return
 		}
-	}
-	if err := s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: initialText}}}); err != nil {
-		runErr = err
-		return
-	}
-	session.finalText, runErr = s.runLoop(session)
+		s.finalize(session, status, runErr)
+	}()
+	runErr = body()
 	if runErr == nil {
 		status = core.SessionSucceeded
 	} else if (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) && session.ctx.Err() != nil {
@@ -45,20 +70,21 @@ func (s *Service) run(session *runtimeSession, initialText string) {
 }
 
 func (s *Service) runLoop(session *runtimeSession) (string, error) {
-	for turn := 1; ; turn++ {
+	for {
 		if err := session.ctx.Err(); err != nil {
 			return "", err
 		}
-		if elapsed := time.Since(session.started); session.budget.MaxDurationMillis > 0 && elapsed > time.Duration(session.budget.MaxDurationMillis)*time.Millisecond {
+		if session.budget.MaxDurationMillis > 0 && session.activeDuration() > time.Duration(session.budget.MaxDurationMillis)*time.Millisecond {
 			return "", errors.New("session duration budget exhausted")
 		}
 		if session.budget.MaxCostUSD > 0 && session.usage.CostUSD >= session.budget.MaxCostUSD {
 			return "", errors.New("session cost budget exhausted")
 		}
-		session.turns = turn
+		session.turns++
+		turn := session.turns
 		finalCall := turn > session.budget.MaxTurns+s.deps.Loop.ExtraTurns
 		if turn == session.budget.MaxTurns {
-			if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Лимит ходов почти исчерпан."}); err != nil {
+			if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Turn limit is almost exhausted."}); err != nil {
 				return "", err
 			}
 			if s.deps.Loop.WrapUpPrompt != "" {
@@ -105,34 +131,83 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			}
 			return messageText(response.Message), nil
 		}
-		results := s.executeToolCalls(session, calls)
+		results, err := s.executeToolCalls(session, calls)
+		if err != nil {
+			return "", err
+		}
+		parkIndex := -1
 		for i, call := range calls {
 			if !session.toolSet.IsControl(call.Name) {
 				continue
 			}
+			if parkIndex >= 0 {
+				// в сессии один ожидающий ввод: остальные интерактивные вызовы турна отклоняются
+				results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.MustText(prompts.AskUserSinglePending(prompts.AskUserSinglePendingInput{}))}
+				continue
+			}
 			result, err := session.toolSet.Execute(session.ctx, call)
 			if err != nil {
-				if errors.Is(err, control.ErrResumption) {
-					return "", err
+				if errors.Is(err, control.ErrParked) {
+					parkIndex = i
+					continue
 				}
 				s.deps.Logger.Warn("control tool rejected", "session_id", session.id, "tool", call.Name, "error", err)
 			}
 			results[i] = result
 			if result.Error != "" {
-				_ = s.emit(session, core.Event{Kind: core.EventWarning, ToolName: call.Name, Text: result.Error})
+				if err := s.emit(session, core.Event{Kind: core.EventWarning, ToolName: call.Name, Text: result.Error}); err != nil {
+					return "", err
+				}
 			}
 		}
-		parts := make([]core.Part, 0, len(results))
-		for i := range results {
-			parts = append(parts, core.Part{Kind: "tool_result", ToolResult: &results[i]})
+		if parkIndex >= 0 {
+			// порядок обязательный: результаты турна в историю, запись паузы,
+			// освобождение истории, опросник фронту. Иначе быстрый ответ
+			// возобновляет сессию с недописанной историей.
+			if err := s.appendToolResults(session, results, parkIndex); err != nil {
+				return "", err
+			}
+			session.mu.Lock()
+			pending := session.state.PendingInput
+			session.mu.Unlock()
+			if pending == nil {
+				return "", errors.New("parked session has no pending interaction")
+			}
+			if err := s.park(session); err != nil {
+				return "", err
+			}
+			s.dropHistory(session)
+			interaction := *pending
+			if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
+				return "", err
+			}
+			return "", control.ErrParked
 		}
-		if err := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: parts}); err != nil {
+		if err := s.appendToolResults(session, results, -1); err != nil {
 			return "", err
 		}
 	}
 }
 
-func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCall) []core.ToolResult {
+// appendToolResults пишет результаты турна одним сообщением; skip исключает
+// висящий вызов, который закроется при возобновлении.
+func (s *Service) appendToolResults(session *runtimeSession, results []core.ToolResult, skip int) error {
+	parts := make([]core.Part, 0, len(results))
+	for i := range results {
+		if i == skip || results[i].CallID == "" {
+			continue
+		}
+		parts = append(parts, core.Part{Kind: "tool_result", ToolResult: &results[i]})
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: parts})
+}
+
+// executeToolCalls выполняет неинтерактивные вызовы турна: недоступный фронт
+// обрывает турн до запуска оставшихся вызовов.
+func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCall) ([]core.ToolResult, error) {
 	results := make([]core.ToolResult, len(calls))
 	eligible := make([]core.ToolCall, 0, len(calls))
 	indices := make([]int, 0, len(calls))
@@ -161,11 +236,16 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		session.toolCounts[call.Name]++
 		eligible = append(eligible, call)
 		indices = append(indices, i)
-		_ = s.emit(session, core.Event{Kind: core.EventToolStarted, ToolCallID: call.ID, ToolName: call.Name})
+		if err := s.emit(session, core.Event{Kind: core.EventToolStarted, ToolCallID: call.ID, ToolName: call.Name}); err != nil {
+			return results, err
+		}
 	}
 	if len(eligible) == 0 {
-		return results
+		return results, nil
 	}
+	// хук вызывается параллельно, поэтому ошибка отправки фиксируется под мьютексом
+	var hookMu sync.Mutex
+	var hookErr error
 	executed := session.toolSet.ExecuteAllWithHook(session.ctx, eligible, s.deps.Loop.MaxToolParallelism, func(index int, result core.ToolResult, duration time.Duration) {
 		_ = s.deps.UsageSink.AppendToolUsage(context.Background(), store.ToolUsageRecord{
 			At: time.Now(), SessionID: session.id, ToolName: eligible[index].Name,
@@ -178,12 +258,18 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 			kind = core.EventWarning
 			text = result.Error
 		}
-		_ = s.emit(session, core.Event{Kind: kind, ToolCallID: result.CallID, ToolName: result.Name, Text: text})
+		if err := s.emit(session, core.Event{Kind: kind, ToolCallID: result.CallID, ToolName: result.Name, Text: text}); err != nil {
+			hookMu.Lock()
+			if hookErr == nil {
+				hookErr = err
+			}
+			hookMu.Unlock()
+		}
 	})
 	for i, result := range executed {
 		results[indices[i]] = result
 	}
-	return results
+	return results, hookErr
 }
 
 func (s *Service) appendMessage(session *runtimeSession, message core.Message) error {
@@ -197,22 +283,45 @@ func (s *Service) appendMessage(session *runtimeSession, message core.Message) e
 	if err := s.deps.Sessions.AppendHistory(session.ctx, session.id, []core.Message{message}); err != nil {
 		return err
 	}
+	session.mu.Lock()
 	session.state.History = append(session.state.History, message)
+	session.mu.Unlock()
 	return s.saveState(session)
 }
 
 func (s *Service) saveState(session *runtimeSession) error {
+	session.mu.Lock()
 	session.state.UpdatedAtUnix = time.Now().Unix()
-	return s.deps.Sessions.SaveState(session.ctx, session.state)
+	session.state.Turns = session.turns
+	session.state.ToolCalls = session.toolCalls
+	session.state.ToolCounts = copyCounts(session.toolCounts)
+	session.state.Usage = session.usage
+	session.state.ActiveMillis = session.activeTime().Milliseconds()
+	state := session.state
+	session.mu.Unlock()
+	return s.deps.Sessions.SaveState(session.ctx, state)
 }
 
+// errEventStreamClosed — поток сессии уже закрыт финалом или снятием паузы.
+var errEventStreamClosed = errors.New("session event stream is closed")
+
+// emit держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
 func (s *Service) emit(session *runtimeSession, event core.Event) error {
 	event.SessionID = session.id
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
+	if session.eventsClosed {
+		return errEventStreamClosed
+	}
+	timer := time.NewTimer(time.Duration(s.deps.Loop.EventSendTimeoutMillis) * time.Millisecond)
+	defer timer.Stop()
 	select {
 	case <-session.ctx.Done():
 		return session.ctx.Err()
 	case session.events <- event:
 		return nil
+	case <-timer.C:
+		return fmt.Errorf("front does not read session events within %dms", s.deps.Loop.EventSendTimeoutMillis)
 	}
 }
 
@@ -230,9 +339,12 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 			CacheWriteTokens: session.usage.CacheWriteTokens,
 		}
 		session.mu.Lock()
+		session.stopActive()
 		session.state.Status = string(status)
 		session.state.PendingInput = nil
+		session.state.PendingCallID = ""
 		session.waiting = false
+		session.parked.Store(false)
 		session.mu.Unlock()
 		if err := s.deps.Sessions.SaveState(context.Background(), session.state); err != nil {
 			s.deps.Logger.Error("save final session state", "session_id", session.id, "error", err)
@@ -244,7 +356,7 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 		switch status {
 		case core.SessionFailed:
 			finalEvent.Kind = core.EventFailed
-			finalEvent.Error = "Не удалось завершить запрос."
+			finalEvent.Error = "Could not complete the request."
 			if runErr != nil {
 				finalEvent.Error = runErr.Error()
 				s.deps.Logger.Error("agent session failed", "session_id", session.id, "error", runErr)
@@ -253,25 +365,35 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 			finalEvent.Kind = core.EventCancelled
 		}
 		s.release(session)
-		if status == core.SessionSucceeded && session.finalText != "" {
-			sendTerminalEvent(session, core.Event{SessionID: session.id, Kind: core.EventFinalText, Text: session.finalText})
+		if text := session.finalAnswer(); status == core.SessionSucceeded && text != "" {
+			finalText := core.Event{SessionID: session.id, Kind: core.EventFinalText, Text: text}
+			if !s.sendTerminal(session, finalText) {
+				s.deps.Logger.Error("terminal event not delivered", "session_id", session.id, "kind", finalText.Kind)
+			}
 		}
-		sendTerminalEvent(session, finalEvent)
-		session.mu.Lock()
-		session.eventsClosed = true
-		close(session.events)
-		session.mu.Unlock()
+		if !s.sendTerminal(session, finalEvent) {
+			s.deps.Logger.Error("terminal event not delivered", "session_id", session.id, "kind", finalEvent.Kind)
+		}
+		s.closeEvents(session)
 	})
 }
 
-// sendTerminalEvent доставляет события финала с ограниченным ожиданием:
-// фронт мог перестать читать канал.
-func sendTerminalEvent(session *runtimeSession, event core.Event) {
-	timer := time.NewTimer(time.Second)
+// sendTerminal доставляет события финала с тем же ограничением по времени,
+// что и обычный emit: фронт мог перестать читать канал. Недоставка — факт для лога,
+// исход работы к этому моменту уже записан.
+func (s *Service) sendTerminal(session *runtimeSession, event core.Event) bool {
+	session.sendMu.Lock()
+	defer session.sendMu.Unlock()
+	if session.eventsClosed {
+		return false
+	}
+	timer := time.NewTimer(time.Duration(s.deps.Loop.EventSendTimeoutMillis) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case session.events <- event:
+		return true
 	case <-timer.C:
+		return false
 	}
 }
 

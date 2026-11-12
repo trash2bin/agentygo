@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,48 +12,11 @@ import (
 )
 
 type fakeSession struct {
-	begun      []core.Interaction
-	delivered  []core.Interaction
-	resets     int
-	commits    int
-	reply      core.Reply
-	beginErr   error
-	deliverErr error
-	commitErr  error
-	waitErr    error
+	pending []core.Interaction
 }
 
-func (s *fakeSession) BeginWait(interaction core.Interaction) error {
-	if s.beginErr != nil {
-		return s.beginErr
-	}
-	s.begun = append(s.begun, interaction)
-	return nil
-}
-
-func (s *fakeSession) Deliver(interaction core.Interaction) error {
-	if s.deliverErr != nil {
-		return s.deliverErr
-	}
-	s.delivered = append(s.delivered, interaction)
-	return nil
-}
-
-func (s *fakeSession) WaitReply(context.Context) (core.Reply, error) {
-	if s.waitErr != nil {
-		return core.Reply{}, s.waitErr
-	}
-	return s.reply, nil
-}
-
-func (s *fakeSession) ResetWait() { s.resets++ }
-
-func (s *fakeSession) CommitWait() error {
-	if s.commitErr != nil {
-		return s.commitErr
-	}
-	s.commits++
-	return nil
+func (s *fakeSession) SetPending(interaction core.Interaction) {
+	s.pending = append(s.pending, interaction)
 }
 
 func newControlRegistry(t *testing.T, session Session) *tools.Registry {
@@ -122,27 +86,22 @@ func TestAskUserRejectedCallNeverReachesHandler(t *testing.T) {
 	session := &fakeSession{}
 	registry := newControlRegistry(t, session)
 	rejected(t, registry, `{}`)
-	if len(session.begun) != 0 || len(session.delivered) != 0 || session.commits != 0 {
+	if len(session.pending) != 0 {
 		t.Fatalf("handler ran on rejected call: %+v", session)
 	}
 }
 
-func TestAskUserValidCallRunsStateMachine(t *testing.T) {
-	session := &fakeSession{reply: core.Reply{Text: "computers"}}
+// Валидный вызов не ждёт ответа в горутине: он объявляет ожидаемый ввод
+// и возвращает сентинел парковки.
+func TestAskUserValidCallParksSession(t *testing.T) {
+	session := &fakeSession{}
 	registry := newControlRegistry(t, session)
-	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)})
-	if err != nil {
-		t.Fatalf("valid call: %v", err)
+	_, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)})
+	if !errors.Is(err, ErrParked) {
+		t.Fatalf("valid call error = %v, want ErrParked", err)
 	}
-	var reply core.Reply
-	if err := json.Unmarshal(result.Output, &reply); err != nil || reply.Text != "computers" {
-		t.Fatalf("output=%s err=%v", result.Output, err)
-	}
-	if len(session.begun) != 1 || session.begun[0].ID != "ask-1" {
-		t.Fatalf("interaction id not filled from call id: %+v", session.begun)
-	}
-	if len(session.delivered) != 1 || session.commits != 1 || session.resets != 0 {
-		t.Fatalf("state machine steps: %+v", session)
+	if len(session.pending) != 1 || session.pending[0].ID != "ask-1" {
+		t.Fatalf("interaction id not filled from call id: %+v", session.pending)
 	}
 }
 

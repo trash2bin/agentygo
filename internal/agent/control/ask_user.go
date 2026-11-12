@@ -8,9 +8,11 @@ import (
 	"market-agent/internal/core"
 )
 
-// AskUserInput — аргументы ask_user; источник истины опросника core.Interaction.
+// AskUserInput — аргументы ask_user; идентификатор опроса назначает runtime из
+// идентификатора вызова, поэтому поля id в аргументах модели нет.
 type AskUserInput struct {
-	core.Interaction
+	Title     string          `json:"title,omitempty"`
+	Questions []core.Question `json:"questions" jsonschema:"minItems=1"`
 }
 
 // JSONSchemaExtend добавляет условие, которое не выводится из типов:

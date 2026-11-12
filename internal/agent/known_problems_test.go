@@ -6,15 +6,6 @@ package agent
 import "testing"
 
 func TestKnownProblems(t *testing.T) {
-	t.Run("зависший-emit-блокирует-сессию-навсегда", func(t *testing.T) {
-		t.Skip(`loop.go emit(): select только на ctx.Done() и session.events (буфер 256), без таймаута.
-Фронт перестал читать канал -> loop вечен, finalize/release не вызываются,
-byUser[userID] залипает, Start() всегда ErrActiveSession до рестарта процесса.
-sendTerminalEvent защищён таймером 1с, обычный emit - нет; сессия живёт на
-context.Background() без дедлайна; проверка MaxDurationMillis только в начале турна.
-Фикс: change lifecycle (emit-таймаут / дедлайн сессии / разблокировка при смерти фронта).`)
-	})
-
 	t.Run("молчаливая-подмена-модели-в-plan", func(t *testing.T) {
 		t.Skip(`internal/agent/llm/plan.go modelForProvider(), уровень 3: если у провайдера из цепочки
 нет ни запрошенной модели, ни model_fallbacks - берётся ПЕРВАЯ модель провайдера из конфига.

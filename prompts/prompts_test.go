@@ -29,21 +29,6 @@ func TestGeneratedPromptAccessors(t *testing.T) {
 			want: "Ask the user for missing information and wait for a reply.",
 		},
 		{
-			name: "ControlErrSaveWait",
-			got:  func() (string, error) { return ControlErrSaveWait(ControlErrSaveWaitInput{}) },
-			want: "failed to persist the pending user reply",
-		},
-		{
-			name: "ControlErrDeliver",
-			got:  func() (string, error) { return ControlErrDeliver(ControlErrDeliverInput{}) },
-			want: "failed to deliver the question to the user",
-		},
-		{
-			name: "ControlErrWaitCancelled",
-			got:  func() (string, error) { return ControlErrWaitCancelled(ControlErrWaitCancelledInput{}) },
-			want: "session was cancelled while waiting for the user reply",
-		},
-		{
 			name: "ToolUnknown",
 			got:  func() (string, error) { return ToolUnknown(ToolUnknownInput{Name: "ghost_tool"}) },
 			want: `unknown tool "ghost_tool"`,
@@ -68,6 +53,16 @@ func TestGeneratedPromptAccessors(t *testing.T) {
 			got:  func() (string, error) { return ToolArgsInvalidJson(ToolArgsInvalidJsonInput{Snippet: `{"gold":1}`}) },
 			want: `arguments are not valid JSON: {"gold":1}`,
 		},
+		{
+			name: "AskUserDeclined",
+			got:  func() (string, error) { return AskUserDeclined(AskUserDeclinedInput{}) },
+			want: "the user declined to answer the questionnaire",
+		},
+		{
+			name: "AskUserSinglePending",
+			got:  func() (string, error) { return AskUserSinglePending(AskUserSinglePendingInput{}) },
+			want: "another questionnaire is already waiting for the user, so this call was rejected",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,12 +77,23 @@ func TestGeneratedPromptAccessors(t *testing.T) {
 	}
 }
 
-func TestControlErrorTextsAreEnglish(t *testing.T) {
+// Модель читает эти тексты как есть: кириллица и пустой вывод — регрессия контракта.
+func TestModelTextsHaveNoCyrillic(t *testing.T) {
 	accessors := map[string]func() (string, error){
-		"ControlErrSaveWait":      func() (string, error) { return ControlErrSaveWait(ControlErrSaveWaitInput{}) },
-		"ControlErrDeliver":       func() (string, error) { return ControlErrDeliver(ControlErrDeliverInput{}) },
-		"ControlErrWaitCancelled": func() (string, error) { return ControlErrWaitCancelled(ControlErrWaitCancelledInput{}) },
-		"AskUserDescription":      func() (string, error) { return AskUserDescription(AskUserDescriptionInput{}) },
+		"System":               func() (string, error) { return System(SystemInput{}) },
+		"WrapUp":               func() (string, error) { return WrapUp(WrapUpInput{}) },
+		"AskUserDescription":   func() (string, error) { return AskUserDescription(AskUserDescriptionInput{}) },
+		"AskUserDeclined":      func() (string, error) { return AskUserDeclined(AskUserDeclinedInput{}) },
+		"AskUserSinglePending": func() (string, error) { return AskUserSinglePending(AskUserSinglePendingInput{}) },
+		"ToolUnknown":          func() (string, error) { return ToolUnknown(ToolUnknownInput{Name: "name"}) },
+		"ToolBudgetReached":    func() (string, error) { return ToolBudgetReached(ToolBudgetReachedInput{}) },
+		"ToolCallLimit":        func() (string, error) { return ToolCallLimit(ToolCallLimitInput{Name: "name"}) },
+		"ToolUnavailableFinal": func() (string, error) {
+			return ToolUnavailableFinal(ToolUnavailableFinalInput{})
+		},
+		"ToolArgsInvalidJson": func() (string, error) {
+			return ToolArgsInvalidJson(ToolArgsInvalidJsonInput{Snippet: "snippet"})
+		},
 	}
 	for name, accessor := range accessors {
 		t.Run(name, func(t *testing.T) {

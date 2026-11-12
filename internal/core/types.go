@@ -1,6 +1,10 @@
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
 
 type Role string
 
@@ -82,6 +86,8 @@ const (
 	EventFinalText    EventKind = "final_text"
 	EventFailed       EventKind = "failed"
 	EventCancelled    EventKind = "cancelled"
+	EventSuperseded   EventKind = "superseded"
+	EventExpired      EventKind = "expired"
 	EventWarning      EventKind = "warning"
 )
 
@@ -124,9 +130,10 @@ type Option struct {
 }
 
 type Reply struct {
-	Text    string   `json:"text,omitempty"`
-	Answers []Answer `json:"answers,omitempty"`
-	Cancel  bool     `json:"cancel,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Answers  []Answer `json:"answers,omitempty"`
+	Declined bool     `json:"declined,omitempty"`
+	Cancel   bool     `json:"cancel,omitempty"`
 }
 
 type Answer struct {
@@ -141,6 +148,17 @@ const (
 	SessionSucceeded SessionStatus = "succeeded"
 	SessionFailed    SessionStatus = "failed"
 	SessionCancelled SessionStatus = "cancelled"
+)
+
+// Статусы состояния сессии в store; терминальные статусы совпадают с SessionStatus.
+type SessionStateStatus string
+
+const (
+	StateRunning    SessionStateStatus = "running"
+	StateWaiting    SessionStateStatus = "waiting"
+	StateSuperseded SessionStateStatus = "superseded"
+	StateExpired    SessionStateStatus = "expired"
+	StateCancelled  SessionStateStatus = SessionStateStatus(SessionCancelled)
 )
 
 type SessionResult struct {
@@ -167,11 +185,81 @@ type Budget struct {
 }
 
 type SessionState struct {
-	ID            string       `json:"id"`
-	UserID        string       `json:"user_id"`
-	Status        string       `json:"status"`
-	History       []Message    `json:"history"`
-	Budget        Budget       `json:"budget"`
-	PendingInput  *Interaction `json:"pending_input,omitempty"`
-	UpdatedAtUnix int64        `json:"updated_at_unix"`
+	ID         string         `json:"id"`
+	UserID     string         `json:"user_id"`
+	Status     string         `json:"status"`
+	History    []Message      `json:"history"`
+	Budget     Budget         `json:"budget"`
+	Turns      int            `json:"turns"`
+	ToolCalls  int            `json:"tool_calls"`
+	ToolCounts map[string]int `json:"tool_counts,omitempty"`
+	Usage      Usage          `json:"usage"`
+	// ActiveMillis — накопленное активное время loop; пауза его не расходует.
+	ActiveMillis int64        `json:"active_millis"`
+	Marketplaces []string     `json:"marketplaces"`
+	PendingInput *Interaction `json:"pending_input,omitempty"`
+	// PendingCallID — идентификатор висящего tool_call, который закроется результатом при возобновлении.
+	PendingCallID string `json:"pending_call_id,omitempty"`
+	// ExpiresAtUnixMillis — момент, после которого пауза не возобновляется; 0 — бессрочно.
+	ExpiresAtUnixMillis int64 `json:"expires_at_unix_ms,omitempty"`
+	UpdatedAtUnix       int64 `json:"updated_at_unix"`
+}
+
+// Validate отсекает состояние, которого не хватает для продолжения: нули вместо
+// счётчиков вернули бы сессию в работу с обнулёнными бюджетами. Состояние паузы
+// обязано содержать ровно один висящий вызов — тот, который закроет возобновление.
+func (state SessionState) Validate() error {
+	switch {
+	case state.ID == "":
+		return errors.New("session state has no id")
+	case state.UserID == "":
+		return errors.New("session state has no user id")
+	case state.Status == "":
+		return errors.New("session state has no status")
+	case state.Budget.Model == "" || state.Budget.MaxTurns < 1:
+		return errors.New("session state has an incomplete budget")
+	case (state.PendingInput == nil) != (state.PendingCallID == ""):
+		return errors.New("session state has inconsistent pending input")
+	case state.Status == string(StateWaiting) && state.PendingInput == nil:
+		return errors.New("session state waits for user input without a pending interaction")
+	case state.PendingInput != nil && state.PendingCallID != state.PendingInput.ID:
+		return fmt.Errorf("session state has pending call %q for interaction %q", state.PendingCallID, state.PendingInput.ID)
+	}
+	if state.Status != string(StateWaiting) {
+		return nil
+	}
+	if state.Turns < 1 {
+		return fmt.Errorf("session state waits with %d turns, want at least 1", state.Turns)
+	}
+	open := OpenToolCalls(state.History)
+	if len(open) != 1 {
+		return fmt.Errorf("session state waits with %d open tool calls, want exactly the pending one", len(open))
+	}
+	if open[0] != state.PendingCallID {
+		return fmt.Errorf("session state waits with open tool call %q, want the pending one %q", open[0], state.PendingCallID)
+	}
+	return nil
+}
+
+// OpenToolCalls возвращает вызовы истории без парного результата: закрыть их
+// обязан тот, кто продолжает историю, поэтому открытым остаётся только вызов,
+// который закроется при возобновлении.
+func OpenToolCalls(history []Message) []string {
+	closed := make(map[string]bool)
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil {
+				closed[part.ToolResult.CallID] = true
+			}
+		}
+	}
+	var open []string
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolCall != nil && !closed[part.ToolCall.ID] {
+				open = append(open, part.ToolCall.ID)
+			}
+		}
+	}
+	return open
 }

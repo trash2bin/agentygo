@@ -20,4 +20,7 @@ func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
 	if err := validateReply(interaction, core.Reply{Text: "fallback text"}); err != nil {
 		t.Fatalf("text fallback rejected: %v", err)
 	}
+	if err := validateReply(interaction, core.Reply{Declined: true}); err != nil {
+		t.Fatalf("decline rejected: %v", err)
+	}
 }
