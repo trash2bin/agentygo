@@ -200,7 +200,7 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return core.Budget{}, err
 	}
-	if budget.MaxTurns < 1 || budget.MaxToolCalls < 0 || budget.MaxCostUSD < 0 || budget.MaxDurationMillis < 1 || budget.Model == "" || len(budget.ProviderChain) == 0 {
+	if budget.MaxTurns < 1 || budget.MaxToolCalls < 0 || budget.MaxCostUSD < 0 || budget.MaxDurationMillis < 1 || budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
 		return core.Budget{}, errors.New("default budget is incomplete")
 	}
 	return budget, nil
@@ -229,7 +229,6 @@ func cloneState(state core.SessionState) core.SessionState {
 }
 
 func cloneBudget(budget core.Budget) core.Budget {
-	budget.ProviderChain = append([]string(nil), budget.ProviderChain...)
 	budget.ModelFallbacks = append([]string(nil), budget.ModelFallbacks...)
 	return budget
 }

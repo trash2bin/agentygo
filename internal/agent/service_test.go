@@ -188,7 +188,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 
 func TestWrapUpPromptAppendedOnce(t *testing.T) {
 	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
 		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
@@ -226,7 +226,7 @@ func TestWrapUpPromptAppendedOnce(t *testing.T) {
 
 func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 5, MaxToolCalls: 1, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := store.NewMemory(core.Budget{MaxTurns: 5, MaxToolCalls: 1, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("ghost_tool", "ghost-1", `{"query":"x"}`)},
 		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
@@ -265,7 +265,7 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 
 func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
 	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
 		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
@@ -461,7 +461,7 @@ func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
 
 func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
 		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
@@ -622,7 +622,7 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 
 func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
 		{Message: toolMessage("finish", "finish-9", `{"answer":"late answer"}`)},

@@ -197,7 +197,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.finalize(runtime, core.SessionFailed, err)
 		return Session{}, err
 	}
-	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "provider_chain", budget.ProviderChain, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
+	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
 	runtime.budget = budget
 	runtime.state = core.SessionState{
 		ID:           id,

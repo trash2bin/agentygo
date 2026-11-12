@@ -85,10 +85,6 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 	var failures []error
 	attemptNumber := 0
 	for _, target := range targets {
-		if target.err != nil {
-			failures = append(failures, target.err)
-			continue
-		}
 		if r.isCoolingDown(target.provider) {
 			failures = append(failures, fmt.Errorf("provider %q is in cooldown", target.provider))
 			continue

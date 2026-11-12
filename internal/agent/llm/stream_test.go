@@ -18,7 +18,7 @@ func TestRouterRejectsNilEmitAndUnknownModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), Request{Model: "m1"}, nil); err == nil || !strings.Contains(err.Error(), "stream callback is required") {
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, nil); err == nil || !strings.Contains(err.Error(), "stream callback is required") {
 		t.Fatalf("nil emit error = %v", err)
 	}
 	if _, err := router.Stream(context.Background(), Request{Model: "ghost"}, func(StreamEvent) error { return nil }); err == nil || !strings.Contains(err.Error(), `unknown model "ghost"`) {
@@ -29,14 +29,14 @@ func TestRouterRejectsNilEmitAndUnknownModels(t *testing.T) {
 	}
 }
 
-func TestRouterReportsUnconfiguredProviderInChain(t *testing.T) {
+func TestRouterReportsPoolWhenNoProviderHasClientForRequestedModel(t *testing.T) {
 	router, err := NewRouter(testRegistry(), map[string]Client{"p1": &attemptClient{responses: []Response{{}}}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = router.Stream(context.Background(), Request{Model: "m1", ProviderChain: []string{"p9"}}, func(StreamEvent) error { return nil })
-	if !errors.Is(err, ErrNoProvidersAvailable) || !strings.Contains(err.Error(), `provider "p9" is not configured`) {
-		t.Fatalf("error = %v, want ErrNoProvidersAvailable with unconfigured provider failure", err)
+	_, err = router.Stream(context.Background(), Request{Model: "m2", Pool: "paid"}, func(StreamEvent) error { return nil })
+	if !strings.Contains(err.Error(), `no provider in pool "paid" serves models [m2]`) {
+		t.Fatalf("error = %v, want pool and requested models listed", err)
 	}
 }
 
@@ -54,7 +54,7 @@ func TestRouterExhaustedChainReturnsJoinedFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = router.Stream(context.Background(), Request{Model: "m1", ProviderChain: []string{"p1", "p2"}}, func(StreamEvent) error { return nil })
+	_, err = router.Stream(context.Background(), Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, ErrNoProvidersAvailable) {
 		t.Fatalf("error = %v, want ErrNoProvidersAvailable", err)
 	}
@@ -77,7 +77,7 @@ func TestRouterCooldownUntilTomorrowMatchesNextUTCMidnight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil }); err == nil {
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil }); err == nil {
 		t.Fatal("request against cooling provider must fail")
 	}
 	now := time.Now().UTC()
@@ -99,7 +99,7 @@ func TestRouterCooldownDurationFromPatternWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil }); err == nil {
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil }); err == nil {
 		t.Fatal("request against cooling provider must fail")
 	}
 	want := time.Now().Add(2 * time.Minute)
@@ -115,10 +115,10 @@ func TestRouterThinkingPassThroughByCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), Request{Model: "m1", Thinking: core.ThinkingHigh}, func(StreamEvent) error { return nil }); err != nil {
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid", Thinking: core.ThinkingHigh}, func(StreamEvent) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), Request{Model: "m1", Thinking: core.ThinkingMedium}, func(StreamEvent) error { return nil }); err != nil {
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid", Thinking: core.ThinkingMedium}, func(StreamEvent) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(provider.requests) != 2 {
@@ -147,7 +147,7 @@ func TestRouterProviderTimeoutRecordedAsAttemptFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil })
+	_, err = router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, ErrNoProvidersAvailable) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
 		t.Fatalf("error = %v, want joined deadline failure", err)
 	}
@@ -168,7 +168,7 @@ func TestRouterRateLimitWaitsBetweenProviderCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := Request{Model: "m1", ProviderChain: []string{"p1"}}
+	request := Request{Model: "m1", Pool: "paid"}
 	emit := func(StreamEvent) error { return nil }
 	if _, err := router.Stream(context.Background(), request, emit); err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestRouterRechecksCooldownAfterRateLimitWithoutSerialization(t *testing.T) 
 	}
 	router.setCooldown("p1", time.Now().Add(time.Hour))
 	// прямой вызов цепочки минует внешние проверки cooldown в Stream
-	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil })
+	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, errSkipProvider) {
 		t.Fatalf("chain error = %v, want errSkipProvider", err)
 	}
@@ -229,7 +229,7 @@ func TestRouterCallerEmitPanicPropagates(t *testing.T) {
 	var recovered any
 	func() {
 		defer func() { recovered = recover() }()
-		_, _ = router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { panic("boom") })
+		_, _ = router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { panic("boom") })
 	}()
 	if recovered != "boom" {
 		t.Fatalf("recovered = %v, want boom", recovered)

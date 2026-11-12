@@ -10,7 +10,7 @@ import (
 )
 
 func TestResolveBudgetUsesDefaultForUnknownUser(t *testing.T) {
-	defaultBudget := core.Budget{MaxTurns: 4, MaxToolCalls: 7, MaxDurationMillis: 1000, Model: "gpt-6-luna", ModelFallbacks: []string{"gpt-6.1-terra"}, ProviderChain: []string{"openai"}}
+	defaultBudget := core.Budget{MaxTurns: 4, MaxToolCalls: 7, MaxDurationMillis: 1000, Model: "gpt-6-luna", ModelFallbacks: []string{"gpt-6.1-terra"}, Pool: "paid"}
 	storage := NewMemory(defaultBudget)
 	got, err := storage.ResolveBudget(context.Background(), "unknown")
 	if err != nil {
@@ -19,10 +19,9 @@ func TestResolveBudgetUsesDefaultForUnknownUser(t *testing.T) {
 	if got.Model != defaultBudget.Model || got.MaxTurns != defaultBudget.MaxTurns {
 		t.Fatalf("resolved budget = %+v, want %+v", got, defaultBudget)
 	}
-	got.ProviderChain[0] = "changed"
 	got.ModelFallbacks[0] = "changed"
 	again, _ := storage.ResolveBudget(context.Background(), "unknown")
-	if again.ProviderChain[0] != "openai" || again.ModelFallbacks[0] != "gpt-6.1-terra" {
+	if again.ModelFallbacks[0] != "gpt-6.1-terra" || again.Pool != "paid" {
 		t.Fatal("returned budget mutated stored default")
 	}
 }
@@ -42,8 +41,11 @@ func TestLoadDefaultBudgetPreservesFallbackOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(budget.ModelFallbacks) != 1 || budget.ModelFallbacks[0] != "nvidia/nemotron-3.5-lightning-30b-a3b" {
+	if len(budget.ModelFallbacks) != 2 || budget.ModelFallbacks[0] != "nvidia/nemotron-3.5-lightning-30b-a3b" || budget.ModelFallbacks[1] != "openai/gpt-6-luna" {
 		t.Fatalf("model fallbacks = %v", budget.ModelFallbacks)
+	}
+	if budget.Pool != "free" {
+		t.Fatalf("budget pool = %q, want free", budget.Pool)
 	}
 }
 
@@ -56,7 +58,7 @@ func resumeState() core.SessionState {
 			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find"}}},
 			{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user"}}}},
 		},
-		Budget:        core.Budget{MaxTurns: 5, MaxToolCalls: 10, MaxDurationMillis: 1000, Model: "fake", ProviderChain: []string{"fake"}},
+		Budget:        core.Budget{MaxTurns: 5, MaxToolCalls: 10, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:         2,
 		ToolCalls:     3,
 		ToolCounts:    map[string]int{"search_market": 3},
@@ -70,7 +72,7 @@ func resumeState() core.SessionState {
 }
 
 func TestStateRoundTripKeepsResumeFields(t *testing.T) {
-	storage := NewMemory(core.Budget{MaxTurns: 1, MaxDurationMillis: 1, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := NewMemory(core.Budget{MaxTurns: 1, MaxDurationMillis: 1, Model: "fake", Pool: "free"})
 	want := resumeState()
 	if err := storage.SaveState(context.Background(), want); err != nil {
 		t.Fatal(err)
@@ -107,7 +109,7 @@ func TestStateRoundTripKeepsResumeFields(t *testing.T) {
 }
 
 func TestLoadStateRejectsIncompleteState(t *testing.T) {
-	storage := NewMemory(core.Budget{MaxTurns: 1, MaxDurationMillis: 1, Model: "fake", ProviderChain: []string{"fake"}})
+	storage := NewMemory(core.Budget{MaxTurns: 1, MaxDurationMillis: 1, Model: "fake", Pool: "free"})
 	storage.states["broken"] = core.SessionState{ID: "broken", UserID: "u1", Status: "running"}
 	if _, err := storage.LoadState(context.Background(), "broken"); err == nil {
 		t.Fatal("state without a budget was loaded: resumption would start from zero counters")

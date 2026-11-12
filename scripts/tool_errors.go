@@ -80,7 +80,7 @@ func runCase(index int, c toolCase) (caseLog, error) {
 	}}
 	storage := store.NewMemory(core.Budget{
 		MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000,
-		Thinking: core.ThinkingMedium, Model: "fake", ProviderChain: []string{"fake"},
+		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
 	})
 	guard, err := agent.NewPatternGuard(agent.GuardConfig{
 		MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"},

@@ -6,23 +6,6 @@ package agent
 import "testing"
 
 func TestKnownProblems(t *testing.T) {
-	t.Run("молчаливая-подмена-модели-в-plan", func(t *testing.T) {
-		t.Skip(`internal/agent/llm/plan.go modelForProvider(), уровень 3: если у провайдера из цепочки
-нет ни запрошенной модели, ни model_fallbacks - берётся ПЕРВАЯ модель провайдера из конфига.
-Юзер запросил nemotron - получил gpt-6-luna по другому прайсу, ни лога, ни метрики.
-Между провайдерами модели не взаимозаменяемы - подмена ломает намерение.
-Фикс: change router - подмена только в пределах явных model_fallbacks, кросс-провайдерный фолбэк логируется.`)
-	})
-
-	t.Run("мёртвый-механизм-пулов", func(t *testing.T) {
-		t.Skip(`internal/agent/llm/registry.go Registry.ProviderChain(pool) вызывается только в тестах.
-Спека llm-abstraction «Цепочка провайдеров из плана» обещает free->paid, код этого не делает:
-default-plan.json держит ["nvidia","polza"] статически, но ни одной polza-модели в model_fallbacks нет -
-легитимного переключения не существует, оно работает только на подмене из п.2.
-Мёртвое присваивание model.Pool = provider.Pool внутри range - пишет в копию.
-Фикс: change router - пул подключается по спеке, в default-plan явный фолбэк на модель polza.`)
-	})
-
 	t.Run("nvidia-thinking-по-подстроке-имени-модели", func(t *testing.T) {
 		t.Skip(`internal/agent/llm/nvidia/client.go makeRequest(): strings.Contains(model, "nemotron-3.5-lightning-30b")
 / "...super-vl-120b" решают reasoning_budget vs reasoning_effort. Любая ДРУГАЯ модель из models.json

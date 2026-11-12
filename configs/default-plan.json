@@ -5,6 +5,6 @@
   "max_duration_ms": 300000,
   "thinking": "low",
   "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
-  "model_fallbacks": ["nvidia/nemotron-3.5-lightning-30b-a3b"],
-  "provider_chain": ["nvidia", "polza"]
+  "model_fallbacks": ["nvidia/nemotron-3.5-lightning-30b-a3b", "openai/gpt-6-luna"],
+  "pool": "free"
 }

@@ -3,7 +3,6 @@
     "nvidia/nemotron-3.5-lightning-30b-a3b": {
       "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
       "provider": "nvidia",
-      "pool": "free",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -20,7 +19,6 @@
     "nvidia/nemotron-3.5-super-vl-120b-a12b": {
       "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
       "provider": "nvidia",
-      "pool": "free",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -37,7 +35,6 @@
     "gpt-6-luna": {
       "id": "gpt-6-luna",
       "provider": "openai",
-      "pool": "paid",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -54,7 +51,6 @@
     "gpt-6.1-terra": {
       "id": "gpt-6.1-terra",
       "provider": "openai",
-      "pool": "paid",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -71,7 +67,6 @@
     "claude-fable-5-2": {
       "id": "claude-fable-5-2",
       "provider": "anthropic",
-      "pool": "paid",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -88,7 +83,6 @@
     "openai/gpt-6-luna": {
       "id": "openai/gpt-6-luna",
       "provider": "polza",
-      "pool": "paid",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -105,7 +99,6 @@
     "xiaomi/mimo-v2.6-flash": {
       "id": "xiaomi/mimo-v2.6-flash",
       "provider": "polza",
-      "pool": "paid",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -171,9 +164,5 @@
         {"pattern": "429|rate limit|too many requests", "wait": "1m"}
       ]
     }
-  },
-  "provider_chains": {
-    "free": ["nvidia"],
-    "paid": ["polza"]
   }
 }

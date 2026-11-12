@@ -181,7 +181,7 @@ type Budget struct {
 	Thinking          ThinkingLevel `json:"thinking"`
 	Model             string        `json:"model"`
 	ModelFallbacks    []string      `json:"model_fallbacks,omitempty"`
-	ProviderChain     []string      `json:"provider_chain"`
+	Pool              string        `json:"pool"`
 }
 
 type SessionState struct {

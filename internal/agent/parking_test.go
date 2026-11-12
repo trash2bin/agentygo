@@ -46,7 +46,7 @@ func parkingService(t *testing.T, model llm.Client) (*Service, *store.Memory) {
 func parkingMemory() *store.Memory {
 	return store.NewMemory(core.Budget{
 		MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 60000,
-		Thinking: core.ThinkingMedium, Model: "fake", ProviderChain: []string{"fake"},
+		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
 	})
 }
 
@@ -648,7 +648,7 @@ func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
 		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func() {},
 		events:       make(chan core.Event, 8),
 		state:        core.SessionState{ID: "s-budget"},
-		budget:       core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", ProviderChain: []string{"fake"}},
+		budget:       core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		activeMillis: 1001,
 		toolCounts:   make(map[string]int),
 	}

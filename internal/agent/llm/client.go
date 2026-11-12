@@ -11,7 +11,7 @@ type Request struct {
 	Turn           int                `json:"turn,omitempty"`
 	Model          string             `json:"model"`
 	ModelFallbacks []string           `json:"model_fallbacks,omitempty"`
-	ProviderChain  []string           `json:"provider_chain,omitempty"`
+	Pool           string             `json:"pool,omitempty"`
 	Messages       []core.Message     `json:"messages"`
 	Tools          []core.ToolDef     `json:"tools,omitempty"`
 	Thinking       core.ThinkingLevel `json:"thinking,omitempty"`

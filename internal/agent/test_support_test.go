@@ -88,7 +88,7 @@ func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, 
 }
 
 func testMemoryStore() *store.Memory {
-	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Thinking: core.ThinkingMedium, Model: "fake", ProviderChain: []string{"fake"}})
+	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Thinking: core.ThinkingMedium, Model: "fake", Pool: "free"})
 }
 
 func toolMessage(name, id, arguments string) core.Message {

@@ -102,7 +102,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			Turn:           turn,
 			Model:          session.budget.Model,
 			ModelFallbacks: append([]string(nil), session.budget.ModelFallbacks...),
-			ProviderChain:  append([]string(nil), session.budget.ProviderChain...),
+			Pool:           session.budget.Pool,
 			Messages:       cloneHistory(session.state.History),
 			Tools:          definitions,
 			Thinking:       session.budget.Thinking,

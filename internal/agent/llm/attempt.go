@@ -82,6 +82,12 @@ func (r *Router) callProvider(
 	emit func(StreamEvent) error) attemptOutcome {
 
 	attemptRequest := r.attemptRequest(target, request)
+	if target.model.ID != request.Model {
+		r.logger.Info("LLM request served by fallback model",
+			"requested_model", request.Model,
+			"model", target.model.ID,
+			"provider", target.provider)
+	}
 	meta := &attemptMeta{}
 	ctx = withAttemptMeta(ctx, meta)
 	defer func() {
@@ -143,12 +149,12 @@ func guardEmit(emit func(StreamEvent) error, event StreamEvent) (err error) {
 }
 
 // attemptRequest переводит запрос в вид цели: модель провайдера, без
-// fallback-цепочек; неподдерживаемый уровень thinking отбрасывается с метрикой.
+// фолбэков и пула; неподдерживаемый уровень thinking отбрасывается с метрикой.
 func (r *Router) attemptRequest(target planTarget, request Request) Request {
 	attemptRequest := request
 	attemptRequest.Model = target.model.ID
 	attemptRequest.ModelFallbacks = nil
-	attemptRequest.ProviderChain = nil
+	attemptRequest.Pool = ""
 	if request.Thinking != "" && !slices.Contains(
 		target.model.Capabilities.ThinkingLevels,
 		request.Thinking) {

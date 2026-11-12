@@ -1,24 +1,21 @@
-// plan: разрешение запроса в упорядоченные цели (провайдер × модель) до отправки провайдеру.
+// plan: разрешение запроса в упорядоченные цели (модель × провайдер) до отправки провайдеру.
 package llm
 
 import (
 	"fmt"
-	"slices"
 )
 
-// planTarget: одна цель попытки; err несёт статическую ошибку планирования,
-// она попадает в итоговый список ошибок в порядке исполнения.
+// planTarget: одна цель попытки.
 type planTarget struct {
 	provider string
 	spec     ProviderSpec
 	client   Client
 	model    ModelSpec
-	err      error
 }
 
-// plan валидирует модели запроса и строит цели: цепочка провайдеров для каждой
-// модели, дедупликация пар (провайдер, модель). Провайдер без клиента или без
-// подходящей модели даёт статическую ошибку вместо цели.
+// plan валидирует модели и пул запроса и строит цели: модели запроса в порядке
+// объявления × провайдеры цепочки пула, объявляющие модель и имеющие клиент.
+// Провайдер без клиента или без такой модели целей не даёт и ошибкой не считается.
 func (r *Router) plan(request Request) ([]planTarget, error) {
 	if _, ok := r.registry.Models[request.Model]; !ok {
 		return nil, fmt.Errorf("unknown model %q", request.Model)
@@ -35,68 +32,40 @@ func (r *Router) plan(request Request) ([]planTarget, error) {
 		seenModels[fallback] = struct{}{}
 		modelIDs = append(modelIDs, fallback)
 	}
-	type pair struct{ provider, model string }
+	chain, err := r.registry.ProviderChain(request.Pool)
+	if err != nil {
+		return nil, err
+	}
 	var targets []planTarget
-	seenPairs := map[pair]struct{}{}
 	for _, modelID := range modelIDs {
-		selectedModel := r.registry.Models[modelID]
-		chain := request.ProviderChain
-		if len(chain) == 0 {
-			chain = []string{selectedModel.Provider}
-		}
 		for _, providerName := range chain {
-			providerSpec, exists := r.registry.Providers[providerName]
 			client, hasClient := r.clients[providerName]
-			if !exists || !hasClient {
-				targets = append(targets, planTarget{err: fmt.Errorf("provider %q is not configured", providerName)})
+			if !hasClient {
 				continue
 			}
-			providerModel, err := r.modelForProvider(providerName, modelID, modelIDs)
-			if err != nil {
-				targets = append(targets, planTarget{err: err})
+			model, served := r.modelForProvider(providerName, modelID)
+			if !served {
 				continue
 			}
-			key := pair{providerName, providerModel.ID}
-			if _, seen := seenPairs[key]; seen {
-				continue
-			}
-			seenPairs[key] = struct{}{}
 			targets = append(targets, planTarget{
 				provider: providerName,
-				spec:     providerSpec,
+				spec:     r.registry.Providers[providerName],
 				client:   client,
-				model:    providerModel,
+				model:    model,
 			})
 		}
+	}
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("no provider in pool %q serves models %v", request.Pool, modelIDs)
 	}
 	return targets, nil
 }
 
-// modelForProvider: запрошенная модель, если она принадлежит провайдеру, иначе
-// первая модель запроса для него, иначе первая объявленная модель провайдера
-// (порядок конфига; отсортированные id для реестров, собранных в коде).
-func (r *Router) modelForProvider(provider, requested string, candidates []string) (ModelSpec, error) {
-	model := r.registry.Models[requested]
-	if model.Provider == provider {
-		return model, nil
+// modelForProvider: модель провайдера, только если провайдер её объявляет.
+func (r *Router) modelForProvider(provider, modelID string) (ModelSpec, bool) {
+	model, ok := r.registry.Models[modelID]
+	if !ok || model.Provider != provider {
+		return ModelSpec{}, false
 	}
-	for _, id := range candidates {
-		if candidate := r.registry.Models[id]; candidate.Provider == provider {
-			return candidate, nil
-		}
-	}
-	order := r.registry.modelOrder
-	if len(order) == 0 {
-		order = make([]string, 0, len(r.registry.Models))
-		for id := range r.registry.Models {
-			order = append(order, id)
-		}
-		slices.Sort(order)
-	}
-	for _, id := range order {
-		if candidate, ok := r.registry.Models[id]; ok && candidate.Provider == provider {
-			return candidate, nil
-		}
-	}
-	return ModelSpec{}, fmt.Errorf("provider %q has no configured model", provider)
+	return model, true
 }

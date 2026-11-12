@@ -80,7 +80,7 @@ func TestAskUserRejectsModelChosenID(t *testing.T) {
 func contractWaitingState() core.SessionState {
 	return core.SessionState{
 		ID: "s1", UserID: "u1", Status: string(core.StateWaiting),
-		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", ProviderChain: []string{"fake"}},
+		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:  1,
 		History: []core.Message{
 			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},

@@ -16,18 +16,17 @@ import (
 )
 
 type Registry struct {
-	Models         map[string]ModelSpec    `json:"models"`
-	Providers      map[string]ProviderSpec `json:"providers"`
-	ProviderChains map[string][]string     `json:"provider_chains"`
+	Models    map[string]ModelSpec    `json:"models"`
+	Providers map[string]ProviderSpec `json:"providers"`
 
-	// model ids in config declaration order; empty for registries built in code
-	modelOrder []string
+	// modelOrder/providerOrder: порядок объявления в конфиге; пусты для реестров, собранных в коде
+	modelOrder    []string
+	providerOrder []string
 }
 
 type ModelSpec struct {
 	ID           string       `json:"id"`
 	Provider     string       `json:"provider"`
-	Pool         string       `json:"pool"`
 	Capabilities Capabilities `json:"capabilities"`
 	Pricing      Pricing      `json:"pricing"`
 }
@@ -91,8 +90,10 @@ func DecodeRegistry(reader io.Reader) (Registry, error) {
 		}
 		return Registry{}, fmt.Errorf("decode model registry: %w", err)
 	}
-	registry.modelOrder, err = declaredModelIDs(data)
-	if err != nil {
+	if registry.modelOrder, err = declaredIDs(data, "models"); err != nil {
+		return Registry{}, fmt.Errorf("decode model registry: %w", err)
+	}
+	if registry.providerOrder, err = declaredIDs(data, "providers"); err != nil {
 		return Registry{}, fmt.Errorf("decode model registry: %w", err)
 	}
 	if err := registry.Validate(); err != nil {
@@ -101,8 +102,8 @@ func DecodeRegistry(reader io.Reader) (Registry, error) {
 	return registry, nil
 }
 
-// declaredModelIDs walks the raw JSON to keep model ids in declaration order (maps lose it).
-func declaredModelIDs(data []byte) ([]string, error) {
+// declaredIDs walks the raw JSON to keep section keys in declaration order (maps lose it).
+func declaredIDs(data []byte, section string) ([]string, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
@@ -113,7 +114,7 @@ func declaredModelIDs(data []byte) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if key == "models" {
+		if key == section {
 			return objectKeys(dec)
 		}
 		var skip json.RawMessage
@@ -127,7 +128,7 @@ func declaredModelIDs(data []byte) ([]string, error) {
 func objectKeys(dec *json.Decoder) ([]string, error) {
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
-		return nil, errors.New("models must be an object")
+		return nil, errors.New("registry section must be an object")
 	}
 	var keys []string
 	for dec.More() {
@@ -137,7 +138,7 @@ func objectKeys(dec *json.Decoder) ([]string, error) {
 		}
 		key, ok := tok.(string)
 		if !ok {
-			return nil, errors.New("model key must be a string")
+			return nil, errors.New("registry key must be a string")
 		}
 		keys = append(keys, key)
 		var skip json.RawMessage
@@ -159,15 +160,8 @@ func (r Registry) Validate() error {
 		if id == "" || model.ID != id || model.Provider == "" {
 			return fmt.Errorf("model %q must have matching id and provider", id)
 		}
-		provider, ok := r.Providers[model.Provider]
-		if !ok {
+		if _, ok := r.Providers[model.Provider]; !ok {
 			return fmt.Errorf("model %q references unknown provider %q", id, model.Provider)
-		}
-		if model.Pool == "" {
-			model.Pool = provider.Pool
-		}
-		if model.Pool != "free" && model.Pool != "paid" {
-			return fmt.Errorf("model %q has invalid pool %q", id, model.Pool)
 		}
 		if !model.Capabilities.Streaming {
 			return fmt.Errorf("model %q must support streaming", id)
@@ -206,16 +200,6 @@ func (r Registry) Validate() error {
 			}
 		}
 	}
-	for pool, chain := range r.ProviderChains {
-		if pool != "free" && pool != "paid" {
-			return fmt.Errorf("provider chain has invalid pool %q", pool)
-		}
-		for _, name := range chain {
-			if _, ok := r.Providers[name]; !ok {
-				return fmt.Errorf("provider chain %q references unknown provider %q", pool, name)
-			}
-		}
-	}
 	return nil
 }
 
@@ -229,20 +213,36 @@ func validatePrices(pricing Pricing) error {
 	return nil
 }
 
-func (r Registry) ProviderChain(pool string) []string {
-	if chain, ok := r.ProviderChains[pool]; ok {
-		result := append([]string(nil), chain...)
-		if pool == "free" {
-			result = append(result, r.ProviderChains["paid"]...)
-		}
-		return result
+// ProviderChain строит цепочку пула в порядке объявления провайдеров: free —
+// бесплатные, затем платные; paid — только платные. Реестры, собранные в коде,
+// обходятся по имени провайдера.
+func (r Registry) ProviderChain(pool string) ([]string, error) {
+	if pool != "free" && pool != "paid" {
+		return nil, fmt.Errorf("provider pool %q is not free or paid", pool)
 	}
 	chain := make([]string, 0, len(r.Providers))
-	for name, provider := range r.Providers {
-		if provider.Pool == pool {
-			chain = append(chain, name)
+	pools := []string{pool}
+	if pool == "free" {
+		pools = append(pools, "paid")
+	}
+	for _, poolName := range pools {
+		for _, name := range r.providerNames() {
+			if provider, ok := r.Providers[name]; ok && provider.Pool == poolName {
+				chain = append(chain, name)
+			}
 		}
 	}
-	slices.Sort(chain)
-	return chain
+	return chain, nil
+}
+
+func (r Registry) providerNames() []string {
+	if len(r.providerOrder) > 0 {
+		return r.providerOrder
+	}
+	names := make([]string, 0, len(r.Providers))
+	for name := range r.Providers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
