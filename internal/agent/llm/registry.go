@@ -62,6 +62,9 @@ type ErrorPattern struct {
 	Wait    string `json:"wait"`
 }
 
+// waitUntilTomorrow — значение ErrorPattern.Wait: локдаун до следующей полуночи UTC.
+const waitUntilTomorrow = "until_tomorrow"
+
 func LoadRegistry(path string) (Registry, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -192,7 +195,7 @@ func (r Registry) Validate() error {
 			if _, err := regexp.Compile(pattern.Pattern); err != nil {
 				return fmt.Errorf("provider %q error pattern %d is invalid: %w", name, i, err)
 			}
-			if pattern.Wait != "until_tomorrow" {
+			if pattern.Wait != waitUntilTomorrow {
 				wait, err := time.ParseDuration(pattern.Wait)
 				if err != nil {
 					return fmt.Errorf("provider %q error pattern %d has invalid wait: %w", name, i, err)
