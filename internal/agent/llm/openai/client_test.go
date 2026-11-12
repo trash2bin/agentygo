@@ -207,3 +207,45 @@ func TestResponsesAPIErrorIncludesProviderMessage(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestToolCallImmediatelyFollowedByOutputInInput(t *testing.T) {
+	body, err := makeRequest(llm.Request{
+		Model: "gpt-6-luna",
+		Messages: []core.Message{
+			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+			{Role: core.RoleAssistant, Parts: []core.Part{{ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"id":"q","kind":"text","title":"?"}]}`)}}}},
+			{Role: core.RoleTool, Parts: []core.Part{{ToolResult: &core.ToolResult{CallID: "ask-1", Name: "ask_user", Output: json.RawMessage(`{"text":"computers"}`)}}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Input []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Input) != 3 {
+		t.Fatalf("input items = %d, want 3: %+v", len(wire.Input), wire.Input)
+	}
+	call := wire.Input[1]
+	output := wire.Input[2]
+	if call["type"] != "function_call" || call["call_id"] != "ask-1" {
+		t.Fatalf("call item = %+v", call)
+	}
+	if output["type"] != "function_call_output" || output["call_id"] != "ask-1" {
+		t.Fatalf("output item = %+v", output)
+	}
+	if fmt.Sprint(output["output"]) != `{"text":"computers"}` {
+		t.Fatalf("reply not carried by output: %+v", output)
+	}
+	for i, item := range wire.Input {
+		if i == 2 {
+			continue
+		}
+		if fmt.Sprint(item["content"]) == `{"text":"computers"}` {
+			t.Fatalf("reply duplicated at input item %d: %+v", i, item)
+		}
+	}
+}

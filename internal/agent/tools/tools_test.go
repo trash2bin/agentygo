@@ -12,81 +12,155 @@ import (
 	"market-agent/internal/core"
 )
 
-type testTool struct{ calls atomic.Int32 }
-
-func (t *testTool) Definition() core.ToolDef {
-	return core.ToolDef{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":2}},"required":["query"],"additionalProperties":false}`)}
+type lookupInput struct {
+	Query string `json:"query" jsonschema:"minLength=2"`
 }
 
-func (t *testTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
-	t.calls.Add(1)
-	return input, nil
+type lookupOutput struct {
+	Echo string `json:"echo"`
 }
 
-func TestRegistryValidatesSchemaBeforeExecution(t *testing.T) {
-	tool := &testTool{}
+func registerLookup(t *testing.T, r *Registry, handler func(context.Context, string, lookupInput) (lookupOutput, error)) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	err := Register(r, Typed[lookupInput, lookupOutput]{
+		Name: "lookup",
+		Handler: func(ctx context.Context, callID string, in lookupInput) (lookupOutput, error) {
+			calls.Add(1)
+			if handler != nil {
+				return handler(ctx, callID, in)
+			}
+			return lookupOutput{Echo: in.Query}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &calls
+}
+
+func TestTypedRegisterValidatesBeforeHandler(t *testing.T) {
 	registry := NewRegistry()
-	if err := registry.Register(tool); err != nil {
-		t.Fatal(err)
+	calls := registerLookup(t, registry, nil)
+	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)})
+	if err != nil {
+		t.Fatalf("valid call: %v", err)
 	}
-	if _, err := registry.Execute(context.Background(), core.ToolCall{Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)}); err != nil {
-		t.Fatal(err)
+	if calls.Load() != 1 || string(result.Output) != `{"echo":"laptop"}` {
+		t.Fatalf("calls=%d output=%s", calls.Load(), result.Output)
 	}
-	if _, err := registry.Execute(context.Background(), core.ToolCall{Name: "lookup", Arguments: json.RawMessage(`{"query":"x"}`)}); err == nil {
+	result, err = registry.Execute(context.Background(), core.ToolCall{ID: "c2", Name: "lookup", Arguments: json.RawMessage(`{"query":"x"}`)})
+	if err == nil {
 		t.Fatal("invalid arguments were accepted")
 	}
-	if got := tool.calls.Load(); got != 1 {
-		t.Fatalf("tool executed %d times, want 1", got)
+	if !strings.Contains(err.Error(), "/query") {
+		t.Fatalf("error has no field path: %v", err)
+	}
+	if result.Error == "" || calls.Load() != 1 {
+		t.Fatalf("result=%+v calls=%d, handler must not run", result, calls.Load())
+	}
+}
+
+func TestTypedRegisterRejectsUnknownFields(t *testing.T) {
+	registry := NewRegistry()
+	calls := registerLookup(t, registry, nil)
+	if _, err := registry.Execute(context.Background(), core.ToolCall{Name: "lookup", Arguments: json.RawMessage(`{"query":"ok","extra":1}`)}); err == nil {
+		t.Fatal("unknown field was accepted")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("handler ran %d times for rejected call", calls.Load())
 	}
 }
 
 func TestRegistryRejectsReservedAndDuplicateNames(t *testing.T) {
 	registry := NewRegistry()
-	reserved := &testTool{}
-	if err := registry.Register(&namedTool{name: "finish", schema: reserved.Definition().InputSchema}); err == nil {
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{
+		Name:    "finish",
+		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+	}); err == nil {
 		t.Fatal("reserved control name was accepted")
 	}
-	tool := &namedTool{name: "lookup", schema: reserved.Definition().InputSchema}
-	if err := registry.Register(tool); err != nil {
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{
+		Name:    "finish",
+		Control: &ControlMeta{Terminal: true, Reject: "finish вызывается отдельно"},
+		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+	}); err != nil {
+		t.Fatalf("control registration: %v", err)
+	}
+	duplicate := Typed[lookupInput, lookupOutput]{
+		Name:    "lookup",
+		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+	}
+	if err := Register(registry, duplicate); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.Register(tool); err == nil {
+	if err := Register(registry, duplicate); err == nil {
 		t.Fatal("duplicate name was accepted")
 	}
 }
 
-type namedTool struct {
-	name   string
-	schema json.RawMessage
+func TestRegisterRemoteKeepsProviderPath(t *testing.T) {
+	registry := NewRegistry()
+	provider := &stubProvider{}
+	definition := core.ToolDef{
+		Name:        "search_market",
+		Description: "Search",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+	}
+	if err := registry.RegisterRemote(definition, provider); err != nil {
+		t.Fatal(err)
+	}
+	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "p1", Name: "search_market", Arguments: json.RawMessage(`{"query":"laptop"}`)})
+	if err != nil {
+		t.Fatalf("remote call: %v", err)
+	}
+	if provider.calls != 1 || provider.name != "search_market" || string(provider.args) != `{"query":"laptop"}` {
+		t.Fatalf("provider=%+v", provider)
+	}
+	if string(result.Output) != `{"ok":true}` {
+		t.Fatalf("output=%s", result.Output)
+	}
+	if _, err := registry.Execute(context.Background(), core.ToolCall{Name: "search_market", Arguments: json.RawMessage(`{}`)}); err == nil {
+		t.Fatal("remote invalid arguments were accepted")
+	}
 }
 
-func (t *namedTool) Definition() core.ToolDef {
-	return core.ToolDef{Name: t.name, InputSchema: t.schema}
+type stubProvider struct {
+	calls int
+	name  string
+	args  json.RawMessage
 }
 
-func (*namedTool) Execute(context.Context, json.RawMessage) (json.RawMessage, error) { return nil, nil }
+func (*stubProvider) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
 
-type panicTool struct{}
-
-func (t *panicTool) Definition() core.ToolDef {
-	return core.ToolDef{Name: "explode", InputSchema: json.RawMessage(`{"type":"object"}`)}
+func (p *stubProvider) Execute(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+	p.calls++
+	p.name = name
+	p.args = append(json.RawMessage(nil), args...)
+	return json.RawMessage(`{"ok":true}`), nil
 }
 
-func (*panicTool) Execute(context.Context, json.RawMessage) (json.RawMessage, error) {
-	panic("kaboom")
+type panicInput struct {
+	Trigger bool `json:"trigger"`
 }
 
 func TestExecuteAllWithHookIsolatesToolPanic(t *testing.T) {
 	registry := NewRegistry()
-	if err := registry.Register(&testTool{}); err != nil {
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{
+		Name:    "lookup",
+		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{Echo: "ok"}, nil },
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.Register(&panicTool{}); err != nil {
+	if err := Register(registry, Typed[panicInput, lookupOutput]{
+		Name:    "explode",
+		Handler: func(context.Context, string, panicInput) (lookupOutput, error) { panic("kaboom") },
+	}); err != nil {
 		t.Fatal(err)
 	}
 	calls := []core.ToolCall{
 		{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"ok"}`)},
-		{ID: "c2", Name: "explode", Arguments: json.RawMessage(`{}`)},
+		{ID: "c2", Name: "explode", Arguments: json.RawMessage(`{"trigger":true}`)},
 	}
 	panicResult := make(chan core.ToolResult, 1)
 	results := registry.ExecuteAllWithHook(context.Background(), calls, 2, func(index int, result core.ToolResult, _ time.Duration) {
@@ -115,9 +189,7 @@ func TestExecuteAllWithHookIsolatesToolPanic(t *testing.T) {
 
 func TestExecuteAllWithHookUnknownToolReportsFailure(t *testing.T) {
 	registry := NewRegistry()
-	if err := registry.Register(&testTool{}); err != nil {
-		t.Fatal(err)
-	}
+	registerLookup(t, registry, nil)
 	calls := []core.ToolCall{
 		{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"ok"}`)},
 		{ID: "c2", Name: "missing", Arguments: json.RawMessage(`{}`)},
@@ -140,6 +212,6 @@ func TestExecuteAllWithHookUnknownToolReportsFailure(t *testing.T) {
 		t.Fatalf("hook reported success for unknown tool: results=%+v", results[1])
 	}
 	if results[0].Error != "" {
-		t.Fatalf("healthy tool result = %+v", results[0])
+		t.Fatalf("healthy tool result = %+v, want collected output", results[0])
 	}
 }

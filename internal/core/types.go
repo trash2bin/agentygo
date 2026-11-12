@@ -104,22 +104,22 @@ const (
 )
 
 type Interaction struct {
-	ID        string     `json:"id"`
+	ID        string     `json:"id,omitempty"`
 	Title     string     `json:"title,omitempty"`
-	Questions []Question `json:"questions"`
+	Questions []Question `json:"questions" jsonschema:"minItems=1"`
 }
 
 type Question struct {
-	ID       string       `json:"id"`
-	Kind     QuestionKind `json:"kind"`
-	Title    string       `json:"title"`
+	ID       string       `json:"id" jsonschema:"minLength=1"`
+	Kind     QuestionKind `json:"kind" jsonschema:"enum=single_choice,enum=multi_choice,enum=text"`
+	Title    string       `json:"title" jsonschema:"minLength=1"`
 	Options  []Option     `json:"options,omitempty"`
 	Required bool         `json:"required,omitempty"`
 }
 
 type Option struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID    string `json:"id" jsonschema:"minLength=1"`
+	Label string `json:"label" jsonschema:"minLength=1"`
 }
 
 type Reply struct {

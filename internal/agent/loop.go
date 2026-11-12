@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/llm"
-	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
 	"market-agent/internal/store"
 )
@@ -38,7 +38,7 @@ func (s *Service) run(session *runtimeSession, initialText string) {
 	session.finalText, runErr = s.runLoop(session)
 	if runErr == nil {
 		status = core.SessionSucceeded
-	} else if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) && session.ctx.Err() != nil {
+	} else if (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) && session.ctx.Err() != nil {
 		status = core.SessionCancelled
 	}
 }
@@ -66,7 +66,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 				}
 			}
 		}
-		definitions := s.toolDefinitions(session)
+		definitions := session.toolSet.Discover()
 		if finalCall {
 			definitions = nil
 		}
@@ -93,40 +93,56 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		}
 		calls := toolCalls(response.Message)
 		answer := messageText(response.Message)
-		if len(calls) == 0 || finalCall {
-			return answer, nil
-		}
-		if len(calls) == 1 && calls[0].Name == "finish" {
-			answer, err := finishAnswer(calls[0])
-			if err != nil {
-				result := core.ToolResult{CallID: calls[0].ID, Name: calls[0].Name, Error: err.Error()}
+		if len(calls) == 1 {
+			if meta, ok := session.toolSet.Control(calls[0].Name); ok && meta.Terminal {
+				result, err := session.toolSet.Execute(session.ctx, calls[0])
+				if err != nil {
+					s.deps.Logger.Warn("terminal tool rejected", "session_id", session.id, "tool", calls[0].Name, "error", err)
+				}
 				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &result}}}); appendErr != nil {
 					return "", appendErr
 				}
-				continue
-			}
-			if answer != "" {
-				if err := s.emit(session, core.Event{Kind: core.EventText, Text: answer}); err != nil {
+				if result.Error != "" {
+					continue
+				}
+				var final string
+				if err := json.Unmarshal(result.Output, &final); err != nil {
+					return "", fmt.Errorf("decode terminal tool result: %w", err)
+				}
+				if final != "" {
+					if err := s.emit(session, core.Event{Kind: core.EventText, Text: final}); err != nil {
+						return "", err
+					}
+				}
+				if err := s.appendMessage(session, core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: final}}}); err != nil {
 					return "", err
 				}
+				return final, nil
 			}
-			if err := s.appendMessage(session, core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: answer}}}); err != nil {
-				return "", err
-			}
+		}
+		if len(calls) == 0 || finalCall {
 			return answer, nil
 		}
 		results := s.executeToolCalls(session, calls)
 		for i, call := range calls {
-			if call.Name == "ask_user" {
-				result := s.askUser(session, call)
-				results[i] = result
-				if result.Error != "" {
-					s.deps.Logger.Warn("ask_user request rejected", "session_id", session.id, "error", result.Error)
-					_ = s.emit(session, core.Event{Kind: core.EventWarning, ToolName: call.Name, Text: result.Error})
-				}
+			meta, isControl := session.toolSet.Control(call.Name)
+			if !isControl {
+				continue
 			}
-			if call.Name == "finish" {
-				results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "finish вызывается отдельно"}
+			if meta.Terminal {
+				results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: meta.Reject}
+				continue
+			}
+			result, err := session.toolSet.Execute(session.ctx, call)
+			if err != nil {
+				if errors.Is(err, control.ErrResumption) {
+					return "", err
+				}
+				s.deps.Logger.Warn("control tool rejected", "session_id", session.id, "tool", call.Name, "error", err)
+			}
+			results[i] = result
+			if result.Error != "" {
+				_ = s.emit(session, core.Event{Kind: core.EventWarning, ToolName: call.Name, Text: result.Error})
 			}
 		}
 		parts := make([]core.Part, 0, len(results))
@@ -144,10 +160,10 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 	eligible := make([]core.ToolCall, 0, len(calls))
 	indices := make([]int, 0, len(calls))
 	for i, call := range calls {
-		if call.Name == "ask_user" || call.Name == "finish" {
+		if _, isControl := session.toolSet.Control(call.Name); isControl {
 			continue
 		}
-		definition, exists := session.toolDefs[call.Name]
+		definition, exists := session.toolSet.Definition(call.Name)
 		if !exists {
 			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "неизвестный инструмент"}
 			continue
@@ -187,84 +203,6 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		results[indices[i]] = result
 	}
 	return results
-}
-
-func (s *Service) askUser(session *runtimeSession, call core.ToolCall) core.ToolResult {
-	if err := tools.ValidateArguments(askUserDefinition().InputSchema, call.Arguments); err != nil {
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}
-	}
-	var interaction core.Interaction
-	if err := json.Unmarshal(call.Arguments, &interaction); err != nil {
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "некорректный опросник"}
-	}
-	if interaction.ID == "" {
-		interaction.ID = call.ID
-	}
-	if len(interaction.Questions) == 0 {
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "опросник должен содержать вопросы"}
-	}
-	for _, question := range interaction.Questions {
-		if question.ID == "" || question.Title == "" {
-			return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "вопросы должны иметь идентификаторы и заголовки"}
-		}
-		if question.Kind == core.QuestionSingleChoice || question.Kind == core.QuestionMultiChoice {
-			if len(question.Options) == 0 {
-				return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "вопросы с выбором должны содержать варианты"}
-			}
-			for _, option := range question.Options {
-				if option.ID == "" {
-					return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "варианты ответов должны иметь идентификаторы"}
-				}
-			}
-		}
-	}
-	interactionCopy := interaction
-	session.mu.Lock()
-	session.waiting = true
-	session.state.Status = "waiting_reply"
-	session.state.PendingInput = &interactionCopy
-	session.mu.Unlock()
-	if err := s.saveState(session); err != nil {
-		s.resetWaiting(session)
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось сохранить ожидание ответа"}
-	}
-	if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
-		s.resetWaiting(session)
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось доставить опросник"}
-	}
-	select {
-	case <-session.ctx.Done():
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "сессия отменена"}
-	case reply := <-session.replies:
-		payload, _ := json.Marshal(reply)
-		if err := s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "data", Data: payload}}}); err != nil {
-			return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось сохранить ответ"}
-		}
-		session.mu.Lock()
-		session.waiting = false
-		session.state.Status = "running"
-		session.state.PendingInput = nil
-		session.mu.Unlock()
-		if err := s.saveState(session); err != nil {
-			return core.ToolResult{CallID: call.ID, Name: call.Name, Error: "не удалось сохранить состояние"}
-		}
-		encoded, _ := json.Marshal(reply)
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Output: encoded}
-	}
-}
-
-func (s *Service) resetWaiting(session *runtimeSession) {
-	session.mu.Lock()
-	session.waiting = false
-	session.state.Status = "running"
-	session.state.PendingInput = nil
-	session.mu.Unlock()
-}
-
-func (s *Service) toolDefinitions(session *runtimeSession) []core.ToolDef {
-	definitions := make([]core.ToolDef, 0, len(session.toolDefs)+2)
-	definitions = append(definitions, askUserDefinition(), finishDefinition())
-	return append(definitions, session.toolSet.Discover()...)
 }
 
 func (s *Service) appendMessage(session *runtimeSession, message core.Message) error {
@@ -338,50 +276,6 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 	})
 }
 
-func askUserDefinition() core.ToolDef {
-	return core.ToolDef{
-		Name:        "ask_user",
-		Description: "Ask the user for missing information and wait for a reply.",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"id":{"type":"string"},
-				"title":{"type":"string"},
-				"questions":{
-					"type":"array",
-					"minItems":1,
-					"items":{
-						"type":"object",
-						"properties":{
-							"id":{"type":"string"},
-							"kind":{"type":"string","enum":["single_choice","multi_choice","text"]},
-							"title":{"type":"string"},
-							"required":{"type":"boolean"},
-							"options":{
-								"type":"array",
-								"items":{
-									"type":"object",
-									"properties":{"id":{"type":"string"},"label":{"type":"string"}},
-									"required":["id","label"],
-									"additionalProperties":false
-								}
-							}
-						},
-						"required":["id","kind","title"],
-						"additionalProperties":false
-					}
-				}
-			},
-			"required":["questions"],
-			"additionalProperties":false
-		}`),
-	}
-}
-
-func finishDefinition() core.ToolDef {
-	return core.ToolDef{Name: "finish", Description: "Finish the session and return the final answer.", InputSchema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`)}
-}
-
 func toolCalls(message core.Message) []core.ToolCall {
 	var calls []core.ToolCall
 	for _, part := range message.Parts {
@@ -400,19 +294,6 @@ func messageText(message core.Message) string {
 		}
 	}
 	return text.String()
-}
-
-func finishAnswer(call core.ToolCall) (string, error) {
-	if err := tools.ValidateArguments(finishDefinition().InputSchema, call.Arguments); err != nil {
-		return "", err
-	}
-	var payload struct {
-		Answer string `json:"answer"`
-	}
-	if err := json.Unmarshal(call.Arguments, &payload); err != nil || payload.Answer == "" {
-		return "", errors.New("finish requires a non-empty answer")
-	}
-	return payload.Answer, nil
 }
 
 func cloneHistory(messages []core.Message) []core.Message {

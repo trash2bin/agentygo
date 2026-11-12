@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,11 +60,12 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing")
 	}
-	if len(runtime.toolDefs) != 2 {
-		t.Fatalf("registered tools = %+v", runtime.toolDefs)
+	var names []string
+	for _, definition := range runtime.toolSet.Discover() {
+		names = append(names, definition.Name)
 	}
-	if _, ok := runtime.toolDefs["broken_tool"]; ok {
-		t.Fatal("invalid tool registered")
+	if strings.Join(names, ",") != "ask_user,finish,list_market,search_market" {
+		t.Fatalf("registered tools = %v", names)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
 	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 || provider.executes != 1 {
@@ -592,6 +594,287 @@ func testMemoryStore() *store.Memory {
 
 func toolMessage(name, id, arguments string) core.Message {
 	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(arguments)}}}}
+}
+
+func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`)},
+		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
+		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Found a laptop for $42."}}}},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+		t.Fatal(err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replyResults int
+	for i, message := range history {
+		for _, part := range message.Parts {
+			if len(part.Data) > 0 {
+				t.Fatalf("message %d duplicates the reply as data part: %+v", i, message)
+			}
+			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" && strings.Contains(string(part.ToolResult.Output), "computers") {
+				replyResults++
+			}
+		}
+		if message.Role == core.RoleAssistant && len(toolCalls(message)) > 0 {
+			if i+1 == len(history) || history[i+1].Role != core.RoleTool {
+				t.Fatalf("tool calls at %d are not immediately followed by results: %+v", i, history)
+			}
+		}
+	}
+	if replyResults != 1 {
+		t.Fatalf("reply recorded %d times, want exactly once as ask_user result", replyResults)
+	}
+}
+
+func TestFinishHistoryHasResultUnderEveryCall(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("finish", "finish-1", `{}`)},
+		{Message: toolMessage("finish", "finish-2", `{"answer":"All set."}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u20", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertToolCallsHaveResults(t, history)
+}
+
+func TestFinishOnForcedFinalTurnGetsResultAndText(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
+		{Message: toolMessage("finish", "finish-9", `{"answer":"late answer"}`)},
+	}}
+	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2})
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u21", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertToolCallsHaveResults(t, history)
+	if completed.Text != "late answer" {
+		t.Fatalf("final text = %q, want finish answer", completed.Text)
+	}
+}
+
+func assertToolCallsHaveResults(t *testing.T, history []core.Message) {
+	t.Helper()
+	for i, message := range history {
+		if message.Role == core.RoleAssistant && len(toolCalls(message)) > 0 {
+			if i+1 == len(history) || history[i+1].Role != core.RoleTool {
+				t.Fatalf("tool calls at %d are not immediately followed by results: %+v", i, history)
+			}
+		}
+	}
+}
+
+type failReplyResultAppendStore struct {
+	*store.Memory
+}
+
+func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionID string, messages []core.Message) error {
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
+				return errors.New("append reply result failed")
+			}
+		}
+	}
+	return s.Memory.AppendHistory(ctx, sessionID, messages)
+}
+
+type failNextSaveStore struct {
+	*store.Memory
+	failNext atomic.Bool
+}
+
+func (s *failNextSaveStore) SaveState(ctx context.Context, state core.SessionState) error {
+	if s.failNext.Swap(false) {
+		return errors.New("save state failed")
+	}
+	return s.Memory.SaveState(ctx, state)
+}
+
+func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := &failReplyResultAppendStore{Memory: testMemoryStore()}
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := readKind(t, session.Events, core.EventFailed)
+	if failed.Result.Turns != 1 {
+		t.Fatalf("turns = %d, want turn to end on write failure", failed.Result.Turns)
+	}
+	assertSessionFailedNotWaiting(t, runtime, storage)
+}
+
+func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := &failNextSaveStore{Memory: testMemoryStore()}
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u31", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	storage.failNext.Store(true)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	failed := readKind(t, session.Events, core.EventFailed)
+	if failed.Result.Turns != 1 {
+		t.Fatalf("turns = %d, want turn to end on save failure", failed.Result.Turns)
+	}
+	assertSessionFailedNotWaiting(t, runtime, storage)
+}
+
+func assertSessionFailedNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore) {
+	t.Helper()
+	runtime.mu.Lock()
+	waiting, status, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
+	runtime.mu.Unlock()
+	if waiting || pending != nil || status != string(core.SessionFailed) {
+		t.Fatalf("runtime waiting=%v status=%q pending=%+v", waiting, status, pending)
+	}
+	stored, err := storage.LoadState(context.Background(), runtime.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != string(core.SessionFailed) || stored.PendingInput != nil {
+		t.Fatalf("stored state = %+v", stored)
+	}
+}
+
+type scriptedErrClient struct {
+	err     error
+	started chan struct{}
+	proceed chan struct{}
+	once    sync.Once
+}
+
+func (c *scriptedErrClient) Stream(context.Context, llm.Request, func(llm.StreamEvent) error) (llm.Response, error) {
+	c.once.Do(func() { close(c.started) })
+	<-c.proceed
+	return llm.Response{}, c.err
+}
+
+func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		cancel   bool
+		want     core.SessionStatus
+		wantKind core.EventKind
+	}{
+		{"canceled with live session context", context.Canceled, false, core.SessionFailed, core.EventFailed},
+		{"canceled with cancelled session context", context.Canceled, true, core.SessionCancelled, core.EventCancelled},
+		{"deadline with live session context", context.DeadlineExceeded, false, core.SessionFailed, core.EventFailed},
+		{"deadline with cancelled session context", context.DeadlineExceeded, true, core.SessionCancelled, core.EventCancelled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &scriptedErrClient{err: tc.err, started: make(chan struct{}), proceed: make(chan struct{})}
+			storage := testMemoryStore()
+			service := newTestService(t, client, &fakeProvider{}, storage)
+			_ = service.RegisterFront("cli", FrontCapabilities{})
+			session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u40", Text: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-client.started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("model call did not start")
+			}
+			runtime, ok := service.session(session.ID)
+			if !ok {
+				t.Fatal("session missing")
+			}
+			if tc.cancel {
+				runtime.cancel()
+			}
+			close(client.proceed)
+			terminal := readTerminal(t, session.Events)
+			if terminal.Kind != tc.wantKind || terminal.Result == nil || terminal.Result.Status != tc.want {
+				t.Fatalf("terminal event = %+v, want status %s", terminal, tc.want)
+			}
+			stored, err := storage.LoadState(context.Background(), session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status != string(tc.want) {
+				t.Fatalf("stored status = %q, want %q", stored.Status, tc.want)
+			}
+		})
+	}
+}
+
+func readTerminal(t *testing.T, events <-chan core.Event) core.Event {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatal("event channel closed before terminal event")
+			}
+			if event.Kind == core.EventCompleted || event.Kind == core.EventFailed || event.Kind == core.EventCancelled {
+				return event
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for terminal event")
+		}
+	}
 }
 
 func readKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.Event {

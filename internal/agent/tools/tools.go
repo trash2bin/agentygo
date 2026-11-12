@@ -1,16 +1,19 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	invopop "github.com/invopop/jsonschema"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
@@ -18,26 +21,31 @@ import (
 	"market-agent/internal/core"
 )
 
-type Tool interface {
-	Definition() core.ToolDef
-	Execute(context.Context, json.RawMessage) (json.RawMessage, error)
-}
-
 type ToolProvider interface {
 	Discover(context.Context, []string) ([]core.ToolDef, error)
 	Execute(context.Context, string, json.RawMessage) (json.RawMessage, error)
+}
+
+// ControlMeta — метка control-тула: исполнение вне квот/лимитов и учёта usage.
+type ControlMeta struct {
+	// Terminal: завершает сессию, валиден только как единственный вызов ответа.
+	Terminal bool
+	// Reject — текст результата, когда terminal-тулз вызван не один.
+	Reject string
+}
+
+type registeredTool struct {
+	definition core.ToolDef
+	schema     *jsonschema.Schema
+	control    *ControlMeta
+	mapError   func(error) error
+	execute    func(context.Context, core.ToolCall) (json.RawMessage, error)
 }
 
 type Registry struct {
 	mu       sync.RWMutex
 	items    map[string]registeredTool
 	limiters map[string]*rate.Limiter
-}
-
-type registeredTool struct {
-	definition core.ToolDef
-	schema     *jsonschema.Schema
-	execute    func(context.Context, json.RawMessage) (json.RawMessage, error)
 }
 
 var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -48,19 +56,67 @@ func NewRegistry() *Registry {
 	return &Registry{items: make(map[string]registeredTool), limiters: make(map[string]*rate.Limiter)}
 }
 
-func (r *Registry) Register(tool Tool) error {
-	if tool == nil {
-		return errors.New("tool is nil")
-	}
-	definition := tool.Definition()
-	if definition.Name == "" {
-		return errors.New("tool name is empty")
-	}
-	compiled, err := compileSchema(definition.InputSchema)
+// SchemaOf строит JSON Schema аргументов In рефлексией: без $ref/$defs, чужие поля запрещены.
+func SchemaOf[In any]() (json.RawMessage, error) {
+	reflector := &invopop.Reflector{DoNotReference: true, Anonymous: true}
+	schema := reflector.ReflectFromType(reflect.TypeOf((*In)(nil)).Elem())
+	raw, err := json.Marshal(schema)
 	if err != nil {
-		return fmt.Errorf("tool %q has invalid JSON Schema: %w", definition.Name, err)
+		return nil, err
 	}
-	return r.register(registeredTool{definition: definition, schema: compiled, execute: tool.Execute})
+	if len(raw) > maxSchemaBytes {
+		return nil, errors.New("schema exceeds size limit")
+	}
+	return raw, nil
+}
+
+// Typed — описание типизированного тула: схема генерируется из In, Out уходит в tool_result.
+type Typed[In, Out any] struct {
+	Name        string
+	Description string
+	Control     *ControlMeta
+	// MapError переводит ошибки валидации в сообщение, которое модель получит в результате.
+	MapError func(error) error
+	Handler  func(ctx context.Context, callID string, in In) (Out, error)
+}
+
+// Register добавляет typed-тулз: схема компилируется один раз при регистрации,
+// вызов проходит валидацию → строгий unmarshal → хендлер → marshal результата.
+func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
+	if tool.Handler == nil {
+		return errors.New("tool handler is nil")
+	}
+	raw, err := SchemaOf[In]()
+	if err != nil {
+		return fmt.Errorf("tool %q schema generation failed: %w", tool.Name, err)
+	}
+	compiled, err := compileSchema(raw)
+	if err != nil {
+		return fmt.Errorf("tool %q has invalid JSON Schema: %w", tool.Name, err)
+	}
+	return r.register(registeredTool{
+		definition: core.ToolDef{Name: tool.Name, Description: tool.Description, InputSchema: raw},
+		schema:     compiled,
+		control:    tool.Control,
+		mapError:   tool.MapError,
+		execute: func(ctx context.Context, call core.ToolCall) (json.RawMessage, error) {
+			var in In
+			decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&in); err != nil {
+				return nil, fmt.Errorf("некорректные аргументы: %w", err)
+			}
+			out, err := tool.Handler(ctx, call.ID, in)
+			if err != nil {
+				return nil, err
+			}
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				return nil, fmt.Errorf("encode tool result: %w", err)
+			}
+			return encoded, nil
+		},
+	})
 }
 
 func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider) error {
@@ -74,8 +130,8 @@ func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider
 	return r.register(registeredTool{
 		definition: definition,
 		schema:     compiled,
-		execute: func(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-			return provider.Execute(ctx, definition.Name, input)
+		execute: func(ctx context.Context, call core.ToolCall) (json.RawMessage, error) {
+			return provider.Execute(ctx, definition.Name, call.Arguments)
 		},
 	})
 }
@@ -85,7 +141,7 @@ func (r *Registry) register(item registeredTool) error {
 	if !validName.MatchString(definition.Name) {
 		return fmt.Errorf("tool name %q is invalid", definition.Name)
 	}
-	if definition.Name == "ask_user" || definition.Name == "finish" {
+	if item.control == nil && (definition.Name == "ask_user" || definition.Name == "finish") {
 		return fmt.Errorf("tool name %q is reserved", definition.Name)
 	}
 	if len(definition.InputSchema) > maxSchemaBytes {
@@ -111,6 +167,28 @@ func (r *Registry) Discover() []core.ToolDef {
 	return definitions
 }
 
+// Definition возвращает описание зарегистрированного тула по имени.
+func (r *Registry) Definition(name string) (core.ToolDef, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	item, ok := r.items[name]
+	if !ok {
+		return core.ToolDef{}, false
+	}
+	return item.definition, true
+}
+
+// Control возвращает метку control-тула; для обычных и неизвестных тулов — false.
+func (r *Registry) Control(name string) (ControlMeta, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	item, ok := r.items[name]
+	if !ok || item.control == nil {
+		return ControlMeta{}, false
+	}
+	return *item.control, true
+}
+
 func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolResult, error) {
 	r.mu.RLock()
 	tool, ok := r.items[call.Name]
@@ -126,9 +204,12 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 		}
 	}
 	if err := validateArguments(tool.schema, call.Arguments); err != nil {
+		if tool.mapError != nil {
+			err = tool.mapError(err)
+		}
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
-	output, err := tool.execute(ctx, call.Arguments)
+	output, err := tool.execute(ctx, call)
 	result := core.ToolResult{CallID: call.ID, Name: call.Name, Output: output}
 	if err != nil {
 		result.Error = err.Error()
@@ -157,20 +238,22 @@ func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) e
 	return nil
 }
 
-func ValidateArguments(schemaJSON, arguments json.RawMessage) error {
-	compiled, err := compileSchema(schemaJSON)
-	if err != nil {
-		return err
-	}
-	return validateArguments(compiled, arguments)
-}
-
 func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) error {
 	var input any
 	if err := json.Unmarshal(arguments, &input); err != nil {
 		return fmt.Errorf("arguments are not valid JSON: %w", err)
 	}
 	return compiled.Validate(input)
+}
+
+// ValidateArguments компилирует схему на каждый вызов — используется только
+// до перехода loop на typed-регистрацию, в горячем пути не применяется.
+func ValidateArguments(schemaJSON, arguments json.RawMessage) error {
+	compiled, err := compileSchema(schemaJSON)
+	if err != nil {
+		return err
+	}
+	return validateArguments(compiled, arguments)
 }
 
 func (r *Registry) ExecuteAll(ctx context.Context, calls []core.ToolCall, parallelism int) []core.ToolResult {

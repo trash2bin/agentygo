@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
@@ -65,7 +66,6 @@ type runtimeSession struct {
 	turns        int
 	toolCalls    int
 	toolCounts   map[string]int
-	toolDefs     map[string]core.ToolDef
 	toolSet      *tools.Registry
 	finalText    string
 	finalize     sync.Once
@@ -169,7 +169,11 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		return Session{}, err
 	}
 	toolSet := tools.NewRegistry()
-	toolDefs := make(map[string]core.ToolDef, len(definitions))
+	if err := control.RegisterAll(toolSet, controlSession{service: s, runtime: runtime}); err != nil {
+		err = fmt.Errorf("register control tools: %w", err)
+		s.finalize(runtime, core.SessionFailed, err)
+		return Session{}, err
+	}
 	for _, definition := range definitions {
 		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
 			s.deps.Logger.Error("register parser tool", "session_id", id, "tool", definition.Name, "error", err)
@@ -179,11 +183,9 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 			s.finalize(runtime, core.SessionFailed, err)
 			return Session{}, err
 		}
-		toolDefs[definition.Name] = definition
 	}
 	runtime.budget = budget
 	runtime.toolSet = toolSet
-	runtime.toolDefs = toolDefs
 	runtime.state = core.SessionState{
 		ID:     id,
 		UserID: request.UserID,
