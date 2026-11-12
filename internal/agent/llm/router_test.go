@@ -361,25 +361,29 @@ func TestRouterLocksDownMatchedProviderAndFallsBack(t *testing.T) {
 func TestRouterSerializeSlotReleasedAfterClientPanic(t *testing.T) {
 	registry := testRegistry()
 	providerSpec := registry.Providers["p1"]
-	providerSpec.Retries = 1
+	providerSpec.Retries = 2
 	providerSpec.SerializeRequests = true
 	registry.Providers["p1"] = providerSpec
-	router, err := NewRouter(registry, map[string]Client{"p1": &panicOnceClient{}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	provider := &panicOnceClient{}
+	usage := store.NewMemory(core.Budget{})
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, meter.Noop{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("client panic must propagate to the caller")
-			}
-		}()
-		_, _ = router.Stream(context.Background(), Request{Model: "m1", ProviderChain: []string{"p1"}}, func(StreamEvent) error { return nil })
-	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := router.Stream(ctx, Request{Model: "m1", ProviderChain: []string{"p1"}}, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatalf("client panic must be recovered as an attempt failure, got: %v", err)
+	}
+	records := usage.UsageRecords()
+	if len(records) != 2 || records[0].Error == "" || records[1].Error != "" {
+		t.Fatalf("attempt records = %+v", records)
+	}
+	if _, err := router.Stream(ctx, Request{Model: "m1", ProviderChain: []string{"p1"}}, func(StreamEvent) error { return nil }); err != nil {
 		t.Fatalf("request after client panic must proceed, got: %v", err)
+	}
+	if provider.calls != 3 {
+		t.Fatalf("calls = %d, want 3", provider.calls)
 	}
 }
 

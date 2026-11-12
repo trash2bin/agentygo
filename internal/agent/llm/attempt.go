@@ -1,8 +1,9 @@
-// attempt: выполнение одного вызова провайдера: таймаут, стрим, классификация сбоя в cooldown или отмену.
+// attempt: выполнение одного вызова провайдера: цепочка middleware, стрим, классификация сбоя в cooldown или отмену.
 package llm
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -19,39 +20,100 @@ type attemptOutcome struct {
 	callErr     error
 	firstEvent  time.Time
 	started     time.Time
+	waitStarted time.Time
 	finished    time.Time
 	cooldown    time.Duration
 }
 
-// callProvider выполняет один потоковый вызов под таймаут провайдера.
-// release обязана быть вызвана до выхода, в том числе при панике клиента —
-// иначе слот сериализации навсегда останется занятым.
+// attemptMeta: метаданные одной попытки, которые цепочка пишет через context;
+// заводятся и читаются только в callProvider, умирают вместе с попыткой.
+type attemptMeta struct {
+	waitStarted time.Time
+	started     time.Time
+	// release — релиз слота, захваченного withSlot: нормальный путь отдаёт
+	// его callProvider после классификации, паника — сам слот-кадр.
+	release func()
+}
+
+type attemptMetaKey struct{}
+
+func withAttemptMeta(ctx context.Context, meta *attemptMeta) context.Context {
+	return context.WithValue(ctx, attemptMetaKey{}, meta)
+}
+
+func attemptMetaFrom(ctx context.Context) *attemptMeta {
+	meta, _ := ctx.Value(attemptMetaKey{}).(*attemptMeta)
+	return meta
+}
+
+// stampWaitStarted пишет начало ожидания гейта; побеждает первый гейт цепочки,
+// чтобы в WaitTimeMillis попало ожидание всех гейтов.
+func stampWaitStarted(ctx context.Context, at time.Time) {
+	if meta := attemptMetaFrom(ctx); meta != nil && meta.waitStarted.IsZero() {
+		meta.waitStarted = at
+	}
+}
+
+// stampStarted пишет начало вызова адаптера (после гейтов — как раньше).
+func stampStarted(ctx context.Context, at time.Time) {
+	if meta := attemptMetaFrom(ctx); meta != nil {
+		meta.started = at
+	}
+}
+
+func setSlotRelease(ctx context.Context, release func()) {
+	if meta := attemptMetaFrom(ctx); meta != nil {
+		meta.release = release
+	}
+}
+
+// callerPanic: паника emit'а вызывающего, не адаптера — наружу выходит
+// исходное значение, а не ошибка попытки.
+type callerPanic struct {
+	value any
+}
+
+// callProvider выполняет один потоковый вызов через цепочку middleware
+// провайдера и классифицирует результат: skip провайдера, отмена или cooldown.
 func (r *Router) callProvider(
 	ctx context.Context,
 	target planTarget,
 	request Request,
-	emit func(StreamEvent) error,
-	release func()) attemptOutcome {
+	emit func(StreamEvent) error) attemptOutcome {
 
-	defer release()
 	attemptRequest := r.attemptRequest(target, request)
+	meta := &attemptMeta{}
+	ctx = withAttemptMeta(ctx, meta)
+	defer func() {
+		if meta.release != nil {
+			meta.release()
+		}
+	}()
 	started := r.now()
-	attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(target.spec.TimeoutMillis)*time.Millisecond)
-	defer cancel()
 	var out attemptOutcome
 	var emitErr error
-	out.response, out.callErr = target.client.Stream(attemptCtx, attemptRequest, func(event StreamEvent) error {
+	out.response, out.callErr = target.client.Stream(ctx, attemptRequest, func(event StreamEvent) error {
 		if out.firstEvent.IsZero() {
 			out.firstEvent = r.now()
 		}
-		if err := emit(event); err != nil {
+		if err := guardEmit(emit, event); err != nil {
 			emitErr = err
 			return err
 		}
 		return nil
 	})
-	out.started = started
+	out.started = meta.started
+	if out.started.IsZero() {
+		out.started = started
+	}
 	out.finished = r.now()
+	out.waitStarted = meta.waitStarted
+	if out.waitStarted.IsZero() {
+		out.waitStarted = out.started
+	}
+	if errors.Is(out.callErr, errSkipProvider) {
+		return out
+	}
 	if out.callErr != nil && (ctx.Err() != nil || emitErr != nil) {
 		if ctx.Err() != nil {
 			out.canceledErr = ctx.Err()
@@ -67,6 +129,17 @@ func (r *Router) callProvider(
 		}
 	}
 	return out
+}
+
+// guardEmit помечает панику emit'а вызывающего, чтобы withRecover не принял
+// её за сбой адаптера; маркер ставится только вокруг самого вызова callback'а.
+func guardEmit(emit func(StreamEvent) error, event StreamEvent) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			panic(callerPanic{value: recovered})
+		}
+	}()
+	return emit(event)
 }
 
 // attemptRequest переводит запрос в вид цели: модель провайдера, без

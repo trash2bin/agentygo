@@ -163,19 +163,81 @@ func TestRouterRateLimitWaitsBetweenProviderCalls(t *testing.T) {
 	spec.RatePerSecond = 4
 	spec.Burst = 1
 	registry.Providers["p1"] = spec
-	router, err := NewRouter(registry, map[string]Client{"p1": &attemptClient{responses: []Response{{}}}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	provider := &attemptClient{responses: []Response{{}, {}}}
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := router.waitRateLimit(context.Background(), "p1"); err != nil {
+	request := Request{Model: "m1", ProviderChain: []string{"p1"}}
+	emit := func(StreamEvent) error { return nil }
+	if _, err := router.Stream(context.Background(), request, emit); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if err := router.waitRateLimit(context.Background(), "p1"); err != nil {
+	if _, err := router.Stream(context.Background(), request, emit); err != nil {
 		t.Fatal(err)
 	}
 	// burst=1 при 4 rps: второй вызов ждёт ~250ms — нижняя граница ловит сломанный лимитер
 	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
 		t.Fatalf("second rate-limit wait = %v, want >= 100ms", elapsed)
+	}
+}
+
+type spyClient struct {
+	calls int
+}
+
+func (c *spyClient) Stream(context.Context, Request, func(StreamEvent) error) (Response, error) {
+	c.calls++
+	return Response{Message: core.Message{Role: core.RoleAssistant}}, nil
+}
+
+func TestRouterRechecksCooldownAfterRateLimitWithoutSerialization(t *testing.T) {
+	registry := testRegistry()
+	spec := registry.Providers["p1"]
+	spec.RatePerSecond = 4
+	spec.Burst = 1
+	spec.SerializeRequests = false
+	registry.Providers["p1"] = spec
+	provider := &spyClient{}
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.setCooldown("p1", time.Now().Add(time.Hour))
+	// прямой вызов цепочки минует внешние проверки cooldown в Stream
+	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { return nil })
+	if !errors.Is(err, errSkipProvider) {
+		t.Fatalf("chain error = %v, want errSkipProvider", err)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("adapter reached despite cooldown recheck; calls=%d", provider.calls)
+	}
+}
+
+func TestRouterCallerEmitPanicPropagates(t *testing.T) {
+	registry := testRegistry()
+	usage := store.NewMemory(core.Budget{})
+	client := &ScriptedClient{
+		Responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}},
+		Events:    [][]StreamEvent{{{Kind: core.EventText, Text: "chunk"}}},
+	}
+	router, err := NewRouter(registry, map[string]Client{"p1": client}, usage, meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_, _ = router.Stream(context.Background(), Request{Model: "m1"}, func(StreamEvent) error { panic("boom") })
+	}()
+	if recovered != "boom" {
+		t.Fatalf("recovered = %v, want boom", recovered)
+	}
+	if len(client.Requests) != 1 {
+		t.Fatalf("adapter calls = %d, want 1", len(client.Requests))
+	}
+	if records := usage.UsageRecords(); len(records) != 0 {
+		t.Fatalf("usage records = %+v, want none", records)
 	}
 }

@@ -4,7 +4,6 @@ package llm
 import (
 	"context"
 	"math"
-	"time"
 
 	"market-agent/internal/core"
 	"market-agent/internal/store"
@@ -25,7 +24,6 @@ func (r *Router) recordAttempt(
 	target planTarget,
 	attempt,
 	attemptNumber int,
-	waitStarted time.Time,
 	out attemptOutcome) (core.Usage, error) {
 
 	usage := out.response.Usage
@@ -33,9 +31,9 @@ func (r *Router) recordAttempt(
 	usage.Model = target.model.ID
 	usage.ResponseTimeMillis = out.finished.Sub(out.started).Milliseconds()
 	if out.firstEvent.IsZero() {
-		usage.WaitTimeMillis = out.finished.Sub(waitStarted).Milliseconds()
+		usage.WaitTimeMillis = out.finished.Sub(out.waitStarted).Milliseconds()
 	} else {
-		usage.WaitTimeMillis = out.firstEvent.Sub(waitStarted).Milliseconds()
+		usage.WaitTimeMillis = out.firstEvent.Sub(out.waitStarted).Milliseconds()
 	}
 	usage.CostUSD = calculateCost(target.model.Pricing, usage)
 	appendErr := r.usage.AppendUsage(ctx, store.UsageRecord{

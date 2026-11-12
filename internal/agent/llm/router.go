@@ -23,8 +23,9 @@ type Router struct {
 	usage    store.UsageSink
 	meter    meter.Meter
 	logger   *slog.Logger
-	limiters map[string]*rate.Limiter
-	slots    map[string]chan struct{}
+	// waits: лимитеры скорости провайдеров — общие экземпляры, захваченные
+	// замыканием withRateLimit.
+	waits map[string]*rate.Limiter
 
 	mu        sync.RWMutex
 	cooldowns map[string]time.Time
@@ -49,17 +50,28 @@ func NewRouter(registry Registry, clients map[string]Client, usage store.UsageSi
 			return nil, fmt.Errorf("client registered for unknown provider %q", name)
 		}
 	}
-	return &Router{
+	r := &Router{
 		registry:  registry,
 		clients:   clients,
 		usage:     usage,
 		meter:     metrics,
 		logger:    logger,
-		limiters:  newRateLimiters(registry.Providers),
-		slots:     newSlots(registry.Providers),
+		waits:     newRateLimiters(registry.Providers),
 		cooldowns: make(map[string]time.Time),
 		now:       time.Now,
-	}, nil
+	}
+	r.chainClients()
+	return r, nil
+}
+
+// chainClients заменяет записи clients на цепочки middleware; вызывается после
+// создания Router, чтобы замыкания захватили его состояние (recheck, лимитеры).
+func (r *Router) chainClients() {
+	chained := make(map[string]Client, len(r.clients))
+	for name, raw := range r.clients {
+		chained[name] = buildChain(r.registry.Providers[name], raw, r)
+	}
+	r.clients = chained
 }
 
 func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
@@ -83,24 +95,15 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 		}
 		for attempt := 1; attempt <= target.spec.Retries; attempt++ {
 			attemptNumber++
-			waitStarted := r.now()
-			if err := r.waitRateLimit(ctx, target.provider); err != nil {
-				return Response{}, err
-			}
-			release, err := r.acquireProvider(ctx, target.provider)
-			if err != nil {
-				return Response{}, err
-			}
-			if r.isCoolingDown(target.provider) {
-				release()
-				failures = append(failures, fmt.Errorf("provider %q entered cooldown while request was queued", target.provider))
-				break
-			}
-			out := r.callProvider(ctx, target, request, emit, release)
+			out := r.callProvider(ctx, target, request, emit)
 			if out.canceledErr != nil {
 				return Response{}, out.canceledErr
 			}
-			usage, appendErr := r.recordAttempt(ctx, request, target, attempt, attemptNumber, waitStarted, out)
+			if errors.Is(out.callErr, errSkipProvider) {
+				failures = append(failures, fmt.Errorf("provider %q entered cooldown while request was queued", target.provider))
+				break
+			}
+			usage, appendErr := r.recordAttempt(ctx, request, target, attempt, attemptNumber, out)
 			if appendErr != nil {
 				return Response{}, fmt.Errorf("record LLM usage: %w", appendErr)
 			}
