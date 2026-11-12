@@ -78,42 +78,42 @@ func rejected(t *testing.T, registry *tools.Registry, call string) string {
 
 func TestAskUserRejectsEmptyQuestionID(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"","kind":"text","title":"Title"}]}`)
-	if !strings.Contains(message, "идентификаторы") {
+	if !strings.Contains(message, "/questions/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyQuestionTitle(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"text","title":""}]}`)
-	if !strings.Contains(message, "заголовки") {
+	if !strings.Contains(message, "/questions/0/title") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionID(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"single_choice","title":"Pick","options":[{"id":"","label":"Red"}]}]}`)
-	if !strings.Contains(message, "идентификаторы") {
+	if !strings.Contains(message, "/questions/0/options/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionLabel(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"single_choice","title":"Pick","options":[{"id":"red","label":""}]}]}`)
-	if !strings.Contains(message, "заголовки") {
+	if !strings.Contains(message, "/questions/0/options/0/label") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsChoiceWithoutOptions(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"color","kind":"single_choice","title":"Pick a color"}]}`)
-	if !strings.Contains(message, "варианты") {
+	if !strings.Contains(message, "missing property 'options'") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsUnknownQuestionKind(t *testing.T) {
 	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"survey","title":"Title"}]}`)
-	if !strings.Contains(message, "неизвестный тип вопроса") {
+	if !strings.Contains(message, "value must be one of") || !strings.Contains(message, "/questions/0/kind") {
 		t.Fatalf("message = %q", message)
 	}
 }

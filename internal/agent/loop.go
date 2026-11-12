@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,16 +88,16 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			return "", err
 		}
 		addUsage(&session.usage, response.Usage)
+		calls := toolCalls(response.Message)
 		if err := s.appendMessage(session, response.Message); err != nil {
 			return "", err
 		}
-		calls := toolCalls(response.Message)
 		if len(calls) == 0 {
 			return messageText(response.Message), nil
 		}
 		if finalCall {
 			for _, call := range calls {
-				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: "инструменты недоступны на финальном турне"}
+				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: "tools are unavailable on the final turn"}
 				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}}}); appendErr != nil {
 					return "", appendErr
 				}
@@ -140,15 +141,19 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		}
 		definition, exists := session.toolSet.Definition(call.Name)
 		if !exists {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "неизвестный инструмент"}
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: fmt.Sprintf("unknown tool %q", call.Name)}
 			continue
 		}
 		limit := session.budget.MaxTurns
 		if definition.CallLimit != nil {
 			limit = *definition.CallLimit
 		}
-		if session.budget.MaxToolCalls >= 0 && session.toolCalls+1 > session.budget.MaxToolCalls || limit > 0 && session.toolCounts[call.Name]+1 > limit {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "достигнут лимит вызовов инструмента"}
+		if session.budget.MaxToolCalls >= 0 && session.toolCalls+1 > session.budget.MaxToolCalls {
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "tool call budget reached"}
+			continue
+		}
+		if limit > 0 && session.toolCounts[call.Name]+1 > limit {
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: fmt.Sprintf("call limit reached for %q", call.Name)}
 			continue
 		}
 		session.toolCalls++
@@ -181,6 +186,13 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 }
 
 func (s *Service) appendMessage(session *runtimeSession, message core.Message) error {
+	// кривые аргументы модели не должны отравлять историю: невалидный JSON ломает marshal следующих запросов к провайдеру.
+	for i := range message.Parts {
+		call := message.Parts[i].ToolCall
+		if call != nil && !json.Valid(call.Arguments) {
+			call.Arguments = json.RawMessage("{}")
+		}
+	}
 	if err := s.deps.Sessions.AppendHistory(session.ctx, session.id, []core.Message{message}); err != nil {
 		return err
 	}

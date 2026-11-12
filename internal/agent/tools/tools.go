@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,9 +29,8 @@ type registeredTool struct {
 	definition core.ToolDef
 	schema     *jsonschema.Schema
 	// control: исполнение вне квот/лимитов и учёта usage.
-	control  bool
-	mapError func(error) error
-	execute  func(context.Context, core.ToolCall) (json.RawMessage, error)
+	control bool
+	execute func(context.Context, core.ToolCall) (json.RawMessage, error)
 }
 
 type Registry struct {
@@ -69,13 +67,11 @@ type Typed[In, Out any] struct {
 	Description string
 	// Control — метка control-тула: исполнение вне квот/лимитов и учёта usage.
 	Control bool
-	// MapError переводит ошибки валидации в сообщение, которое модель получит в результате.
-	MapError func(error) error
-	Handler  func(ctx context.Context, callID string, in In) (Out, error)
+	Handler func(ctx context.Context, callID string, in In) (Out, error)
 }
 
 // Register добавляет typed-тулз: схема компилируется один раз при регистрации,
-// вызов проходит валидацию → строгий unmarshal → хендлер → marshal результата.
+// вызов проходит валидацию → unmarshal → хендлер → marshal результата.
 func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	if tool.Handler == nil {
 		return errors.New("tool handler is nil")
@@ -92,13 +88,10 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 		definition: core.ToolDef{Name: tool.Name, Description: tool.Description, InputSchema: raw},
 		schema:     compiled,
 		control:    tool.Control,
-		mapError:   tool.MapError,
 		execute: func(ctx context.Context, call core.ToolCall) (json.RawMessage, error) {
 			var in In
-			decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
-			decoder.DisallowUnknownFields()
-			if err := decoder.Decode(&in); err != nil {
-				return nil, fmt.Errorf("некорректные аргументы: %w", err)
+			if err := json.Unmarshal(call.Arguments, &in); err != nil {
+				return nil, fmt.Errorf("invalid arguments: %w", err)
 			}
 			out, err := tool.Handler(ctx, call.ID, in)
 			if err != nil {
@@ -195,9 +188,6 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 		}
 	}
 	if err := validateArguments(tool.schema, call.Arguments); err != nil {
-		if tool.mapError != nil {
-			err = tool.mapError(err)
-		}
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
 	output, err := tool.execute(ctx, call)
@@ -229,22 +219,28 @@ func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) e
 	return nil
 }
 
+// validateArguments отдаёт модели полный verbose-лог v6: дерево причин с путём поля,
+// локейшном ключевого слова схемы и формулировкой правила — без сокращений и локализации.
 func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) error {
 	var input any
 	if err := json.Unmarshal(arguments, &input); err != nil {
-		return fmt.Errorf("arguments are not valid JSON: %w", err)
+		return fmt.Errorf("arguments are not valid JSON: %s: %w", argsSnippet(arguments), err)
 	}
-	return compiled.Validate(input)
-}
-
-// ValidateArguments компилирует схему на каждый вызов — используется только
-// до перехода loop на typed-регистрацию, в горячем пути не применяется.
-func ValidateArguments(schemaJSON, arguments json.RawMessage) error {
-	compiled, err := compileSchema(schemaJSON)
-	if err != nil {
+	if err := compiled.Validate(input); err != nil {
+		var validation *jsonschema.ValidationError
+		if errors.As(err, &validation) {
+			return errors.New(validation.GoString())
+		}
 		return err
 	}
-	return validateArguments(compiled, arguments)
+	return nil
+}
+
+func argsSnippet(raw json.RawMessage) string {
+	if len(raw) > 512 {
+		return fmt.Sprintf("%q...", raw[:512])
+	}
+	return fmt.Sprintf("%q", raw)
 }
 
 func (r *Registry) ExecuteAll(ctx context.Context, calls []core.ToolCall, parallelism int) []core.ToolResult {

@@ -18,7 +18,6 @@ func RegisterAll(r *tools.Registry, session Session) error {
 		Name:        "ask_user",
 		Description: "Ask the user for missing information and wait for a reply.",
 		Control:     true,
-		MapError:    MapValidationError,
 		Handler: func(ctx context.Context, callID string, in AskUserInput) (core.Reply, error) {
 			interaction := in.Interaction
 			if interaction.ID == "" {

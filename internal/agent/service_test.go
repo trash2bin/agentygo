@@ -240,7 +240,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 	var rejected bool
 	for _, message := range history {
 		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" && strings.Contains(part.ToolResult.Error, "варианты") {
+			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" && strings.Contains(part.ToolResult.Error, "missing property 'options'") {
 				rejected = true
 			}
 		}
@@ -316,7 +316,7 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 	var unknownRejected bool
 	for _, message := range history {
 		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == "неизвестный инструмент" {
+			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == `unknown tool "ghost_tool"` {
 				unknownRejected = true
 			}
 		}
@@ -574,6 +574,47 @@ func testMemoryStore() *store.Memory {
 	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Thinking: core.ThinkingMedium, Model: "fake", ProviderChain: []string{"fake"}})
 }
 
+func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "s1", `{"query": "gold`)},
+		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
+	}}
+	service := newTestService(t, model, &fakeProvider{}, testMemoryStore())
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectUntilCompleted(t, session.Events)
+	if len(model.Requests) < 2 {
+		t.Fatalf("requests = %d", len(model.Requests))
+	}
+	request := model.Requests[1]
+	if _, err := json.Marshal(request); err != nil {
+		t.Fatalf("turn-2 request must marshal: %v", err)
+	}
+	var args string
+	var callErr string
+	for _, message := range request.Messages {
+		for _, part := range message.Parts {
+			if part.Kind == "tool_call" && part.ToolCall != nil {
+				args = string(part.ToolCall.Arguments)
+			}
+			if part.Kind == "tool_result" && part.ToolResult != nil {
+				callErr = part.ToolResult.Error
+			}
+		}
+	}
+	if args != "{}" {
+		t.Fatalf("history arguments = %q, want {}", args)
+	}
+	if !strings.Contains(callErr, "arguments are not valid JSON:") || !strings.Contains(callErr, "gold") {
+		t.Fatalf("tool error = %q", callErr)
+	}
+}
+
 func toolMessage(name, id, arguments string) core.Message {
 	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(arguments)}}}}
 }
@@ -642,7 +683,7 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	}
 	assertToolCallsHaveResults(t, history)
 	last := history[len(history)-1]
-	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || !strings.Contains(last.Parts[0].ToolResult.Error, "инструменты недоступны") {
+	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || !strings.Contains(last.Parts[0].ToolResult.Error, "tools are unavailable") {
 		t.Fatalf("final turn call must get a rejection result: %+v", last)
 	}
 }
