@@ -361,7 +361,7 @@ func (a *application) printInteraction(output io.Writer, interaction *core.Inter
 
 func demoLLM() llm.Client {
 	if os.Getenv("AGENT_DEMO_SCENARIO") == "no_tools" {
-		const text = "Демо-ответ: запрос обработан без инструментов."
+		const text = "Demo reply: the request was handled without tools."
 		return &llm.ScriptedClient{
 			Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: text}}}}},
 			Events:    [][]llm.StreamEvent{{{Kind: core.EventText, Text: text}}},
@@ -369,14 +369,14 @@ func demoLLM() llm.Client {
 	}
 	return &llm.ScriptedClient{
 		Responses: []llm.Response{
-			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"title":"Уточнение","questions":[{"id":"category","kind":"text","title":"Какой товар ищем?","required":true}]}`)}}}}},
+			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"title":"Clarification","questions":[{"id":"category","kind":"text","title":"Which product are you looking for?","required":true}]}`)}}}}},
 			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "search-1", Name: "search_market", Arguments: json.RawMessage(`{"query":"demo product"}`)}}}}},
-			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "В демо-каталоге найден пример объявления за 42 USD."}}}},
+			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "The demo catalog returned a sample listing for 42 USD."}}}},
 		},
 		Events: [][]llm.StreamEvent{
 			{},
 			{},
-			{{Kind: core.EventText, Text: "В демо-каталоге найден пример объявления за 42 USD."}},
+			{{Kind: core.EventText, Text: "The demo catalog returned a sample listing for 42 USD."}},
 		},
 	}
 }

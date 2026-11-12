@@ -11,7 +11,7 @@ import (
 	"market-agent/internal/agent/tools"
 )
 
-var updateSchemas = flag.Bool("update", false, "перезаписать снапшоты схем из текущих структур")
+var updateSchemas = flag.Bool("update", false, "rewrite schema snapshots from the current structs")
 
 // goldenSchemas — каждая сгенерированная typed-схема обязана иметь снапшот.
 var goldenSchemas = []struct {
@@ -46,7 +46,7 @@ func TestGoldenSchemas(t *testing.T) {
 				t.Fatalf("read snapshot: %v", err)
 			}
 			if !jsonEqual(raw, want) {
-				t.Fatalf("schema drifted from snapshot %s:\ngot:  %s\nwant: %s\nобновите снапшот: go test ./internal/agent/control/ -update", path, raw, want)
+				t.Fatalf("schema drifted from snapshot %s:\ngot:  %s\nwant: %s\nupdate the snapshot: go test ./internal/agent/control/ -update", path, raw, want)
 			}
 		})
 	}
