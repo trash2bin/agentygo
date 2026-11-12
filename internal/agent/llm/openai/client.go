@@ -36,6 +36,7 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 	}
 	stream := c.sdk.Responses.NewStreaming(ctx, params)
 	var completed, incomplete *responses.Response
+	var usage core.Usage
 	partial := core.Message{Role: core.RoleAssistant}
 	calls := map[int64]*core.ToolCall{}
 	var callOrder []int64
@@ -80,26 +81,32 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		case "response.completed":
 			response := event.AsResponseCompleted().Response
 			completed = &response
+			usage = usageFrom(response)
 		case "response.incomplete":
 			response := event.AsResponseIncomplete().Response
 			incomplete = &response
-		case "response.failed", "error":
+			usage = usageFrom(response)
+		case "response.failed":
+			response := event.AsResponseFailed().Response
+			usage = usageFrom(response)
+			return llm.Response{Usage: usage}, fmt.Errorf("OpenAI response failed: %s", failureMessage(response))
+		case "error":
 			message := strings.TrimSpace(event.Message)
 			if message == "" {
 				message = strings.TrimSpace(event.Code)
 			}
-			return llm.Response{}, fmt.Errorf("OpenAI response failed: %s", message)
+			return llm.Response{Usage: usage}, fmt.Errorf("OpenAI response failed: %s", message)
 		}
 	}
 	if err := stream.Err(); err != nil {
 		var apiErr *sdk.Error
 		if errors.As(err, &apiErr) && apiErr.Message != "" {
 			if apiErr.Code != "" {
-				return llm.Response{}, fmt.Errorf("OpenAI API error %d (%s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
+				return llm.Response{Usage: usage}, fmt.Errorf("OpenAI API error %d (%s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
 			}
-			return llm.Response{}, fmt.Errorf("OpenAI API error %d: %s", apiErr.StatusCode, apiErr.Message)
+			return llm.Response{Usage: usage}, fmt.Errorf("OpenAI API error %d: %s", apiErr.StatusCode, apiErr.Message)
 		}
-		return llm.Response{}, err
+		return llm.Response{Usage: usage}, err
 	}
 	if completed != nil {
 		return toResponse(*completed)
@@ -109,7 +116,7 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		if reason == "" {
 			reason = "unknown reason"
 		}
-		return llm.Response{}, fmt.Errorf("OpenAI response incomplete: %s", reason)
+		return llm.Response{Usage: usage}, fmt.Errorf("OpenAI response incomplete: %s", reason)
 	}
 	if len(partial.Parts) > 0 || len(callOrder) > 0 {
 		for _, index := range callOrder {
@@ -206,14 +213,28 @@ func toResponse(response responses.Response) (llm.Response, error) {
 			}})
 		}
 	}
-	usage := core.Usage{
+	usage := usageFrom(response)
+	return llm.Response{Message: message, Usage: usage, ProviderRequestID: response.ID}, nil
+}
+
+func usageFrom(response responses.Response) core.Usage {
+	return core.Usage{
 		InputTokens:      response.Usage.InputTokens,
 		OutputTokens:     response.Usage.OutputTokens,
 		ReasoningTokens:  response.Usage.OutputTokensDetails.ReasoningTokens,
 		CacheReadTokens:  response.Usage.InputTokensDetails.CachedTokens,
 		CacheWriteTokens: response.Usage.InputTokensDetails.CacheWriteTokens,
 	}
-	return llm.Response{Message: message, Usage: usage, ProviderRequestID: response.ID}, nil
+}
+
+// failureMessage: у события response.failed текст ошибки лежит в самом ответе провайдера.
+func failureMessage(response responses.Response) string {
+	for _, part := range []string{response.Error.Message, string(response.Error.Code)} {
+		if message := strings.TrimSpace(part); message != "" {
+			return message
+		}
+	}
+	return "unknown reason"
 }
 
 var _ llm.Client = (*Client)(nil)

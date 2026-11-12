@@ -57,6 +57,22 @@ func (r *Router) recordAttempt(
 	return usage, appendErr
 }
 
+// addAttemptUsage складывает расход попытки в итог вызова; идентифицирующие поля
+// не суммируются — их даёт ответившая попытка, иначе итог сессии не сходится с ответом.
+func addAttemptUsage(total, attempt core.Usage) core.Usage {
+	total.InputTokens += attempt.InputTokens
+	total.OutputTokens += attempt.OutputTokens
+	total.ReasoningTokens += attempt.ReasoningTokens
+	total.CacheReadTokens += attempt.CacheReadTokens
+	total.CacheWriteTokens += attempt.CacheWriteTokens
+	total.CostUSD += attempt.CostUSD
+	total.Provider = attempt.Provider
+	total.Model = attempt.Model
+	total.ResponseTimeMillis = attempt.ResponseTimeMillis
+	total.WaitTimeMillis = attempt.WaitTimeMillis
+	return total
+}
+
 func (r *Router) logAttempt(target planTarget, attempt int, usage core.Usage, callErr error) {
 	attrs := []any{
 		"provider", target.provider,

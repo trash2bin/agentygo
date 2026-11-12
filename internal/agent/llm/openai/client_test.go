@@ -221,6 +221,60 @@ func TestResponsesIncompleteReturnsErrorWithReason(t *testing.T) {
 	if len(response.Message.Parts) != 0 {
 		t.Fatalf("incomplete response returned success with parts: %+v", response.Message)
 	}
+	if response.Usage.InputTokens != 10 || response.Usage.OutputTokens != 5 {
+		t.Fatalf("incomplete response usage = %+v, want the tokens the provider charged", response.Usage)
+	}
+}
+
+func TestResponsesFailedEventReturnsSpentUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0}\n\n")
+		fmt.Fprint(w, "event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_3\",\"object\":\"response\",\"created_at\":1,\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"model crashed\"},\"model\":\"gpt-6-luna\",\"output\":[],\"usage\":{\"input_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":4},\"output_tokens\":12,\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "model crashed") {
+		t.Fatalf("failed response error = %v, want the provider message", err)
+	}
+	want := core.Usage{InputTokens: 30, OutputTokens: 12, ReasoningTokens: 2, CacheReadTokens: 4}
+	if response.Usage != want {
+		t.Fatalf("usage with failure = %+v, want spent %+v", response.Usage, want)
+	}
+}
+
+func TestResponsesStreamErrorBeforeTerminalEventHasNoUsage(t *testing.T) {
+	// OpenAI сообщает usage только в финальном событии: до него израсходованное неизвестно,
+	// поэтому при обрыве посреди стрима usage попытки — законные нули.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0}\n\n")
+		fmt.Fprint(w, "event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"upstream failed\",\"param\":null,\"sequence_number\":2}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "upstream failed") {
+		t.Fatalf("stream error = %v, want the provider message", err)
+	}
+	if response.Usage != (core.Usage{}) {
+		t.Fatalf("usage before the terminal event = %+v, want zeroes", response.Usage)
+	}
 }
 
 func TestDataPartIncludedInRequestInput(t *testing.T) {

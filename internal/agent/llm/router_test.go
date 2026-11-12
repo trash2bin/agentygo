@@ -82,10 +82,14 @@ func (c *attemptClient) Stream(_ context.Context, request Request, _ func(Stream
 	index := c.calls
 	c.calls++
 	c.requests = append(c.requests, request)
-	if index < len(c.errors) && c.errors[index] != nil {
-		return Response{}, c.errors[index]
+	response := Response{}
+	if index < len(c.responses) {
+		response = c.responses[index]
 	}
-	return c.responses[index], nil
+	if index < len(c.errors) && c.errors[index] != nil {
+		return response, c.errors[index]
+	}
+	return response, nil
 }
 
 func TestRouterFallsBackToAnotherModelOnSameProvider(t *testing.T) {
@@ -337,6 +341,82 @@ func TestRouterRetriesAndRecordsEveryAttempt(t *testing.T) {
 	records := usage.UsageRecords()
 	if len(records) != 2 || records[0].Error == "" || records[1].Error != "" {
 		t.Fatalf("attempt records = %+v", records)
+	}
+}
+
+// usageTotal — сумма тех же полей записей попыток: с ней обязан сходиться usage вызова.
+func usageTotal(records []store.UsageRecord) core.Usage {
+	var total core.Usage
+	for _, record := range records {
+		total = addAttemptUsage(total, record.Usage)
+	}
+	return total
+}
+
+func TestRouterRetriedAttemptUsageSumsIntoResponse(t *testing.T) {
+	registry := testRegistry()
+	provider := &attemptClient{
+		responses: []Response{
+			{Usage: core.Usage{InputTokens: 8000, OutputTokens: 500}},
+			{Message: core.Message{Role: core.RoleAssistant}, Usage: core.Usage{InputTokens: 100, OutputTokens: 20}},
+		},
+		errors: []error{errors.New("upstream stalled"), nil},
+	}
+	usage := store.NewMemory(core.Budget{})
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, meter.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid", SessionID: "s1", Turn: 1}, func(StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Usage.InputTokens != 8100 || got.Usage.OutputTokens != 520 {
+		t.Fatalf("response usage = %+v, want the sum of both attempts", got.Usage)
+	}
+	if got.Usage.Provider != "p1" || got.Usage.Model != "m1" {
+		t.Fatalf("identity of the summed usage = %+v, want the attempt that answered", got.Usage)
+	}
+	records := usage.UsageRecords()
+	if len(records) != 2 {
+		t.Fatalf("attempt records = %+v", records)
+	}
+	if want := usageTotal(records); want != got.Usage {
+		t.Fatalf("response usage = %+v, records sum = %+v", got.Usage, want)
+	}
+}
+
+func TestRouterFailedCallReturnsUsageOfEveryAttempt(t *testing.T) {
+	registry := testRegistry()
+	spec := registry.Providers["p1"]
+	spec.Retries = 2
+	spec.Patterns = nil
+	registry.Providers["p1"] = spec
+	provider := &attemptClient{
+		responses: []Response{
+			{Usage: core.Usage{InputTokens: 6000, OutputTokens: 300}},
+			{Usage: core.Usage{InputTokens: 7000, OutputTokens: 200}},
+		},
+		errors: []error{errors.New("upstream stalled"), errors.New("upstream stalled")},
+	}
+	usage := store.NewMemory(core.Budget{})
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, meter.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid", SessionID: "s1", Turn: 1}, func(StreamEvent) error { return nil })
+	if err == nil || !errors.Is(err, ErrNoProvidersAvailable) {
+		t.Fatalf("error = %v, want ErrNoProvidersAvailable", err)
+	}
+	if got.Usage.InputTokens != 13000 || got.Usage.OutputTokens != 500 {
+		t.Fatalf("usage on a failed call = %+v, want the sum of both attempts", got.Usage)
+	}
+	records := usage.UsageRecords()
+	if len(records) != 2 {
+		t.Fatalf("attempt records = %+v", records)
+	}
+	if want := usageTotal(records); want != got.Usage {
+		t.Fatalf("error response usage = %+v, records sum = %+v", got.Usage, want)
 	}
 }
 

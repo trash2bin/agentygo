@@ -295,6 +295,56 @@ func TestStreamRejectsTruncatedFinishReason(t *testing.T) {
 	}
 }
 
+func TestStreamReturnsSpentUsageWithFailure(t *testing.T) {
+	tests := []struct {
+		name  string
+		tail  []string
+		match string
+	}{
+		{
+			name:  "truncated finish reason",
+			tail:  []string{`data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}`, "data: [DONE]"},
+			match: "finish_reason=length",
+		},
+		{
+			name:  "stream error after usage",
+			tail:  []string{`data: {"choices":[{"delta":{"content":"partial"}}]}`, `data: {"error":{"message":"upstream crashed"}}`},
+			match: "upstream crashed",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n")
+				fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n")
+				for _, line := range test.tail {
+					fmt.Fprintf(w, "%s\n\n", line)
+				}
+			}))
+			defer server.Close()
+			client, err := newClient("test-key", server.URL+"/v1", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Stream(context.Background(), llm.Request{
+				Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+				Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}},
+			}, func(llm.StreamEvent) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), test.match) {
+				t.Fatalf("stream error = %v, want %q", err, test.match)
+			}
+			want := core.Usage{InputTokens: 12, OutputTokens: 8, ReasoningTokens: 5, CacheReadTokens: 3}
+			if response.Usage != want {
+				t.Fatalf("usage with error = %+v, want spent %+v", response.Usage, want)
+			}
+			if response.ProviderRequestID != "req-1" {
+				t.Fatalf("provider request id = %q, want req-1", response.ProviderRequestID)
+			}
+		})
+	}
+}
+
 func TestDataPartIncludedInWireRequest(t *testing.T) {
 	var captured chatRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -263,11 +263,11 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 		}
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return llm.Response{}, fmt.Errorf("decode NVIDIA stream chunk: %w", err)
+			return streamFailure(response, fmt.Errorf("decode NVIDIA stream chunk: %w", err))
 		}
 		seenChunk = true
 		if chunk.Error != nil {
-			return llm.Response{}, fmt.Errorf("NVIDIA stream error: %s", errorMessage(chunk.Error))
+			return streamFailure(response, fmt.Errorf("NVIDIA stream error: %s", errorMessage(chunk.Error)))
 		}
 		if chunk.ID != "" {
 			response.ProviderRequestID = chunk.ID
@@ -320,19 +320,25 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return llm.Response{}, fmt.Errorf("read NVIDIA stream: %w", err)
+		return streamFailure(response, fmt.Errorf("read NVIDIA stream: %w", err))
 	}
 	if !seenChunk {
 		return llm.Response{}, errors.New("NVIDIA stream ended without a response")
 	}
 	if finishReason != "" && finishReason != "stop" && finishReason != "tool_calls" {
-		return llm.Response{}, fmt.Errorf("NVIDIA stream truncated: finish_reason=%s", finishReason)
+		return streamFailure(response, fmt.Errorf("NVIDIA stream truncated: finish_reason=%s", finishReason))
 	}
 	slices.Sort(toolIndexes)
 	for _, index := range toolIndexes {
 		response.Message.Parts = append(response.Message.Parts, core.Part{Kind: "tool_call", ToolCall: toolCalls[index]})
 	}
 	return response, nil
+}
+
+// streamFailure отдаёт накопленный usage вместе с ошибкой: провайдер начислил
+// токены по факту генерации, а не по факту успешного финала.
+func streamFailure(response llm.Response, err error) (llm.Response, error) {
+	return llm.Response{Usage: response.Usage, ProviderRequestID: response.ProviderRequestID}, err
 }
 
 func errorMessage(value any) string {

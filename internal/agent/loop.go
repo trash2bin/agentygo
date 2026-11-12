@@ -111,10 +111,10 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		response, err := s.deps.LLM.Stream(session.ctx, request, func(chunk llm.StreamEvent) error {
 			return s.emit(session, core.Event{Kind: chunk.Kind, Text: chunk.Text, ToolCallID: toolCallID(chunk.ToolCall), ToolName: toolName(chunk.ToolCall)})
 		})
+		addUsage(&session.usage, response.Usage)
 		if err != nil {
 			return "", err
 		}
-		addUsage(&session.usage, response.Usage)
 		calls := toolCalls(response.Message)
 		if err := s.appendMessage(session, response.Message); err != nil {
 			return "", err

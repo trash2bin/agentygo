@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"market-agent/internal/core"
 	"market-agent/internal/meter"
 	"market-agent/internal/store"
 )
@@ -83,6 +84,7 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 		return Response{}, err
 	}
 	var failures []error
+	var total core.Usage
 	attemptNumber := 0
 	for _, target := range targets {
 		if r.isCoolingDown(target.provider) {
@@ -93,7 +95,7 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 			attemptNumber++
 			out := r.callProvider(ctx, target, request, emit)
 			if out.canceledErr != nil {
-				return Response{}, out.canceledErr
+				return Response{Usage: total}, out.canceledErr
 			}
 			if errors.Is(out.callErr, errSkipProvider) {
 				failures = append(failures, fmt.Errorf("provider %q entered cooldown while request was queued", target.provider))
@@ -101,10 +103,11 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 			}
 			usage, appendErr := r.recordAttempt(ctx, request, target, attempt, attemptNumber, out)
 			if appendErr != nil {
-				return Response{}, fmt.Errorf("record LLM usage: %w", appendErr)
+				return Response{Usage: total}, fmt.Errorf("record LLM usage: %w", appendErr)
 			}
+			total = addAttemptUsage(total, usage)
 			if out.callErr == nil {
-				out.response.Usage = usage
+				out.response.Usage = total
 				return out.response, nil
 			}
 			failures = append(failures, fmt.Errorf("%s attempt %d: %w", target.provider, attempt, out.callErr))
@@ -112,19 +115,19 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 				break
 			}
 			if ctx.Err() != nil {
-				return Response{}, ctx.Err()
+				return Response{Usage: total}, ctx.Err()
 			}
 			if attempt < target.spec.Retries {
 				if err := pause(ctx, time.Duration(attempt)*attemptBackoff); err != nil {
-					return Response{}, err
+					return Response{Usage: total}, err
 				}
 			}
 		}
 	}
 	if len(failures) == 0 {
-		return Response{}, ErrNoProvidersAvailable
+		return Response{Usage: total}, ErrNoProvidersAvailable
 	}
-	return Response{}, errors.Join(append([]error{ErrNoProvidersAvailable}, failures...)...)
+	return Response{Usage: total}, errors.Join(append([]error{ErrNoProvidersAvailable}, failures...)...)
 }
 
 var _ Client = (*Router)(nil)
