@@ -75,14 +75,14 @@ func TestTypedRegisterRejectsUnknownFields(t *testing.T) {
 func TestRegistryRejectsReservedAndDuplicateNames(t *testing.T) {
 	registry := NewRegistry()
 	if err := Register(registry, Typed[lookupInput, lookupOutput]{
-		Name:    "finish",
+		Name:    "ask_user",
 		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
 	}); err == nil {
 		t.Fatal("reserved control name was accepted")
 	}
 	if err := Register(registry, Typed[lookupInput, lookupOutput]{
-		Name:    "finish",
-		Control: &ControlMeta{Terminal: true, Reject: "finish вызывается отдельно"},
+		Name:    "ask_user",
+		Control: true,
 		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
 	}); err != nil {
 		t.Fatalf("control registration: %v", err)

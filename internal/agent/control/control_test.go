@@ -146,21 +146,12 @@ func TestAskUserValidCallRunsStateMachine(t *testing.T) {
 	}
 }
 
-func TestFinishRejectsMissingAnswer(t *testing.T) {
+func TestFinishIsNotRegistered(t *testing.T) {
 	registry := newControlRegistry(t, &fakeSession{})
-	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "f1", Name: "finish", Arguments: json.RawMessage(`{}`)})
-	if err == nil || !strings.Contains(result.Error, "answer") {
-		t.Fatalf("result=%+v err=%v", result, err)
+	if registry.IsControl("finish") {
+		t.Fatal("finish must not be a control tool")
 	}
-}
-
-func TestFinishReturnsAnswer(t *testing.T) {
-	registry := newControlRegistry(t, &fakeSession{})
-	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "f1", Name: "finish", Arguments: json.RawMessage(`{"answer":"All set."}`)})
-	if err != nil {
-		t.Fatalf("finish: %v", err)
-	}
-	if string(result.Output) != `"All set."` {
-		t.Fatalf("output=%s", result.Output)
+	if _, err := registry.Execute(context.Background(), core.ToolCall{ID: "f1", Name: "finish", Arguments: json.RawMessage(`{"answer":"All set."}`)}); err == nil {
+		t.Fatal("finish call must be rejected as unknown")
 	}
 }

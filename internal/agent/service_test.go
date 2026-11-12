@@ -64,7 +64,7 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	for _, definition := range runtime.toolSet.Discover() {
 		names = append(names, definition.Name)
 	}
-	if strings.Join(names, ",") != "ask_user,finish,list_market,search_market" {
+	if strings.Join(names, ",") != "ask_user,list_market,search_market" {
 		t.Fatalf("registered tools = %v", names)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
@@ -474,24 +474,6 @@ func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
 	readKind(t, first.Events, core.EventCancelled)
 }
 
-func TestServiceReturnsInvalidFinishToModelForCorrection(t *testing.T) {
-	provider := &fakeProvider{}
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("finish", "finish-1", `{}`)},
-		{Message: toolMessage("finish", "finish-2", `{"answer":"All set."}`)},
-	}}
-	service := newTestService(t, model, provider, testMemoryStore())
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u4", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	event := readKind(t, session.Events, core.EventCompleted)
-	if event.Result.Status != core.SessionSucceeded || event.Result.Turns != 2 || event.Text != "All set." {
-		t.Fatalf("completion = %+v", event)
-	}
-}
-
 func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
@@ -640,28 +622,7 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	}
 }
 
-func TestFinishHistoryHasResultUnderEveryCall(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("finish", "finish-1", `{}`)},
-		{Message: toolMessage("finish", "finish-2", `{"answer":"All set."}`)},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u20", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertToolCallsHaveResults(t, history)
-}
-
-func TestFinishOnForcedFinalTurnGetsResultAndText(t *testing.T) {
+func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", ProviderChain: []string{"fake"}})
 	model := &llm.ScriptedClient{Responses: []llm.Response{
@@ -680,8 +641,9 @@ func TestFinishOnForcedFinalTurnGetsResultAndText(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertToolCallsHaveResults(t, history)
-	if completed.Text != "late answer" {
-		t.Fatalf("final text = %q, want finish answer", completed.Text)
+	last := history[len(history)-1]
+	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || !strings.Contains(last.Parts[0].ToolResult.Error, "инструменты недоступны") {
+		t.Fatalf("final turn call must get a rejection result: %+v", last)
 	}
 }
 

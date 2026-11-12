@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,45 +91,21 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			return "", err
 		}
 		calls := toolCalls(response.Message)
-		answer := messageText(response.Message)
-		if len(calls) == 1 {
-			if meta, ok := session.toolSet.Control(calls[0].Name); ok && meta.Terminal {
-				result, err := session.toolSet.Execute(session.ctx, calls[0])
-				if err != nil {
-					s.deps.Logger.Warn("terminal tool rejected", "session_id", session.id, "tool", calls[0].Name, "error", err)
-				}
-				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &result}}}); appendErr != nil {
+		if len(calls) == 0 {
+			return messageText(response.Message), nil
+		}
+		if finalCall {
+			for _, call := range calls {
+				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: "инструменты недоступны на финальном турне"}
+				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}}}); appendErr != nil {
 					return "", appendErr
 				}
-				if result.Error != "" {
-					continue
-				}
-				var final string
-				if err := json.Unmarshal(result.Output, &final); err != nil {
-					return "", fmt.Errorf("decode terminal tool result: %w", err)
-				}
-				if final != "" {
-					if err := s.emit(session, core.Event{Kind: core.EventText, Text: final}); err != nil {
-						return "", err
-					}
-				}
-				if err := s.appendMessage(session, core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: final}}}); err != nil {
-					return "", err
-				}
-				return final, nil
 			}
-		}
-		if len(calls) == 0 || finalCall {
-			return answer, nil
+			return messageText(response.Message), nil
 		}
 		results := s.executeToolCalls(session, calls)
 		for i, call := range calls {
-			meta, isControl := session.toolSet.Control(call.Name)
-			if !isControl {
-				continue
-			}
-			if meta.Terminal {
-				results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: meta.Reject}
+			if !session.toolSet.IsControl(call.Name) {
 				continue
 			}
 			result, err := session.toolSet.Execute(session.ctx, call)
@@ -160,7 +135,7 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 	eligible := make([]core.ToolCall, 0, len(calls))
 	indices := make([]int, 0, len(calls))
 	for i, call := range calls {
-		if _, isControl := session.toolSet.Control(call.Name); isControl {
+		if session.toolSet.IsControl(call.Name) {
 			continue
 		}
 		definition, exists := session.toolSet.Definition(call.Name)

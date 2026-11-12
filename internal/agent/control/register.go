@@ -17,7 +17,7 @@ func RegisterAll(r *tools.Registry, session Session) error {
 	if err := tools.Register(r, tools.Typed[AskUserInput, core.Reply]{
 		Name:        "ask_user",
 		Description: "Ask the user for missing information and wait for a reply.",
-		Control:     &tools.ControlMeta{},
+		Control:     true,
 		MapError:    MapValidationError,
 		Handler: func(ctx context.Context, callID string, in AskUserInput) (core.Reply, error) {
 			interaction := in.Interaction
@@ -45,12 +45,5 @@ func RegisterAll(r *tools.Registry, session Session) error {
 	}); err != nil {
 		return err
 	}
-	return tools.Register(r, tools.Typed[FinishInput, string]{
-		Name:        "finish",
-		Description: "Finish the session and return the final answer.",
-		Control:     &tools.ControlMeta{Terminal: true, Reject: "finish вызывается отдельно"},
-		Handler: func(_ context.Context, _ string, in FinishInput) (string, error) {
-			return in.Answer, nil
-		},
-	})
+	return nil
 }

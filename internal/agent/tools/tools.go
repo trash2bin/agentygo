@@ -26,20 +26,13 @@ type ToolProvider interface {
 	Execute(context.Context, string, json.RawMessage) (json.RawMessage, error)
 }
 
-// ControlMeta — метка control-тула: исполнение вне квот/лимитов и учёта usage.
-type ControlMeta struct {
-	// Terminal: завершает сессию, валиден только как единственный вызов ответа.
-	Terminal bool
-	// Reject — текст результата, когда terminal-тулз вызван не один.
-	Reject string
-}
-
 type registeredTool struct {
 	definition core.ToolDef
 	schema     *jsonschema.Schema
-	control    *ControlMeta
-	mapError   func(error) error
-	execute    func(context.Context, core.ToolCall) (json.RawMessage, error)
+	// control: исполнение вне квот/лимитов и учёта usage.
+	control  bool
+	mapError func(error) error
+	execute  func(context.Context, core.ToolCall) (json.RawMessage, error)
 }
 
 type Registry struct {
@@ -74,7 +67,8 @@ func SchemaOf[In any]() (json.RawMessage, error) {
 type Typed[In, Out any] struct {
 	Name        string
 	Description string
-	Control     *ControlMeta
+	// Control — метка control-тула: исполнение вне квот/лимитов и учёта usage.
+	Control bool
 	// MapError переводит ошибки валидации в сообщение, которое модель получит в результате.
 	MapError func(error) error
 	Handler  func(ctx context.Context, callID string, in In) (Out, error)
@@ -141,7 +135,7 @@ func (r *Registry) register(item registeredTool) error {
 	if !validName.MatchString(definition.Name) {
 		return fmt.Errorf("tool name %q is invalid", definition.Name)
 	}
-	if item.control == nil && (definition.Name == "ask_user" || definition.Name == "finish") {
+	if !item.control && definition.Name == "ask_user" {
 		return fmt.Errorf("tool name %q is reserved", definition.Name)
 	}
 	if len(definition.InputSchema) > maxSchemaBytes {
@@ -178,15 +172,12 @@ func (r *Registry) Definition(name string) (core.ToolDef, bool) {
 	return item.definition, true
 }
 
-// Control возвращает метку control-тула; для обычных и неизвестных тулов — false.
-func (r *Registry) Control(name string) (ControlMeta, bool) {
+// IsControl — true, если name зарегистрирован как control-тул.
+func (r *Registry) IsControl(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	item, ok := r.items[name]
-	if !ok || item.control == nil {
-		return ControlMeta{}, false
-	}
-	return *item.control, true
+	return ok && item.control
 }
 
 func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolResult, error) {

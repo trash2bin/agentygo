@@ -19,7 +19,6 @@ var goldenSchemas = []struct {
 	schema func() (json.RawMessage, error)
 }{
 	{"ask_user", func() (json.RawMessage, error) { return tools.SchemaOf[AskUserInput]() }},
-	{"finish", func() (json.RawMessage, error) { return tools.SchemaOf[FinishInput]() }},
 }
 
 func TestGoldenSchemas(t *testing.T) {
