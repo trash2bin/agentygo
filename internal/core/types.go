@@ -79,6 +79,7 @@ const (
 	EventBudget       EventKind = "budget"
 	EventInteraction  EventKind = "interaction"
 	EventCompleted    EventKind = "completed"
+	EventFinalText    EventKind = "final_text"
 	EventFailed       EventKind = "failed"
 	EventCancelled    EventKind = "cancelled"
 	EventWarning      EventKind = "warning"

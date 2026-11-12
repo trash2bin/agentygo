@@ -1,4 +1,4 @@
-// Package control — контракт control-тулов агента (ask_user, finish):
+// Package control — контракт control-тулов агента (ask_user):
 // структуры-аргументы, генерируемые схемы и хендлеры на узком интерфейсе сессии.
 package control
 

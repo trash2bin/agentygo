@@ -121,11 +121,11 @@ func TestResponsesStreamsFunctionCallArgumentDeltas(t *testing.T) {
 	}
 }
 
-func TestResponsesIncompleteReturnsPartialText(t *testing.T) {
+func TestResponsesIncompleteReturnsErrorWithReason(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial answer\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0}\n\n")
-		fmt.Fprint(w, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":2,\"response\":{\"id\":\"resp_2\",\"object\":\"response\",\"created_at\":1,\"status\":\"incomplete\",\"model\":\"gpt-6-luna\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Partial answer\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":15}}}\n\n")
+		fmt.Fprint(w, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":2,\"response\":{\"id\":\"resp_2\",\"object\":\"response\",\"created_at\":1,\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"model\":\"gpt-6-luna\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Partial answer\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":15}}}\n\n")
 	}))
 	defer server.Close()
 	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
@@ -137,20 +137,12 @@ func TestResponsesIncompleteReturnsPartialText(t *testing.T) {
 		Model:    "gpt-6-luna",
 		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
 	}, func(llm.StreamEvent) error { return nil })
-	if err != nil {
-		t.Fatalf("incomplete response discarded as error: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "max_output_tokens") {
+		t.Fatalf("incomplete response error = %v, want reason surfaced", err)
 	}
-	if !strings.Contains(messageTextOf(response.Message), "Partial answer") {
-		t.Fatalf("partial text lost: %+v", response.Message)
+	if len(response.Message.Parts) != 0 {
+		t.Fatalf("incomplete response returned success with parts: %+v", response.Message)
 	}
-}
-
-func messageTextOf(message core.Message) string {
-	var text strings.Builder
-	for _, part := range message.Parts {
-		text.WriteString(part.Text)
-	}
-	return text.String()
 }
 
 func TestDataPartIncludedInRequestInput(t *testing.T) {

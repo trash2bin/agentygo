@@ -228,7 +228,11 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 			CacheReadTokens:  session.usage.CacheReadTokens,
 			CacheWriteTokens: session.usage.CacheWriteTokens,
 		}
+		session.mu.Lock()
 		session.state.Status = string(status)
+		session.state.PendingInput = nil
+		session.waiting = false
+		session.mu.Unlock()
 		if err := s.deps.Sessions.SaveState(context.Background(), session.state); err != nil {
 			s.deps.Logger.Error("save final session state", "session_id", session.id, "error", err)
 		}
@@ -241,26 +245,33 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 			finalEvent.Kind = core.EventFailed
 			finalEvent.Error = "Не удалось завершить запрос."
 			if runErr != nil {
+				finalEvent.Error = runErr.Error()
 				s.deps.Logger.Error("agent session failed", "session_id", session.id, "error", runErr)
 			}
 		case core.SessionCancelled:
 			finalEvent.Kind = core.EventCancelled
 		}
-		if status == core.SessionSucceeded {
-			finalEvent.Text = session.finalText
-		}
 		s.release(session)
-		timer := time.NewTimer(time.Second)
-		select {
-		case session.events <- finalEvent:
-		case <-timer.C:
+		if status == core.SessionSucceeded && session.finalText != "" {
+			sendTerminalEvent(session, core.Event{SessionID: session.id, Kind: core.EventFinalText, Text: session.finalText})
 		}
-		timer.Stop()
+		sendTerminalEvent(session, finalEvent)
 		session.mu.Lock()
 		session.eventsClosed = true
 		close(session.events)
 		session.mu.Unlock()
 	})
+}
+
+// sendTerminalEvent доставляет события финала с ограниченным ожиданием:
+// фронт мог перестать читать канал.
+func sendTerminalEvent(session *runtimeSession, event core.Event) {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case session.events <- event:
+	case <-timer.C:
+	}
 }
 
 func toolCalls(message core.Message) []core.ToolCall {

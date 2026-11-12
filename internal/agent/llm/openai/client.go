@@ -105,10 +105,11 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		return toResponse(*completed)
 	}
 	if incomplete != nil {
-		response, err := toResponse(*incomplete)
-		if err == nil && len(response.Message.Parts) > 0 {
-			return response, nil
+		reason := strings.TrimSpace(incomplete.IncompleteDetails.Reason)
+		if reason == "" {
+			reason = "unknown reason"
 		}
+		return llm.Response{}, fmt.Errorf("OpenAI response incomplete: %s", reason)
 	}
 	if len(partial.Parts) > 0 || len(callOrder) > 0 {
 		for _, index := range callOrder {

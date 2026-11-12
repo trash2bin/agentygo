@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,12 +61,17 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	if !ok {
 		t.Fatal("session missing")
 	}
-	var names []string
+	registered := make(map[string]bool)
 	for _, definition := range runtime.toolSet.Discover() {
-		names = append(names, definition.Name)
+		registered[definition.Name] = true
 	}
-	if strings.Join(names, ",") != "ask_user,list_market,search_market" {
-		t.Fatalf("registered tools = %v", names)
+	if registered["broken_tool"] {
+		t.Fatalf("invalid parser tool registered: %v", registered)
+	}
+	for _, name := range []string{"ask_user", "list_market", "search_market"} {
+		if !registered[name] {
+			t.Fatalf("tool %q missing from registry: %v", name, registered)
+		}
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
 	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 || provider.executes != 1 {
@@ -385,15 +391,46 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
 		t.Fatal(err)
 	}
+	finalText := readKind(t, session.Events, core.EventFinalText)
 	completed := readKind(t, session.Events, core.EventCompleted)
 	if completed.Result == nil || completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 3 || completed.Result.ToolCalls != 1 {
 		t.Fatalf("completion = %+v", completed)
 	}
-	if provider.executes != 1 || completed.Text != "Found a laptop for $42." {
-		t.Fatalf("provider calls=%d final text=%q", provider.executes, completed.Text)
+	if provider.executes != 1 || finalText.Text != "Found a laptop for $42." {
+		t.Fatalf("provider calls=%d final text=%q", provider.executes, finalText.Text)
 	}
 	if _, ok := service.session(session.ID); ok {
 		t.Fatal("completed session remains active")
+	}
+}
+
+func TestFinalTextEvent(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{
+		Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "final answer"}}}}},
+		Events:    [][]llm.StreamEvent{{{Kind: core.EventText, Text: "final answer"}}},
+	}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u42", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collected := collectUntilCompleted(t, session.Events)
+	kinds := make([]core.EventKind, 0, len(collected))
+	for _, event := range collected {
+		kinds = append(kinds, event.Kind)
+	}
+	if want := []core.EventKind{core.EventText, core.EventFinalText, core.EventCompleted}; !slices.Equal(kinds, want) {
+		t.Fatalf("event sequence = %v, want %v", kinds, want)
+	}
+	completed := collected[len(collected)-1]
+	if completed.Text != "" {
+		t.Fatalf("completed carries text %q, want flag only", completed.Text)
+	}
+	if collected[1].Text != "final answer" {
+		t.Fatalf("final_text = %+v", collected[1])
 	}
 }
 
@@ -750,7 +787,7 @@ func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	if failed.Result.Turns != 1 {
 		t.Fatalf("turns = %d, want turn to end on write failure", failed.Result.Turns)
 	}
-	assertSessionFailedNotWaiting(t, runtime, storage)
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
 }
 
 func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
@@ -778,23 +815,68 @@ func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
 	if failed.Result.Turns != 1 {
 		t.Fatalf("turns = %d, want turn to end on save failure", failed.Result.Turns)
 	}
-	assertSessionFailedNotWaiting(t, runtime, storage)
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
 }
 
-func assertSessionFailedNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore) {
+func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore, status core.SessionStatus) {
 	t.Helper()
 	runtime.mu.Lock()
-	waiting, status, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
+	waiting, runtimeStatus, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
 	runtime.mu.Unlock()
-	if waiting || pending != nil || status != string(core.SessionFailed) {
-		t.Fatalf("runtime waiting=%v status=%q pending=%+v", waiting, status, pending)
+	if waiting || pending != nil || runtimeStatus != string(status) {
+		t.Fatalf("runtime waiting=%v status=%q pending=%+v", waiting, runtimeStatus, pending)
 	}
 	stored, err := storage.LoadState(context.Background(), runtime.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Status != string(core.SessionFailed) || stored.PendingInput != nil {
+	if stored.Status != string(status) || stored.PendingInput != nil {
 		t.Fatalf("stored state = %+v", stored)
+	}
+}
+
+func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u41", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	runtime.mu.Lock()
+	waiting, pending := runtime.waiting, runtime.state.PendingInput
+	runtime.mu.Unlock()
+	if !waiting || pending == nil {
+		t.Fatalf("session is not waiting for a reply: waiting=%v pending=%+v", waiting, pending)
+	}
+	if err := service.Stop(context.Background(), session.ID); err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventCancelled)
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionCancelled)
+}
+
+func TestFailedEventCarriesReason(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u43", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := readKind(t, session.Events, core.EventFailed)
+	if !strings.Contains(failed.Error, "scripted LLM has no response remaining") {
+		t.Fatalf("failed event error = %q, want provider reason", failed.Error)
 	}
 }
 
