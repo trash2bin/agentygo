@@ -29,6 +29,12 @@
 - [x] 5.2 `openspec validate typed-tool-registration` зелёный. Verify: команда без ошибок.
 - [x] 5.3 Сверка контракта: рукописных JSON-схем в процессе не осталось, все typed-схемы покрыты golden-тестами. Verify: `grep -rn 'InputSchema:' internal/` — только генерация и `RegisterRemote`.
 
+## 6. Удаление finish
+
+- [x] 6.1 Вырезать `finish`: `control/finish.go`, регистрация, поля `Terminal`/`Reject` метки (метка — `bool` + `IsControl`), terminal-ветка в `runLoop`; вызовы на форс-финальном турне получают результат-отказ, история без висячих вызовов. Verify: `grep -rn 'FinishInput\|ControlMeta\|\.Control(' internal/` пуст, `go build ./... && go vet ./...` зелёные.
+- [x] 6.2 Тесты: finish-сценарии заменены текстовым завершением и отказом на форс-финальном турне, `TestFinishIsNotRegistered` фиксирует unknown-пусть вызова. Verify: `go test ./...` зелёный (97 тестов).
+- [x] 6.3 Спеки: дельты — `agent-session` («Выполнение турна» без finish, сценарий вызовов на форс-финальном турне) и `tool-management` (control-тул только `ask_user`, сценарий finish-отклонения исчезает). Verify: `openspec validate typed-tool-registration` зелёный.
+
 ## Workflow follow-up
 
 - Архивировать change после проверки пользователем (отдельный запрос).
