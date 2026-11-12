@@ -1,0 +1,1095 @@
+[
+  {
+    "case": "not-json",
+    "tool": "ask_user",
+    "arguments": "{\"questions\": [{\"id\": \"q\",",
+    "error": "arguments are not valid JSON: \"{\\\"questions\\\": [{\\\"id\\\": \\\"q\\\",\": unexpected end of JSON input",
+    "model_request": {
+      "session_id": "30929c8de777fae6da5c72ef7bdd89ec",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {}
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "arguments are not valid JSON: \"{\\\"questions\\\": [{\\\"id\\\": \\\"q\\\",\": unexpected end of JSON input"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "empty-object",
+    "tool": "ask_user",
+    "arguments": "{}",
+    "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '' [S#/required]: missing property 'questions'",
+    "model_request": {
+      "session_id": "8285d43dc6cdfc0ad5c80b1be4ca1a69",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {}
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '' [S#/required]: missing property 'questions'"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "wrong-type",
+    "tool": "ask_user",
+    "arguments": "{\"questions\":\"nope\"}",
+    "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions' [S#/properties/questions/type]: got string, want array",
+    "model_request": {
+      "session_id": "0d112b2f0a2329b3ca33e6c77283f4fc",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {
+                  "questions": "nope"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions' [S#/properties/questions/type]: got string, want array"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "multiple-violations",
+    "tool": "ask_user",
+    "arguments": "{\"questions\":[{\"id\":\"\",\"kind\":\"survey\",\"title\":\"\"}]}",
+    "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions/0/id' [S#/properties/questions/items/properties/id/minLength]: minLength: got 0, want 1\n- at '/questions/0/kind' [S#/properties/questions/items/properties/kind/enum]: value must be one of 'single_choice', 'multi_choice', 'text'\n- at '/questions/0/title' [S#/properties/questions/items/properties/title/minLength]: minLength: got 0, want 1",
+    "model_request": {
+      "session_id": "c6c952069ff04135bb02e18b21149a79",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {
+                  "questions": [
+                    {
+                      "id": "",
+                      "kind": "survey",
+                      "title": ""
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions/0/id' [S#/properties/questions/items/properties/id/minLength]: minLength: got 0, want 1\n- at '/questions/0/kind' [S#/properties/questions/items/properties/kind/enum]: value must be one of 'single_choice', 'multi_choice', 'text'\n- at '/questions/0/title' [S#/properties/questions/items/properties/title/minLength]: minLength: got 0, want 1"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "choice-without-options",
+    "tool": "ask_user",
+    "arguments": "{\"questions\":[{\"id\":\"color\",\"kind\":\"single_choice\",\"title\":\"Pick a color\"}]}",
+    "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions/0' [S#/properties/questions/items/then/required]: missing property 'options'",
+    "model_request": {
+      "session_id": "26155814a028fe8bffd99fffb4103534",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {
+                  "questions": [
+                    {
+                      "id": "color",
+                      "kind": "single_choice",
+                      "title": "Pick a color"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '/questions/0' [S#/properties/questions/items/then/required]: missing property 'options'"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "unknown-field",
+    "tool": "ask_user",
+    "arguments": "{\"questions\":[{\"id\":\"q\",\"kind\":\"text\",\"title\":\"T\"}],\"bogus\":1}",
+    "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '' [S#/additionalProperties]: additional properties 'bogus' not allowed",
+    "model_request": {
+      "session_id": "a6f2d5cc7d582121324085239198de50",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-ask_user",
+                "name": "ask_user",
+                "arguments": {
+                  "questions": [
+                    {
+                      "id": "q",
+                      "kind": "text",
+                      "title": "T"
+                    }
+                  ],
+                  "bogus": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-ask_user",
+                "name": "ask_user",
+                "error": "jsonschema validation failed with 'urn:market-agent:tool-schema#'\n- at '' [S#/additionalProperties]: additional properties 'bogus' not allowed"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  },
+  {
+    "case": "unknown-tool",
+    "tool": "definitely_not_a_tool",
+    "arguments": "{\"x\":1}",
+    "error": "unknown tool \"definitely_not_a_tool\"",
+    "model_request": {
+      "session_id": "3cb33b520ac52d624614d9ed02ea5f04",
+      "turn": 2,
+      "model": "fake",
+      "provider_chain": [
+        "fake"
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "hello"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "parts": [
+            {
+              "kind": "tool_call",
+              "tool_call": {
+                "id": "call-definitely_not_a_tool",
+                "name": "definitely_not_a_tool",
+                "arguments": {
+                  "x": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "parts": [
+            {
+              "kind": "tool_result",
+              "tool_result": {
+                "call_id": "call-definitely_not_a_tool",
+                "name": "definitely_not_a_tool",
+                "error": "unknown tool \"definitely_not_a_tool\""
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "ask_user",
+          "description": "Ask the user for missing information and wait for a reply.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "single_choice",
+                          "multi_choice"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "options": {
+                        "minItems": 1
+                      }
+                    },
+                    "required": [
+                      "options"
+                    ]
+                  },
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "single_choice",
+                        "multi_choice",
+                        "text"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label"
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+              "questions"
+            ]
+          }
+        }
+      ],
+      "thinking": "medium"
+    }
+  }
+]

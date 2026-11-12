@@ -1,0 +1,42 @@
+[not-json] ask_user
+{"questions": [{"id": "q",
+
+arguments are not valid JSON: "{\"questions\": [{\"id\": \"q\",": unexpected end of JSON input
+
+[empty-object] ask_user
+{}
+
+jsonschema validation failed with 'urn:market-agent:tool-schema#'
+- at '' [S#/required]: missing property 'questions'
+
+[wrong-type] ask_user
+{"questions":"nope"}
+
+jsonschema validation failed with 'urn:market-agent:tool-schema#'
+- at '/questions' [S#/properties/questions/type]: got string, want array
+
+[multiple-violations] ask_user
+{"questions":[{"id":"","kind":"survey","title":""}]}
+
+jsonschema validation failed with 'urn:market-agent:tool-schema#'
+- at '/questions/0/id' [S#/properties/questions/items/properties/id/minLength]: minLength: got 0, want 1
+- at '/questions/0/kind' [S#/properties/questions/items/properties/kind/enum]: value must be one of 'single_choice', 'multi_choice', 'text'
+- at '/questions/0/title' [S#/properties/questions/items/properties/title/minLength]: minLength: got 0, want 1
+
+[choice-without-options] ask_user
+{"questions":[{"id":"color","kind":"single_choice","title":"Pick a color"}]}
+
+jsonschema validation failed with 'urn:market-agent:tool-schema#'
+- at '/questions/0' [S#/properties/questions/items/then/required]: missing property 'options'
+
+[unknown-field] ask_user
+{"questions":[{"id":"q","kind":"text","title":"T"}],"bogus":1}
+
+jsonschema validation failed with 'urn:market-agent:tool-schema#'
+- at '' [S#/additionalProperties]: additional properties 'bogus' not allowed
+
+[unknown-tool] definitely_not_a_tool
+{"x":1}
+
+unknown tool "definitely_not_a_tool"
+
