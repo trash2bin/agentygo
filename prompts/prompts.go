@@ -9,6 +9,14 @@ import (
 //go:embed *.tmpl
 var sources embed.FS
 
+// MustText рендерит статический шаблон: без функций в шаблоне рендер не падает.
+func MustText(text string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return text
+}
+
 func render(name string, values any) (string, error) {
 	parsed, err := template.ParseFS(sources, name)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/core"
 	"market-agent/internal/store"
+	"market-agent/prompts"
 )
 
 func (s *Service) run(session *runtimeSession, initialText string) {
@@ -97,7 +98,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		}
 		if finalCall {
 			for _, call := range calls {
-				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: "tools are unavailable on the final turn"}
+				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.MustText(prompts.ToolUnavailableFinal(prompts.ToolUnavailableFinalInput{}))}
 				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}}}); appendErr != nil {
 					return "", appendErr
 				}
@@ -141,7 +142,7 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 		}
 		definition, exists := session.toolSet.Definition(call.Name)
 		if !exists {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: fmt.Sprintf("unknown tool %q", call.Name)}
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.MustText(prompts.ToolUnknown(prompts.ToolUnknownInput{Name: call.Name}))}
 			continue
 		}
 		limit := session.budget.MaxTurns
@@ -149,11 +150,11 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 			limit = *definition.CallLimit
 		}
 		if session.budget.MaxToolCalls >= 0 && session.toolCalls+1 > session.budget.MaxToolCalls {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: "tool call budget reached"}
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.MustText(prompts.ToolBudgetReached(prompts.ToolBudgetReachedInput{}))}
 			continue
 		}
 		if limit > 0 && session.toolCounts[call.Name]+1 > limit {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: fmt.Sprintf("call limit reached for %q", call.Name)}
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.MustText(prompts.ToolCallLimit(prompts.ToolCallLimitInput{Name: call.Name}))}
 			continue
 		}
 		session.toolCalls++

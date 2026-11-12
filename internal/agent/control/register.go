@@ -7,6 +7,7 @@ import (
 
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
+	"market-agent/prompts"
 )
 
 // RegisterAll ставит control-тулзы агента в реестр сессии.
@@ -16,7 +17,7 @@ func RegisterAll(r *tools.Registry, session Session) error {
 	}
 	if err := tools.Register(r, tools.Typed[AskUserInput, core.Reply]{
 		Name:        "ask_user",
-		Description: "Ask the user for missing information and wait for a reply.",
+		Description: prompts.MustText(prompts.AskUserDescription(prompts.AskUserDescriptionInput{})),
 		Control:     true,
 		Handler: func(ctx context.Context, callID string, in AskUserInput) (core.Reply, error) {
 			interaction := in.Interaction
@@ -25,15 +26,15 @@ func RegisterAll(r *tools.Registry, session Session) error {
 			}
 			if err := session.BeginWait(interaction); err != nil {
 				session.ResetWait()
-				return core.Reply{}, fmt.Errorf("не удалось сохранить ожидание ответа: %w", err)
+				return core.Reply{}, fmt.Errorf("%s: %w", prompts.MustText(prompts.ControlErrSaveWait(prompts.ControlErrSaveWaitInput{})), err)
 			}
 			if err := session.Deliver(interaction); err != nil {
 				session.ResetWait()
-				return core.Reply{}, fmt.Errorf("не удалось доставить опросник: %w", err)
+				return core.Reply{}, fmt.Errorf("%s: %w", prompts.MustText(prompts.ControlErrDeliver(prompts.ControlErrDeliverInput{})), err)
 			}
 			reply, err := session.WaitReply(ctx)
 			if err != nil {
-				return core.Reply{}, fmt.Errorf("сессия отменена: %w", err)
+				return core.Reply{}, fmt.Errorf("%s: %w", prompts.MustText(prompts.ControlErrWaitCancelled(prompts.ControlErrWaitCancelledInput{})), err)
 			}
 			if err := session.CommitWait(); err != nil {
 				session.ResetWait()

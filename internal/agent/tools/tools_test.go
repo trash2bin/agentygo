@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"market-agent/internal/core"
+	"market-agent/prompts"
 )
 
 type lookupInput struct {
@@ -203,8 +204,8 @@ func TestExecuteAllWithHookUnknownToolReportsFailure(t *testing.T) {
 			mu.Unlock()
 		}
 	})
-	if results[1].CallID != "c2" || results[1].Name != "missing" || results[1].Error == "" {
-		t.Fatalf("unknown tool result = %+v, want CallID and non-empty Error", results[1])
+	if results[1].CallID != "c2" || results[1].Name != "missing" || results[1].Error != prompts.MustText(prompts.ToolUnknown(prompts.ToolUnknownInput{Name: "missing"})) {
+		t.Fatalf("unknown tool result = %+v, want CallID and rendered unknown-tool error", results[1])
 	}
 	mu.Lock()
 	defer mu.Unlock()

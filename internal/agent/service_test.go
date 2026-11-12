@@ -15,6 +15,7 @@ import (
 	"market-agent/internal/core"
 	"market-agent/internal/meter"
 	"market-agent/internal/store"
+	"market-agent/prompts"
 )
 
 type fakeProvider struct {
@@ -320,9 +321,10 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	var unknownRejected bool
+	unknownText := prompts.MustText(prompts.ToolUnknown(prompts.ToolUnknownInput{Name: "ghost_tool"}))
 	for _, message := range history {
 		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == `unknown tool "ghost_tool"` {
+			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == unknownText {
 				unknownRejected = true
 			}
 		}
@@ -647,8 +649,9 @@ func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
 	if args != "{}" {
 		t.Fatalf("history arguments = %q, want {}", args)
 	}
-	if !strings.Contains(callErr, "arguments are not valid JSON:") || !strings.Contains(callErr, "gold") {
-		t.Fatalf("tool error = %q", callErr)
+	invalidPrefix := prompts.MustText(prompts.ToolArgsInvalidJson(prompts.ToolArgsInvalidJsonInput{Snippet: `"{\"query\": \"gold"`}))
+	if !strings.HasPrefix(callErr, invalidPrefix+": ") {
+		t.Fatalf("tool error = %q, want prefix %q", callErr, invalidPrefix)
 	}
 }
 
@@ -720,7 +723,7 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	}
 	assertToolCallsHaveResults(t, history)
 	last := history[len(history)-1]
-	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || !strings.Contains(last.Parts[0].ToolResult.Error, "tools are unavailable") {
+	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.MustText(prompts.ToolUnavailableFinal(prompts.ToolUnavailableFinalInput{})) {
 		t.Fatalf("final turn call must get a rejection result: %+v", last)
 	}
 }
