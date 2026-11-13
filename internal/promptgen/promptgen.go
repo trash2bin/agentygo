@@ -1,7 +1,9 @@
-package main
+// Package promptgen renders the typed prompt API from the template sources in
+// prompts/. Templates stay the only place model-facing prose lives; this tool is
+// the build-time bridge so call sites never hold that prose as literals.
+package promptgen
 
 import (
-	"flag"
 	"fmt"
 	"go/format"
 	"os"
@@ -14,32 +16,9 @@ import (
 
 var variablePattern = regexp.MustCompile(`\{\{\s*\.([A-Za-z][A-Za-z0-9_]*)\s*\}\}`)
 
-func main() {
-	source := flag.String("source", "prompts", "directory with prompt template sources")
-	output := flag.String("output", "prompts_gen.go", "generated Go source path")
-	check := flag.Bool("check", false, "fail if generated output is stale")
-	flag.Parse()
-
-	content, err := generate(*source)
-	if err != nil {
-		fatal(err)
-	}
-	if *check {
-		existing, err := os.ReadFile(*output)
-		if err != nil || string(existing) != string(content) {
-			fatal(fmt.Errorf("generated prompts are stale; run go generate from the repository root"))
-		}
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(*output), 0o755); err != nil {
-		fatal(err)
-	}
-	if err := os.WriteFile(*output, content, 0o644); err != nil {
-		fatal(err)
-	}
-}
-
-func generate(directory string) ([]byte, error) {
+// Generate builds the Go source for every *.tmpl in directory. Package name and
+// the DO NOT EDIT marker are fixed: the output always belongs to package prompts.
+func Generate(directory string) ([]byte, error) {
 	files, err := filepath.Glob(filepath.Join(directory, "*.tmpl"))
 	if err != nil {
 		return nil, err
@@ -60,9 +39,8 @@ func generate(directory string) ([]byte, error) {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 		function := exportedName(strings.TrimSuffix(name, filepath.Ext(name)))
-		variables := variablePattern.FindAllStringSubmatch(string(data), -1)
-		fields := make(map[string]struct{}, len(variables))
-		for _, match := range variables {
+		fields := make(map[string]struct{})
+		for _, match := range variablePattern.FindAllStringSubmatch(string(data), -1) {
 			fields[match[1]] = struct{}{}
 		}
 		names := make([]string, 0, len(fields))
@@ -89,9 +67,4 @@ func exportedName(value string) string {
 		parts[i] = strings.ToUpper(part[:1]) + part[1:]
 	}
 	return strings.Join(parts, "")
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(1)
 }

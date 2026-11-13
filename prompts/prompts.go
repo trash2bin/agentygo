@@ -7,6 +7,8 @@ import (
 	"text/template"
 )
 
+//go:generate go run market-agent/cmd/promptgen -source . -output prompts_gen.go
+
 //go:embed *.tmpl
 var sources embed.FS
 
