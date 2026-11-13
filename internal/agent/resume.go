@@ -86,7 +86,7 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 			return fmt.Errorf("parked session state is incomplete: %w", err)
 		}
 		s.adopt(session, state)
-		if err := s.buildTools(session, state.Marketplaces); err != nil {
+		if err := s.buildTools(session.ctx, session, state.Marketplaces); err != nil {
 			return err
 		}
 		if err := s.closePendingInput(session, state, reply); err != nil {

@@ -71,7 +71,7 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	}
 }
 
-func TestStartFinalizesFailedSessionOnDiscoverError(t *testing.T) {
+func TestStartAfterFailedDiscoverySucceeds(t *testing.T) {
 	provider := &fakeProvider{failDiscover: 1}
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "ok"}}}}}}
@@ -80,13 +80,8 @@ func TestStartFinalizesFailedSessionOnDiscoverError(t *testing.T) {
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "hello"}); err == nil {
 		t.Fatal("start succeeded despite parser failure")
 	}
-	records := storage.SessionRecords()
-	if len(records) != 1 || records[0].Result.Status != core.SessionFailed {
-		t.Fatalf("session records = %+v", records)
-	}
-	state, err := storage.LoadState(context.Background(), records[0].ID)
-	if err != nil || state.Status != string(core.SessionFailed) {
-		t.Fatalf("failed state = %+v err=%v", state, err)
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("a session that never ran wrote a result record: %+v", records)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "retry"})
 	if err != nil {
@@ -95,6 +90,9 @@ func TestStartFinalizesFailedSessionOnDiscoverError(t *testing.T) {
 	completed := readKind(t, session.Events, core.EventCompleted)
 	if completed.Result.Status != core.SessionSucceeded {
 		t.Fatalf("completion = %+v", completed.Result)
+	}
+	if records := storage.SessionRecords(); len(records) != 1 || records[0].ID != session.ID {
+		t.Fatalf("session records = %+v, want exactly the started session", records)
 	}
 }
 

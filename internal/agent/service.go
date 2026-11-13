@@ -139,46 +139,27 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 	if request.UserID == "" || request.FrontID == "" {
 		return Session{}, errors.New("user id and front id are required")
 	}
-	s.mu.Lock()
-	if _, ok := s.fronts[request.FrontID]; !ok {
-		s.mu.Unlock()
-		return Session{}, fmt.Errorf("front %q is not registered", request.FrontID)
-	}
-	// захват под мьютексом сервиса закрывает гонку с одновременным Reply:
-	// либо запаркованную сессию замещает новый старт, либо она уже возобновляется.
-	var superseded *runtimeSession
-	if sessionID := s.byUser[request.UserID]; sessionID != "" {
-		existing := s.sessions[sessionID]
-		if existing == nil {
-			delete(s.byUser, request.UserID)
-		} else if existing.capture() {
-			superseded = existing
-		} else {
-			s.mu.Unlock()
-			return Session{}, ErrActiveSession
-		}
-	}
-	id, err := newSessionID()
-	if err != nil {
-		if superseded != nil {
-			superseded.uncapture()
-		}
-		s.mu.Unlock()
+	if err := s.checkStartable(request); err != nil {
 		return Session{}, err
 	}
-	sessionCtx, cancel := context.WithCancel(context.Background())
-	runtime := &runtimeSession{
-		id:         id,
-		userID:     request.UserID,
-		ctx:        sessionCtx,
-		cancel:     cancel,
-		events:     make(chan core.Event, sessionEventBuffer),
-		toolCounts: make(map[string]int),
-		state:      core.SessionState{ID: id, UserID: request.UserID},
+	runtime, err := newRuntimeSession(request.UserID)
+	if err != nil {
+		return Session{}, err
 	}
-	s.sessions[id] = runtime
-	s.byUser[request.UserID] = id
-	s.mu.Unlock()
+	if err := s.prepareStart(ctx, runtime, request); err != nil {
+		s.discardStart(runtime, nil)
+		return Session{}, err
+	}
+	superseded, err := s.register(runtime)
+	if err != nil {
+		s.discardStart(runtime, nil)
+		return Session{}, err
+	}
+	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
+		s.discardStart(runtime, superseded)
+		return Session{}, fmt.Errorf("save initial session state: %w", err)
+	}
+	// пауза замещается последней: до этой точки её не трогает ни один отказ старта
 	if superseded != nil {
 		status := core.StateSuperseded
 		if superseded.expiryReached() {
@@ -186,47 +167,111 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		}
 		s.settleParked(superseded, status)
 	}
-
-	budget, err := s.deps.Plans.ResolveBudget(ctx, request.UserID)
-	if err != nil {
-		err = fmt.Errorf("resolve user budget: %w", err)
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
-	if budget.MaxTurns < 1 || budget.Model == "" {
-		err = errors.New("resolved budget is incomplete")
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
-	s.deps.Logger.Info("session budget resolved", "session_id", id, "user_id", request.UserID, "model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
-	runtime.budget = budget
-	runtime.state = core.SessionState{
-		ID:           id,
-		UserID:       request.UserID,
-		Status:       string(core.StateRunning),
-		Budget:       budget,
-		Marketplaces: append([]string{}, request.Marketplaces...),
-	}
-	if err := s.buildTools(runtime, request.Marketplaces); err != nil {
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
-	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
-		err = fmt.Errorf("save initial session state: %w", err)
-		s.finalize(runtime, core.SessionFailed, err)
-		return Session{}, err
-	}
 	runtime.mu.Lock()
 	runtime.startActive()
 	runtime.mu.Unlock()
 	go s.run(runtime, request.Text)
-	return Session{ID: id, Events: runtime.events}, nil
+	return Session{ID: runtime.id, Events: runtime.events}, nil
+}
+
+// слот не резервирует: гарантию даёт register.
+func (s *Service) checkStartable(request StartRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.fronts[request.FrontID]; !ok {
+		return fmt.Errorf("front %q is not registered", request.FrontID)
+	}
+	if existing := s.sessions[s.byUser[request.UserID]]; existing != nil && !existing.parked.Load() {
+		return ErrActiveSession
+	}
+	return nil
+}
+
+// отмена запроса прерывает обнаружение тулов, не дожидаясь ретраев провайдера.
+func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, request StartRequest) error {
+	budget, err := s.deps.Plans.ResolveBudget(ctx, session.userID)
+	if err != nil {
+		return fmt.Errorf("resolve user budget: %w", err)
+	}
+	if budget.MaxTurns < 1 || budget.Model == "" {
+		return errors.New("resolved budget is incomplete")
+	}
+	s.deps.Logger.Info("session budget resolved", "session_id", session.id, "user_id", session.userID, "model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
+	session.budget = budget
+	session.state = core.SessionState{
+		ID:           session.id,
+		UserID:       session.userID,
+		Status:       string(core.StateRunning),
+		Budget:       budget,
+		Marketplaces: append([]string{}, request.Marketplaces...),
+	}
+	return s.buildTools(ctx, session, request.Marketplaces)
+}
+
+// гонку старта с ответом на паузу выигрывает ровно один из них.
+func (s *Service) register(session *runtimeSession) (*runtimeSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// захват под мьютексом сервиса закрывает гонку с одновременным Reply:
+	// либо запаркованную сессию замещает новый старт, либо она уже возобновляется.
+	var superseded *runtimeSession
+	if sessionID := s.byUser[session.userID]; sessionID != "" {
+		existing := s.sessions[sessionID]
+		if existing == nil {
+			delete(s.byUser, session.userID)
+		} else if existing.capture() {
+			superseded = existing
+		} else {
+			return nil, ErrActiveSession
+		}
+	}
+	s.sessions[session.id] = session
+	s.byUser[session.userID] = session.id
+	return superseded, nil
+}
+
+// сохранённая пауза не тронута: settleParked на этом пути не вызывается.
+func (s *Service) discardStart(session, superseded *runtimeSession) {
+	session.cancel()
+	s.mu.Lock()
+	delete(s.sessions, session.id)
+	if s.byUser[session.userID] == session.id {
+		if superseded != nil {
+			s.byUser[session.userID] = superseded.id
+		} else {
+			delete(s.byUser, session.userID)
+		}
+	}
+	s.mu.Unlock()
+	if superseded != nil {
+		superseded.uncapture()
+	}
+	s.closeEvents(session)
+}
+
+// читателей у ещё не опубликованной сессии нет, поэтому подготовка пишет
+// в объект без блокировок.
+func newRuntimeSession(userID string) (*runtimeSession, error) {
+	id, err := newSessionID()
+	if err != nil {
+		return nil, err
+	}
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	return &runtimeSession{
+		id:         id,
+		userID:     userID,
+		ctx:        sessionCtx,
+		cancel:     cancel,
+		events:     make(chan core.Event, sessionEventBuffer),
+		toolCounts: make(map[string]int),
+		state:      core.SessionState{ID: id, UserID: userID},
+	}, nil
 }
 
 // buildTools собирает набор тулов сессии: control-тулы плюс тулы маркетплейсов
 // из сохранённого списка — возобновление собирает тот же набор, что и старт.
-func (s *Service) buildTools(session *runtimeSession, marketplaces []string) error {
-	definitions, err := s.deps.ToolProvider.Discover(session.ctx, marketplaces)
+func (s *Service) buildTools(ctx context.Context, session *runtimeSession, marketplaces []string) error {
+	definitions, err := s.deps.ToolProvider.Discover(ctx, marketplaces)
 	if err != nil {
 		return fmt.Errorf("discover marketplace tools: %w", err)
 	}
