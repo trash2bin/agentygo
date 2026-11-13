@@ -129,7 +129,7 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 	declined := reply.Declined || reply.Text != "" || len(reply.Answers) == 0
 	result := core.ToolResult{CallID: state.PendingCallID, Name: control.AskUserName}
 	if declined {
-		result.Error = prompts.MustText(prompts.AskUserDeclined(prompts.AskUserDeclinedInput{}))
+		result.Error = prompts.AskUserDeclined()
 	} else if encoded, err := json.Marshal(reply); err == nil {
 		result.Output = encoded
 	}

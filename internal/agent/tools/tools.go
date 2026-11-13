@@ -180,7 +180,7 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	limiter := r.limiters[call.Name]
 	r.mu.RUnlock()
 	if !ok {
-		err := errors.New(prompts.MustText(prompts.ToolUnknown(prompts.ToolUnknownInput{Name: call.Name})))
+		err := errors.New(prompts.ToolUnknown(call.Name))
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
 	if limiter != nil {
@@ -225,7 +225,7 @@ func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) e
 func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) error {
 	var input any
 	if err := json.Unmarshal(arguments, &input); err != nil {
-		return fmt.Errorf("%s: %w", prompts.MustText(prompts.ToolArgsInvalidJson(prompts.ToolArgsInvalidJsonInput{Snippet: argsSnippet(arguments)})), err)
+		return fmt.Errorf("%s: %w", prompts.ToolArgsInvalidJson(argsSnippet(arguments)), err)
 	}
 	if err := compiled.Validate(input); err != nil {
 		var validation *jsonschema.ValidationError

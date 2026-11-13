@@ -16,7 +16,7 @@ func RegisterAll(r *tools.Registry, session Session) error {
 	}
 	if err := tools.Register(r, tools.Typed[AskUserInput, core.Reply]{
 		Name:        AskUserName,
-		Description: prompts.MustText(prompts.AskUserDescription(prompts.AskUserDescriptionInput{})),
+		Description: prompts.AskUserDescription(),
 		Control:     true,
 		Handler: func(_ context.Context, callID string, in AskUserInput) (core.Reply, error) {
 			session.SetPending(core.Interaction{ID: callID, Title: in.Title, Questions: in.Questions})

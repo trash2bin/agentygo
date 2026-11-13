@@ -250,7 +250,7 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	var unknownRejected bool
-	unknownText := prompts.MustText(prompts.ToolUnknown(prompts.ToolUnknownInput{Name: "ghost_tool"}))
+	unknownText := prompts.ToolUnknown("ghost_tool")
 	for _, message := range history {
 		for _, part := range message.Parts {
 			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == unknownText {
@@ -562,7 +562,7 @@ func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
 	if args != "{}" {
 		t.Fatalf("history arguments = %q, want {}", args)
 	}
-	invalidPrefix := prompts.MustText(prompts.ToolArgsInvalidJson(prompts.ToolArgsInvalidJsonInput{Snippet: `"{\"query\": \"gold"`}))
+	invalidPrefix := prompts.ToolArgsInvalidJson(`"{\"query\": \"gold"`)
 	if !strings.HasPrefix(callErr, invalidPrefix+": ") {
 		t.Fatalf("tool error = %q, want prefix %q", callErr, invalidPrefix)
 	}
@@ -640,7 +640,7 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	}
 	assertToolCallsHaveResults(t, history)
 	last := history[len(history)-1]
-	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.MustText(prompts.ToolUnavailableFinal(prompts.ToolUnavailableFinalInput{})) {
+	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.ToolUnavailableFinal() {
 		t.Fatalf("final turn call must get a rejection result: %+v", last)
 	}
 }

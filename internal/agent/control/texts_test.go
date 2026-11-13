@@ -8,10 +8,7 @@ import (
 
 // Модель читает Description как есть: кириллица здесь регрессия контракта.
 func TestAskUserDescriptionIsEnglishFromPrompts(t *testing.T) {
-	want, err := prompts.AskUserDescription(prompts.AskUserDescriptionInput{})
-	if err != nil {
-		t.Fatalf("render description: %v", err)
-	}
+	want := prompts.AskUserDescription()
 	definition, ok := newControlRegistry(t, &fakeSession{}).Definition("ask_user")
 	if !ok {
 		t.Fatal("ask_user is not registered")

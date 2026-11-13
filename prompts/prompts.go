@@ -1,4 +1,4 @@
-// Package prompts embeds source templates and exposes their generated renderers.
+// Package prompts embeds the source templates and renders them for the model.
 package prompts
 
 import (
@@ -7,27 +7,59 @@ import (
 	"text/template"
 )
 
-//go:generate go run market-agent/cmd/promptgen -source . -output prompts_gen.go
-
 //go:embed *.tmpl
 var sources embed.FS
 
-// MustText рендерит статический шаблон: без функций в шаблоне рендер не падает.
-func MustText(text string, err error) string {
+func System() string {
+	return mustRender("system.tmpl", nil)
+}
+
+func WrapUp() string {
+	return mustRender("wrap_up.tmpl", nil)
+}
+
+func AskUserDescription() string {
+	return mustRender("ask_user_description.tmpl", nil)
+}
+
+func AskUserDeclined() string {
+	return mustRender("ask_user_declined.tmpl", nil)
+}
+
+func AskUserSinglePending() string {
+	return mustRender("ask_user_single_pending.tmpl", nil)
+}
+
+func ToolUnknown(name string) string {
+	return mustRender("tool_unknown.tmpl", struct{ Name string }{name})
+}
+
+func ToolCallLimit(name string) string {
+	return mustRender("tool_call_limit.tmpl", struct{ Name string }{name})
+}
+
+func ToolBudgetReached() string {
+	return mustRender("tool_budget_reached.tmpl", nil)
+}
+
+func ToolUnavailableFinal() string {
+	return mustRender("tool_unavailable_final.tmpl", nil)
+}
+
+func ToolArgsInvalidJson(snippet string) string {
+	return mustRender("tool_args_invalid_json.tmpl", struct{ Snippet string }{snippet})
+}
+
+// mustRender паникует: шаблоны вшиты в бинарь, ошибка разбора — баг в коде,
+// а не состояние, которое можно обработать на месте вызова.
+func mustRender(name string, values any) string {
+	parsed, err := template.ParseFS(sources, name)
 	if err != nil {
 		panic(err)
 	}
-	return text
-}
-
-func render(name string, values any) (string, error) {
-	parsed, err := template.ParseFS(sources, name)
-	if err != nil {
-		return "", err
-	}
 	var output strings.Builder
 	if err := parsed.ExecuteTemplate(&output, name, values); err != nil {
-		return "", err
+		panic(err)
 	}
-	return output.String(), nil
+	return output.String()
 }

@@ -386,7 +386,7 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	if resultIndex < 0 {
 		t.Fatalf("history has no ask_user result: %+v", history)
 	}
-	declined := prompts.MustText(prompts.AskUserDeclined(prompts.AskUserDeclinedInput{}))
+	declined := prompts.AskUserDeclined()
 	if !strings.Contains(resultText, declined) {
 		t.Errorf("ask_user result carries no decline text from prompts/:\nresult=%q\ntext=%q", resultText, declined)
 	}
@@ -599,7 +599,7 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 		t.Fatalf("load resumed history: %v", err)
 	}
 	closed := make(map[string]bool)
-	rejectedText := prompts.MustText(prompts.AskUserSinglePending(prompts.AskUserSinglePendingInput{}))
+	rejectedText := prompts.AskUserSinglePending()
 	var rejected bool
 	for _, message := range history {
 		for _, part := range message.Parts {

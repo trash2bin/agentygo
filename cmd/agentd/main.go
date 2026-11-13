@@ -173,14 +173,8 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 			return nil, err
 		}
 	}
-	systemPrompt, err := prompts.System(prompts.SystemInput{})
-	if err != nil {
-		return nil, err
-	}
-	wrapUpPrompt, err := prompts.WrapUp(prompts.WrapUpInput{})
-	if err != nil {
-		return nil, err
-	}
+	systemPrompt := prompts.System()
+	wrapUpPrompt := prompts.WrapUp()
 	service, err := agent.NewService(agent.Dependencies{
 		LLM:          modelClient,
 		ToolProvider: parserProvider,
