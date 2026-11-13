@@ -39,8 +39,8 @@ type LoopConfig struct {
 	MaxToolParallelism int
 	ToolRatePerSecond  float64
 	ToolRateBurst      int
-	// EventSendTimeoutMillis ограничивает любую отправку события фронту,
-	// включая терминальные: фронт, переставший читать, не должен держать сессию.
+	// EventSendTimeoutMillis ограничивает ожидание фронта при отправке события:
+	// по истечении событие отбрасывается, а нечитающий фронт не тормозит сессию.
 	EventSendTimeoutMillis int
 	// ParkingTTLMillis — сколько живёт запаркованное состояние; 0 = значение по умолчанию.
 	ParkingTTLMillis int64
@@ -65,8 +65,9 @@ type runtimeSession struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	events       chan core.Event
-	sendMu       sync.Mutex // сериализует отправку события и закрытие потока
-	eventsClosed bool       // под sendMu; session.mu под ним не берётся
+	frontStalled atomic.Bool // фронт перестал читать: события дропаются без таймаута
+	sendMu       sync.Mutex  // сериализует отправку события и закрытие потока
+	eventsClosed bool        // под sendMu; session.mu под ним не берётся
 	mu           sync.Mutex
 	waiting      bool
 	resumed      bool
@@ -301,6 +302,30 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	}
 	s.stopParked(session)
 	return nil
+}
+
+func (s *Service) GetState(ctx context.Context, sessionID string) (core.SessionState, error) {
+	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return core.SessionState{}, ErrSessionNotFound
+		}
+		return core.SessionState{}, err
+	}
+	return state, nil
+}
+
+// GetHistory — история из стора; отсутствие сессии проверяется отдельно:
+// история несуществующей сессии неотличима от пустой.
+func (s *Service) GetHistory(ctx context.Context, sessionID string) ([]core.Message, error) {
+	if _, err := s.GetState(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	history, err := s.deps.Sessions.LoadHistory(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return history, nil
 }
 
 func (s *Service) session(id string) (*runtimeSession, bool) {

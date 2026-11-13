@@ -1,5 +1,5 @@
 // Контракт жёсткости session-parking: идентификатор опроса назначает runtime,
-// несогласованное состояние отклоняется, недоступный фронт обрывает турн,
+// несогласованное состояние отклоняется, недоступный фронт не обрывает турн,
 // недоставленный финал не переписывает исход, пауза сообщает причину.
 package agent
 
@@ -401,8 +401,7 @@ func contractChunks(count int) []llm.StreamEvent {
 	return chunks
 }
 
-// Фронт перестал читать в tool-фазе: турн обрывается до запуска оставшихся тулов.
-func TestTurnAbortsWhenFrontStopsReadingDuringTools(t *testing.T) {
+func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
 	firstTurn := core.Message{Role: core.RoleAssistant, Parts: []core.Part{
@@ -410,11 +409,12 @@ func TestTurnAbortsWhenFrontStopsReadingDuringTools(t *testing.T) {
 		{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "t-2", Name: "search_market", Arguments: json.RawMessage(`{"query":"two"}`)}},
 	}}
 	model := &llm.ScriptedClient{
-		Responses: []llm.Response{{Message: firstTurn}},
+		Responses: []llm.Response{{Message: firstTurn}, {Message: parkingAnswer("listed both queries")}},
 		// поток модели заполняет канал событий: к tool-фазе фронт уже не читает
 		Events: [][]llm.StreamEvent{contractChunks(sessionEventBuffer)},
 	}
-	service := newTestService(t, model, provider, storage)
+	// вызовы исполняются последовательно: счётчик провайдера не под мьютексом
+	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 1})
 	service.deps.Loop.EventSendTimeoutMillis = 25
 	_ = service.RegisterFront("cli", FrontCapabilities{})
 
@@ -426,17 +426,38 @@ func TestTurnAbortsWhenFrontStopsReadingDuringTools(t *testing.T) {
 	// финал пишет результат после статуса: ждём запись, а не промежуточный статус
 	finalized := parkingAwait(5*time.Second, func() bool {
 		records := storage.SessionRecords()
-		return len(records) == 1 && records[0].Result.Status == core.SessionFailed
+		return len(records) == 1
 	})
 	if !finalized {
 		state, _ := storage.LoadState(context.Background(), session.ID)
-		t.Fatalf("tool phase stalled the session instead of aborting the turn, status = %q, records = %+v", state.Status, storage.SessionRecords())
+		t.Fatalf("the session did not reach a terminal result, status = %q, records = %+v", state.Status, storage.SessionRecords())
 	}
-	if provider.executes != 0 {
-		t.Errorf("tool executions = %d, want 0: the turn must abort before the remaining calls run", provider.executes)
+	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
+		t.Fatalf("session result = %+v, want %q: an unread stream must not abort the turn", records[0].Result, core.SessionSucceeded)
 	}
-	if state, err := storage.LoadState(context.Background(), session.ID); err != nil || state.Status != string(core.SessionFailed) {
-		t.Errorf("stored status = %q (err=%v), want %q", state.Status, err, core.SessionFailed)
+	if provider.executes != 2 {
+		t.Errorf("tool executions = %d, want 2: every call of the turn must run", provider.executes)
+	}
+
+	state, err := service.GetState(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get state: %v", err)
+	}
+	if state.Status != string(core.SessionSucceeded) || state.PendingInput != nil {
+		t.Fatalf("stored state = %q pending %v, want %q", state.Status, state.PendingInput, core.SessionSucceeded)
+	}
+	history, err := service.GetHistory(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get history: %v", err)
+	}
+	contractHistoryShape(t, history)
+	for _, callID := range []string{"t-1", "t-2"} {
+		if count := contractResultCount(history, callID); count != 1 {
+			t.Errorf("history closes %s %d times, want exactly once: %+v", callID, count, history)
+		}
+	}
+	if !strings.Contains(contractHistoryText(history), "listed both queries") {
+		t.Errorf("history misses the final answer: %+v", history)
 	}
 }
 

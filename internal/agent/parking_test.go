@@ -407,7 +407,7 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	}
 }
 
-func TestFrontStalledFinalizesSession(t *testing.T) {
+func TestStalledFrontKeepsSessionOutcome(t *testing.T) {
 	chunks := make([]llm.StreamEvent, 0, 512)
 	for i := 0; i < 512; i++ {
 		chunks = append(chunks, llm.StreamEvent{Kind: core.EventText, Text: "chunk"})
@@ -417,6 +417,7 @@ func TestFrontStalledFinalizesSession(t *testing.T) {
 		Events:    [][]llm.StreamEvent{chunks},
 	}
 	service, storage := parkingService(t, model)
+	service.deps.Loop.EventSendTimeoutMillis = 25
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-stalled", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -424,15 +425,17 @@ func TestFrontStalledFinalizesSession(t *testing.T) {
 
 	// финал пишет результат после статуса: ждём запись, а не промежуточный статус
 	finalized := parkingAwait(10*time.Second, func() bool {
-		records := storage.SessionRecords()
-		return len(records) == 1 && records[0].Result.Status == core.SessionFailed
+		return len(storage.SessionRecords()) == 1
 	})
 	if !finalized {
 		state, _ := storage.LoadState(context.Background(), session.ID)
-		t.Fatalf("front stopped reading: session is not finalized after 10s, status = %q, records = %+v", state.Status, storage.SessionRecords())
+		t.Fatalf("front stopped reading: session is not finalized after 10s, status = %q", state.Status)
 	}
-	if state, err := storage.LoadState(context.Background(), session.ID); err != nil || state.Status != string(core.SessionFailed) {
-		t.Errorf("stored status after a stalled front = %q (err=%v), want %q", state.Status, err, core.SessionFailed)
+	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
+		t.Errorf("session result = %+v, want %q: an unread stream must not decide the outcome", records[0].Result, core.SessionSucceeded)
+	}
+	if state, err := storage.LoadState(context.Background(), session.ID); err != nil || state.Status != string(core.SessionSucceeded) {
+		t.Errorf("stored status after a stalled front = %q (err=%v), want %q", state.Status, err, core.SessionSucceeded)
 	}
 	// слот пользователя освобождается после записи результата — ждём его отдельно
 	released := parkingAwait(10*time.Second, func() bool {

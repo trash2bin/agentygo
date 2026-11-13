@@ -306,12 +306,16 @@ func (s *Service) saveState(session *runtimeSession) error {
 var errEventStreamClosed = errors.New("session event stream is closed")
 
 // emit держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
+// Недоставка — не ошибка: работа сессии не зависит от того, читает ли фронт.
 func (s *Service) emit(session *runtimeSession, event core.Event) error {
 	event.SessionID = session.id
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 	if session.eventsClosed {
 		return errEventStreamClosed
+	}
+	if session.frontStalled.Load() {
+		return s.dropUnlessRead(session, event)
 	}
 	timer := time.NewTimer(time.Duration(s.deps.Loop.EventSendTimeoutMillis) * time.Millisecond)
 	defer timer.Stop()
@@ -321,8 +325,32 @@ func (s *Service) emit(session *runtimeSession, event core.Event) error {
 	case session.events <- event:
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("front does not read session events within %dms", s.deps.Loop.EventSendTimeoutMillis)
+		session.frontStalled.Store(true)
+		s.dropEvent(session, event)
+		return nil
 	}
+}
+
+// dropUnlessRead — короткий путь для уже вставшего фронта: без ожидания таймаута
+// на каждом событии.
+func (s *Service) dropUnlessRead(session *runtimeSession, event core.Event) error {
+	if err := session.ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case session.events <- event:
+		session.frontStalled.Store(false)
+	default:
+		s.dropEvent(session, event)
+	}
+	return nil
+}
+
+// dropEvent — единственная точка записи метрики events_dropped: ненулевое значение
+// в проде означает баг транспорта, а не норму (релей читает канал всегда).
+func (s *Service) dropEvent(session *runtimeSession, event core.Event) {
+	s.deps.Meter.Add("events_dropped", 1)
+	s.deps.Logger.Warn("session event dropped: front is not reading", "session_id", session.id, "kind", event.Kind)
 }
 
 func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, runErr error) {
@@ -386,6 +414,15 @@ func (s *Service) sendTerminal(session *runtimeSession, event core.Event) bool {
 	defer session.sendMu.Unlock()
 	if session.eventsClosed {
 		return false
+	}
+	if session.frontStalled.Load() {
+		select {
+		case session.events <- event:
+			session.frontStalled.Store(false)
+			return true
+		default:
+			return false
+		}
 	}
 	timer := time.NewTimer(time.Duration(s.deps.Loop.EventSendTimeoutMillis) * time.Millisecond)
 	defer timer.Stop()
