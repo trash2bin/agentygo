@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"market-agent/internal/agent/control"
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
-	"market-agent/prompts"
 )
 
 // captureParked забирает запаркованную сессию в работу под мьютексом.

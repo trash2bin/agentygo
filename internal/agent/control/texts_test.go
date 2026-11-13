@@ -3,7 +3,7 @@ package control
 import (
 	"testing"
 
-	"market-agent/prompts"
+	"market-agent/internal/agent/prompts"
 )
 
 // Модель читает Description как есть: кириллица здесь регрессия контракта.

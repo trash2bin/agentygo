@@ -26,12 +26,12 @@ import (
 	"market-agent/internal/agent/llm"
 	nvidiaadapter "market-agent/internal/agent/llm/nvidia"
 	openaiadapter "market-agent/internal/agent/llm/openai"
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/cache"
 	"market-agent/internal/core"
 	"market-agent/internal/meter"
 	"market-agent/internal/parser"
 	"market-agent/internal/store"
-	"market-agent/prompts"
 )
 
 type runtimeConfig struct {

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
-	"market-agent/prompts"
 )
 
 // RegisterAll ставит control-тулзы агента в реестр сессии.

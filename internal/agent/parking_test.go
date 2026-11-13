@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"market-agent/internal/agent/llm"
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
 	"market-agent/internal/store"
-	"market-agent/prompts"
 )
 
 const parkingQuestion = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`

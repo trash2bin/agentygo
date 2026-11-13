@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
-	"market-agent/prompts"
 )
 
 type ToolProvider interface {

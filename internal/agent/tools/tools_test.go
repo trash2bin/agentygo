@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
-	"market-agent/prompts"
 )
 
 type lookupInput struct {

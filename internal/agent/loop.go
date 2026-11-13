@@ -11,9 +11,9 @@ import (
 
 	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/llm"
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
 	"market-agent/internal/store"
-	"market-agent/prompts"
 )
 
 func (s *Service) run(session *runtimeSession, initialText string) {
