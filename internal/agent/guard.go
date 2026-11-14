@@ -53,7 +53,7 @@ func NewPatternGuard(config GuardConfig, logger *slog.Logger, metrics ...meter.M
 
 func (g *PatternGuard) Validate(input string) error {
 	if utf8.RuneCountInString(input) > g.maxRunes {
-		g.meter.Add("user_input_rejected_too_large", 1)
+		g.meter.AddLabels("user_input_rejected_too_large", 1, meter.Label{Key: "reason", Value: "too_large"})
 		if g.logger != nil {
 			g.logger.Warn("user input rejected", "reason", "too_large")
 		}
@@ -62,7 +62,7 @@ func (g *PatternGuard) Validate(input string) error {
 	normalized := normalizeForMatch(input)
 	for _, pattern := range g.patterns {
 		if pattern.MatchString(normalized) {
-			g.meter.Add("user_input_rejected_injection", 1)
+			g.meter.AddLabels("user_input_rejected_injection", 1, meter.Label{Key: "reason", Value: "prompt_injection"})
 			if g.logger != nil {
 				g.logger.Warn("user input rejected", "reason", "prompt_injection")
 			}

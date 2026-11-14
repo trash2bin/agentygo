@@ -84,8 +84,8 @@ func TestRouterCooldownUntilTomorrowMatchesNextUTCMidnight(t *testing.T) {
 	want := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 	// cooldown считается от времени классификации, а ставится на момент конца
 	// вызова — граница достижима с микросекундным уклоном в обе стороны
-	if delta := want.Sub(router.CooldownUntil("p1").UTC()); delta < -time.Second || delta > time.Second {
-		t.Fatalf("cooldown until = %v, want next UTC midnight %v (delta %v)", router.CooldownUntil("p1"), want, delta)
+	if delta := want.Sub(router.CooldownUntil("p1", "").UTC()); delta < -time.Second || delta > time.Second {
+		t.Fatalf("cooldown until = %v, want next UTC midnight %v (delta %v)", router.CooldownUntil("p1", ""), want, delta)
 	}
 }
 
@@ -103,8 +103,39 @@ func TestRouterCooldownDurationFromPatternWait(t *testing.T) {
 		t.Fatal("request against cooling provider must fail")
 	}
 	want := time.Now().Add(2 * time.Minute)
-	if delta := want.Sub(router.CooldownUntil("p1")); delta < -time.Second || delta > time.Second {
-		t.Fatalf("cooldown until = %v, want now+2m (delta %v)", router.CooldownUntil("p1"), delta)
+	if delta := want.Sub(router.CooldownUntil("p1", "")); delta < -time.Second || delta > time.Second {
+		t.Fatalf("cooldown until = %v, want now+2m (delta %v)", router.CooldownUntil("p1", ""), delta)
+	}
+}
+
+func TestRouterCooldownSkipRecordedAsClassNotError(t *testing.T) {
+	registry := testRegistry()
+	spec := registry.Providers["p1"]
+	spec.Retries = 1
+	spec.Patterns = []ErrorPattern{{Pattern: "429", Wait: "1h"}}
+	registry.Providers["p1"] = spec
+	provider := &attemptClient{errors: []error{errors.New("429 rate limit")}}
+	usage := store.NewMemory(core.Budget{})
+	metrics := meter.NewMemory()
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, metrics, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit := func(StreamEvent) error { return nil }
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, emit); err == nil {
+		t.Fatal("first call must fail on the 429")
+	}
+	if _, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, emit); err == nil {
+		t.Fatal("call against a cooling provider must fail")
+	}
+	if got := metrics.Labeled(metricSkips, targetLabels("p1", "m1", eventSkipCooldown)...); got != 1 {
+		t.Fatalf("llm_skips skip_cooldown = %v, want 1", got)
+	}
+	if got := metrics.Labeled(metricErrors, targetLabels("p1", "m1", eventError)...); got != 1 {
+		t.Fatalf("llm_errors = %v after skip, want only the real 429 attempt", got)
+	}
+	if records := usage.UsageRecords(); len(records) != 1 {
+		t.Fatalf("usage records after skip = %+v, want only the failed attempt", records)
 	}
 }
 
@@ -163,14 +194,16 @@ func TestRouterProviderTimeoutRecordedAsAttemptFailure(t *testing.T) {
 	}
 }
 
-func TestRouterRateLimitWaitsBetweenProviderCalls(t *testing.T) {
+func TestRouterRateLimitSkipsWithoutWaiting(t *testing.T) {
 	registry := testRegistry()
 	spec := registry.Providers["p1"]
 	spec.RatePerSecond = 4
 	spec.Burst = 1
+	spec.Retries = 1
 	registry.Providers["p1"] = spec
 	provider := &attemptClient{responses: []Response{{}, {}}}
-	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	metrics := meter.NewMemory()
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), metrics, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,12 +213,23 @@ func TestRouterRateLimitWaitsBetweenProviderCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if _, err := router.Stream(context.Background(), request, emit); err != nil {
-		t.Fatal(err)
+	_, err = router.Stream(context.Background(), request, emit)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("call against an exhausted rate limit must not be served")
 	}
-	// burst=1 при 4 rps: второй вызов ждёт ~250ms — нижняя граница ловит сломанный лимитер
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-		t.Fatalf("second rate-limit wait = %v, want >= 100ms", elapsed)
+	// burst=1 при 4 rps: исчерпанный лимит — мгновенный пропуск, не ожидание окна
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("rate-limit skip took %v, want an immediate switch", elapsed)
+	}
+	if got := metrics.Labeled(metricSkips, targetLabels("p1", "m1", eventSkipRateLimit)...); got != 1 {
+		t.Fatalf("llm_skips skip_rate_limit = %v, want 1", got)
+	}
+	if got := metrics.Value(metricErrors); got != 0 {
+		t.Fatalf("llm_errors after rate-limit skip = %v, want 0", got)
+	}
+	if !router.CooldownUntil("p1", "").IsZero() {
+		t.Fatalf("rate-limit skip set cooldown %v", router.CooldownUntil("p1", ""))
 	}
 }
 
@@ -210,7 +254,7 @@ func TestRouterRechecksCooldownAfterRateLimitWithoutSerialization(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	router.setCooldown("p1", time.Now().Add(time.Hour))
+	router.setCooldown(cooldownID{provider: "p1"}, time.Now().Add(time.Hour), "", 0)
 	// прямой вызов цепочки минует внешние проверки cooldown в Stream
 	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, errSkipProvider) {

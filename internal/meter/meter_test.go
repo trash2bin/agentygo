@@ -18,3 +18,22 @@ func TestMemoryAccumulatesValues(t *testing.T) {
 		t.Fatalf("missing = %v, want 0", got)
 	}
 }
+
+func TestMemorySeparatesLabelSets(t *testing.T) {
+	meter := NewMemory()
+	meter.AddLabels("llm_errors", 1, Label{"provider", "a"}, Label{"model", "m1"}, Label{"class", "error"})
+	meter.AddLabels("llm_errors", 1, Label{"provider", "b"}, Label{"model", "m1"}, Label{"class", "error"})
+
+	if got := meter.Labeled("llm_errors", Label{"provider", "a"}, Label{"model", "m1"}, Label{"class", "error"}); got != 1 {
+		t.Fatalf("labeled a = %v, want 1", got)
+	}
+	if got := meter.Labeled("llm_errors", Label{"provider", "b"}, Label{"model", "m1"}, Label{"class", "error"}); got != 1 {
+		t.Fatalf("labeled b = %v, want 1", got)
+	}
+	if got := meter.Labeled("llm_errors", Label{"provider", "a"}); got != 0 {
+		t.Fatalf("partial label set = %v, want 0", got)
+	}
+	if got := meter.Value("llm_errors"); got != 2 {
+		t.Fatalf("total = %v, want 2", got)
+	}
+}

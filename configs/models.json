@@ -127,6 +127,7 @@
       "timeout_ms": 120000,
       "rate_per_second": 5,
       "burst": 2,
+      "cooldown_scope": "provider",
       "error_patterns": [
         {"pattern": "429|rate limit", "wait": "1m"},
         {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"}
@@ -139,6 +140,7 @@
       "timeout_ms": 120000,
       "rate_per_second": 5,
       "burst": 2,
+      "cooldown_scope": "provider",
       "error_patterns": [
         {"pattern": "429|rate limit", "wait": "1m"},
         {"pattern": "401|unauthorized|invalid x-api-key|authentication", "wait": "until_tomorrow"}
@@ -147,10 +149,11 @@
     "polza": {
       "name": "polza",
       "pool": "paid",
-      "retries": 1,
+      "retries": 3,
       "timeout_ms": 60000,
       "rate_per_second": 1,
       "burst": 1,
+      "cooldown_scope": "model",
       "error_patterns": [
         {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"},
         {"pattern": "402|insufficient balance", "wait": "until_tomorrow"},
@@ -160,11 +163,12 @@
     "nvidia": {
       "name": "nvidia",
       "pool": "free",
-      "retries": 1,
+      "retries": 3,
       "timeout_ms": 30000,
       "rate_per_second": 0.5,
       "burst": 1,
       "serialize_requests": true,
+      "cooldown_scope": "provider",
       "error_patterns": [
         {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"},
         {"pattern": "429|rate limit|too many requests", "wait": "1m"}

@@ -64,6 +64,7 @@ type ProviderSpec struct {
 	RatePerSecond     float64        `json:"rate_per_second,omitempty"`
 	Burst             int            `json:"burst,omitempty"`
 	SerializeRequests bool           `json:"serialize_requests,omitempty"`
+	CooldownScope     string         `json:"cooldown_scope,omitempty"`
 	Patterns          []ErrorPattern `json:"error_patterns"`
 }
 
@@ -190,6 +191,9 @@ func (r Registry) Validate() error {
 		}
 		if provider.Retries < 1 || provider.TimeoutMillis < 1 || provider.RatePerSecond < 0 || provider.Burst < 0 {
 			return fmt.Errorf("provider %q must define positive retries and timeout", name)
+		}
+		if provider.CooldownScope != "" && provider.CooldownScope != cooldownScopeProvider && provider.CooldownScope != cooldownScopeModel {
+			return fmt.Errorf("provider %q has invalid cooldown_scope %q", name, provider.CooldownScope)
 		}
 		for i, pattern := range provider.Patterns {
 			if strings.TrimSpace(pattern.Pattern) == "" {

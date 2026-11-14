@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"market-agent/internal/core"
+	"market-agent/internal/meter"
 	"market-agent/internal/store"
 )
 
@@ -13,8 +14,40 @@ const (
 	metricAttempts             = "llm_attempts"
 	metricErrors               = "llm_errors"
 	metricCostUSD              = "llm_cost_usd"
+	metricRetries              = "llm_retries"
+	metricSkips                = "llm_skips"
 	metricThinkingIncompatible = "llm_thinking_incompatible"
 )
+
+// Классы событий учёта (лейбл class): успех/ошибка/ретрай и пропуски гейтов.
+const (
+	eventSuccess       = "success"
+	eventError         = "error"
+	eventRetry         = "retry"
+	eventSkipCooldown  = "skip_cooldown"
+	eventSkipBusy      = "skip_busy"
+	eventSkipRateLimit = "skip_rate_limit"
+)
+
+func targetLabels(provider, model, class string) []meter.Label {
+	return []meter.Label{
+		{Key: "provider", Value: provider},
+		{Key: "model", Value: model},
+		{Key: "class", Value: class},
+	}
+}
+
+// recordSkip фиксирует пропуск цели: метрика отдельным классом и структурное
+// событие с сессией, провайдером и моделью — включая последнюю цель цепочки,
+// до которой не доходит событие переключения.
+func (r *Router) recordSkip(session string, target planTarget, class string) {
+	r.meter.AddLabels(metricSkips, 1, targetLabels(target.provider, target.model.ID, class)...)
+	r.logger.Warn("LLM target skipped",
+		"session", session,
+		"provider", target.provider,
+		"model", target.model.ID,
+		"class", class)
+}
 
 // recordAttempt сохраняет попытку отдельной usage-записью и возвращает
 // заполненный usage для успешного ответа.
@@ -47,11 +80,16 @@ func (r *Router) recordAttempt(
 		Usage:             usage,
 		Error:             errorString(out.callErr),
 	})
-	r.meter.Add(metricAttempts, 1)
+	class := eventSuccess
 	if out.callErr != nil {
-		r.meter.Add(metricErrors, 1)
+		class = eventError
+	}
+	labels := targetLabels(target.provider, target.model.ID, class)
+	r.meter.AddLabels(metricAttempts, 1, labels...)
+	if out.callErr != nil {
+		r.meter.AddLabels(metricErrors, 1, labels...)
 	} else {
-		r.meter.Add(metricCostUSD, usage.CostUSD)
+		r.meter.AddLabels(metricCostUSD, usage.CostUSD, labels...)
 	}
 	r.logAttempt(target, attempt, usage, out.callErr)
 	return usage, appendErr

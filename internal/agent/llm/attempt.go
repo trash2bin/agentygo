@@ -3,9 +3,10 @@ package llm
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
+
+	"market-agent/internal/meter"
 )
 
 // пауза между ретраями одного провайдера: attempt * attemptBackoff
@@ -117,7 +118,7 @@ func (r *Router) callProvider(
 	if out.waitStarted.IsZero() {
 		out.waitStarted = out.started
 	}
-	if errors.Is(out.callErr, errSkipProvider) {
+	if _, ok := skipClass(out.callErr); ok {
 		return out
 	}
 	if out.callErr != nil && (ctx.Err() != nil || emitErr != nil) {
@@ -129,9 +130,17 @@ func (r *Router) callProvider(
 		return out
 	}
 	if out.callErr != nil {
-		out.cooldown = r.cooldownFor(target.spec, out.callErr)
-		if out.cooldown > 0 {
-			r.setCooldown(target.provider, out.finished.Add(out.cooldown))
+		wait, pattern := r.cooldownFor(target.spec, out.callErr)
+		out.cooldown = wait
+		if wait > 0 {
+			id := cooldownKey(target.provider, target.model.ID, target.spec.CooldownScope)
+			r.setCooldown(id, out.finished.Add(wait), pattern, wait)
+			r.logger.Warn("LLM cooldown set",
+				"session", request.SessionID,
+				"provider", target.provider,
+				"model", target.model.ID,
+				"pattern", pattern,
+				"wait", wait)
 		}
 	}
 	return out
@@ -164,7 +173,9 @@ func (r *Router) attemptRequest(target planTarget, request Request) Request {
 	capabilities := target.model.Capabilities
 	if !slices.Contains(capabilities.ThinkingLevels, request.Thinking) {
 		attemptRequest.Thinking = ""
-		r.meter.Add(metricThinkingIncompatible, 1)
+		r.meter.AddLabels(metricThinkingIncompatible, 1,
+			meter.Label{Key: "provider", Value: target.provider},
+			meter.Label{Key: "model", Value: target.model.ID})
 		return attemptRequest
 	}
 	if budget, ok := capabilities.Thinking.Budget[request.Thinking]; ok {

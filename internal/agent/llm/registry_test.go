@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"market-agent/internal/core"
+	"market-agent/internal/store"
 )
 
 func TestLoadDefaultRegistry(t *testing.T) {
@@ -33,6 +35,12 @@ func TestLoadDefaultRegistry(t *testing.T) {
 	}
 	if !registry.Providers["nvidia"].SerializeRequests {
 		t.Fatal("NVIDIA provider request serialization is disabled")
+	}
+	scopes := map[string]string{"nvidia": "provider", "openai": "provider", "anthropic": "provider", "polza": "model"}
+	for name, want := range scopes {
+		if got := registry.Providers[name].CooldownScope; got != want {
+			t.Fatalf("provider %q cooldown_scope = %q, want %q", name, got, want)
+		}
 	}
 	for _, id := range []string{"nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-super-vl-120b-a12b"} {
 		model, ok := registry.Models[id]
@@ -62,6 +70,49 @@ func TestLoadDefaultRegistry(t *testing.T) {
 			if _, ok := model.Capabilities.Thinking.Effort[level]; !ok {
 				t.Fatalf("model %q declares level %q without a thinking parameter", id, level)
 			}
+		}
+	}
+}
+
+func TestDecodeRegistryValidatesCooldownScope(t *testing.T) {
+	const base = `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1%s}}}`
+	// поле отсутствует — дефолтный охват provider, поведение не меняется
+	registry, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registry.Providers["p"].CooldownScope != "" {
+		t.Fatalf("default cooldown_scope = %q, want empty (provider)", registry.Providers["p"].CooldownScope)
+	}
+	for _, scope := range []string{"provider", "model"} {
+		if _, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, `,"cooldown_scope":"`+scope+`"`))); err != nil {
+			t.Errorf("cooldown_scope %q rejected: %v", scope, err)
+		}
+	}
+	if _, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, `,"cooldown_scope":"instance"`))); err == nil || !strings.Contains(err.Error(), "cooldown_scope") {
+		t.Fatalf("invalid cooldown_scope error = %v, want rejection", err)
+	}
+}
+
+func TestFreeProviderRetriesFitSessionDurationBudget(t *testing.T) {
+	registry, err := LoadRegistry("../../../configs/models.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := store.LoadDefaultBudget("../../../configs/default-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nvidia", "polza"} {
+		provider := registry.Providers[name]
+		if provider.Retries != 3 {
+			t.Errorf("provider %q retries = %d, want 3", name, provider.Retries)
+		}
+		// retries попыток по timeout плюс паузы между ними — таймаут-бюджет вызова
+		backoff := time.Duration(provider.Retries*(provider.Retries-1)/2) * attemptBackoff
+		attemptBudget := time.Duration(provider.Retries)*time.Duration(provider.TimeoutMillis)*time.Millisecond + backoff
+		if sessionBudget := time.Duration(budget.MaxDurationMillis) * time.Millisecond; attemptBudget > sessionBudget {
+			t.Errorf("provider %q attempt budget %v exceeds session max_duration_ms %d", name, attemptBudget, budget.MaxDurationMillis)
 		}
 	}
 }

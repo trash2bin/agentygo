@@ -129,7 +129,10 @@ func TestRouterFallsBackToAnotherModelOnSameProvider(t *testing.T) {
 	}
 }
 
-func TestRouterSerializesConfiguredProviderRequests(t *testing.T) {
+// Спека «Concurrent users share a serialized provider» + «Busy skip is not an
+// error»: занятый слот не ставит вызов в очередь — второй вызов мгновенно
+// уходит на следующую цель, параллелизм провайдера остаётся одним.
+func TestRouterBusySkipIsNotAnError(t *testing.T) {
 	registry := testRegistry()
 	providerSpec := registry.Providers["p1"]
 	providerSpec.Retries = 1
@@ -137,38 +140,66 @@ func TestRouterSerializesConfiguredProviderRequests(t *testing.T) {
 	providerSpec.SerializeRequests = true
 	providerSpec.Patterns = nil
 	registry.Providers["p1"] = providerSpec
-	provider := newBlockingClient(errors.New("temporary failure"))
-	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	fallbackSpec := registry.Providers["p2"]
+	fallbackSpec.Retries = 1
+	registry.Providers["p2"] = fallbackSpec
+	provider := newBlockingClient(nil)
+	served := &attemptClient{responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}}}
+	usage := store.NewMemory(core.Budget{})
+	metrics := meter.NewMemory()
+	router, err := NewRouter(registry, map[string]Client{"p1": provider, "p2": served}, usage, metrics, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := make(chan error, 2)
-	call := func() {
-		_, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
-		results <- err
-	}
-	go call()
+	emit := func(StreamEvent) error { return nil }
+	first := make(chan error, 1)
+	go func() {
+		_, err := router.Stream(context.Background(), Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid", SessionID: "s1"}, emit)
+		first <- err
+	}()
 	<-provider.entered
-	go call()
+	second := make(chan error, 1)
+	go func() {
+		_, err := router.Stream(context.Background(), Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid", SessionID: "s2"}, emit)
+		second <- err
+	}()
 	select {
-	case <-provider.entered:
-		t.Fatal("second request entered provider before the first stream ended")
-	case <-time.After(50 * time.Millisecond):
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("second call = %v, want service by the next target", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second call waited for the busy slot")
+	}
+	if served.calls != 1 || served.requests[0].Model != "m2" {
+		t.Fatalf("fallback attempts = %+v, want single m2 attempt", served.requests)
+	}
+	if provider.calls.Load() != 1 || provider.maximum.Load() != 1 {
+		t.Fatalf("calls=%d maximum concurrency=%d, want 1", provider.calls.Load(), provider.maximum.Load())
+	}
+	if got := metrics.Labeled(metricSkips, targetLabels("p1", "m1", eventSkipBusy)...); got != 1 {
+		t.Fatalf("llm_skips skip_busy = %v, want 1", got)
+	}
+	if got := metrics.Labeled(metricErrors, targetLabels("p1", "m1", eventError)...); got != 0 {
+		t.Fatalf("llm_errors after busy skip = %v, want 0", got)
+	}
+	if !router.CooldownUntil("p1", "").IsZero() {
+		t.Fatalf("busy skip set cooldown %v", router.CooldownUntil("p1", ""))
 	}
 	provider.release <- struct{}{}
-	<-provider.entered
-	provider.release <- struct{}{}
-	firstResult := <-results
-	secondResult := <-results
-	if (firstResult == nil) == (secondResult == nil) {
-		t.Fatalf("want one failed and one successful stream, got errors %v and %v", firstResult, secondResult)
+	if err := <-first; err != nil {
+		t.Fatal(err)
 	}
-	if provider.calls.Load() != 2 || provider.maximum.Load() != 1 {
-		t.Fatalf("calls=%d maximum concurrency=%d", provider.calls.Load(), provider.maximum.Load())
+	for _, record := range usage.UsageRecords() {
+		if record.Error != "" {
+			t.Fatalf("busy skip recorded a provider error: %+v", record)
+		}
 	}
 }
 
-func TestRouterCancelsRequestWaitingForProviderSlot(t *testing.T) {
+// Спека «Queued request is cancelled»: отмена во время переключения после
+// busy skip возвращается без запроса к провайдеру.
+func TestRouterCancelsDuringBusySkipWithoutProviderRequest(t *testing.T) {
 	registry := testRegistry()
 	providerSpec := registry.Providers["p1"]
 	providerSpec.Retries = 1
@@ -176,45 +207,52 @@ func TestRouterCancelsRequestWaitingForProviderSlot(t *testing.T) {
 	providerSpec.SerializeRequests = true
 	registry.Providers["p1"] = providerSpec
 	provider := newBlockingClient(nil)
-	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	next := newBlockingClient(nil)
+	metrics := meter.NewMemory()
+	router, err := NewRouter(registry, map[string]Client{"p1": provider, "p2": next}, store.NewMemory(core.Budget{}), metrics, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	emit := func(StreamEvent) error { return nil }
 	first := make(chan error, 1)
 	go func() {
-		_, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
+		_, err := router.Stream(context.Background(), Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid"}, emit)
 		first <- err
 	}()
 	<-provider.entered
-	ctx, cancel := context.WithCancel(context.Background())
-	secondStarted := make(chan struct{})
-	second := make(chan error, 1)
-	go func() {
-		close(secondStarted)
-		_, err := router.Stream(ctx, Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
-		second <- err
-	}()
-	<-secondStarted
-	time.Sleep(25 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-second:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("queued request error = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("queued request did not honor context cancellation")
+	preCancelled, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	if _, err := router.Stream(preCancelled, Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid"}, emit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-cancelled call error = %v, want context.Canceled", err)
 	}
 	if provider.calls.Load() != 1 {
-		t.Fatalf("cancelled queued request reached provider; calls=%d", provider.calls.Load())
+		t.Fatalf("pre-cancelled call reached the provider; calls=%d", provider.calls.Load())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	second := make(chan error, 1)
+	go func() {
+		_, err := router.Stream(ctx, Request{Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid"}, emit)
+		second <- err
+	}()
+	<-next.entered
+	cancel()
+	if err := <-second; !errors.Is(err, context.Canceled) {
+		t.Fatalf("switching call error = %v, want context.Canceled", err)
+	}
+	if provider.calls.Load() != 1 {
+		t.Fatalf("cancelled call reached the serialized provider; calls=%d", provider.calls.Load())
+	}
+	if got := metrics.Labeled(metricSkips, targetLabels("p1", "m1", eventSkipBusy)...); got != 1 {
+		t.Fatalf("llm_skips skip_busy = %v, want 1 before the cancellation", got)
 	}
 	provider.release <- struct{}{}
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}
+	next.release <- struct{}{}
 }
 
-func TestRouterRechecksCooldownAfterProviderSlotWait(t *testing.T) {
+func TestRouterRechecksCooldownAfterGates(t *testing.T) {
 	registry := testRegistry()
 	providerSpec := registry.Providers["p1"]
 	providerSpec.Retries = 1
@@ -226,27 +264,14 @@ func TestRouterRechecksCooldownAfterProviderSlotWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := make(chan error, 2)
-	call := func() {
-		_, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
-		results <- err
+	router.setCooldown(cooldownID{provider: "p1"}, time.Now().Add(time.Hour), "", 0)
+	// прямой вызов цепочки минует внешние проверки cooldown в Stream
+	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
+	if !errors.Is(err, errSkipProvider) {
+		t.Fatalf("chain error = %v, want errSkipProvider", err)
 	}
-	go call()
-	<-provider.entered
-	go call()
-	select {
-	case <-provider.entered:
-		t.Fatal("second request entered provider before the first stream ended")
-	case <-time.After(50 * time.Millisecond):
-	}
-	provider.release <- struct{}{}
-	firstErr := <-results
-	secondErr := <-results
-	if firstErr == nil || secondErr == nil {
-		t.Fatalf("first error=%v, second error=%v", firstErr, secondErr)
-	}
-	if provider.calls.Load() != 1 {
-		t.Fatalf("queued request reached cooling-down provider; calls=%d", provider.calls.Load())
+	if provider.calls.Load() != 0 {
+		t.Fatalf("adapter reached despite cooldown recheck; calls=%d", provider.calls.Load())
 	}
 }
 
@@ -315,7 +340,7 @@ func TestRouterReturnsUsageErrorWhenFailedAttemptEntersCooldown(t *testing.T) {
 	if !errors.Is(err, storeErr) {
 		t.Fatalf("error = %v, want usage store error", err)
 	}
-	if !router.CooldownUntil("p1").After(time.Now()) {
+	if !router.CooldownUntil("p1", "").After(time.Now()) {
 		t.Fatal("provider cooldown was not set")
 	}
 }
@@ -327,7 +352,8 @@ func TestRouterRetriesAndRecordsEveryAttempt(t *testing.T) {
 		errors:    []error{errors.New("temporary failure"), nil},
 	}
 	usage := store.NewMemory(core.Budget{})
-	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, meter.NewMemory(), nil)
+	metrics := meter.NewMemory()
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, metrics, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +367,18 @@ func TestRouterRetriesAndRecordsEveryAttempt(t *testing.T) {
 	records := usage.UsageRecords()
 	if len(records) != 2 || records[0].Error == "" || records[1].Error != "" {
 		t.Fatalf("attempt records = %+v", records)
+	}
+	if got := metrics.Labeled(metricAttempts, targetLabels("p1", "m1", eventError)...); got != 1 {
+		t.Fatalf("llm_attempts error-labeled = %v, want 1", got)
+	}
+	if got := metrics.Labeled(metricAttempts, targetLabels("p1", "m1", eventSuccess)...); got != 1 {
+		t.Fatalf("llm_attempts success-labeled = %v, want 1", got)
+	}
+	if got := metrics.Labeled(metricErrors, targetLabels("p1", "m1", eventError)...); got != 1 {
+		t.Fatalf("llm_errors labeled = %v, want 1", got)
+	}
+	if got := metrics.Labeled(metricCostUSD, targetLabels("p1", "m1", eventSuccess)...); got <= 0 {
+		t.Fatalf("llm_cost_usd labeled = %v, want > 0", got)
 	}
 }
 
@@ -433,8 +471,8 @@ func TestRouterLocksDownMatchedProviderAndFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !router.CooldownUntil("p1").After(time.Now()) || primary.calls != 1 || fallback.calls != 1 {
-		t.Fatalf("cooldown=%v primary=%d fallback=%d", router.CooldownUntil("p1"), primary.calls, fallback.calls)
+	if !router.CooldownUntil("p1", "").After(time.Now()) || primary.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("cooldown=%v primary=%d fallback=%d", router.CooldownUntil("p1", ""), primary.calls, fallback.calls)
 	}
 }
 
@@ -473,9 +511,9 @@ func TestRouterSetCooldownKeepsLongerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	tomorrow := time.Now().UTC().Add(24 * time.Hour)
-	router.setCooldown("p1", tomorrow)
-	router.setCooldown("p1", time.Now().UTC().Add(5*time.Minute))
-	if got := router.CooldownUntil("p1"); !got.Equal(tomorrow) {
+	router.setCooldown(cooldownID{provider: "p1"}, tomorrow, "", 0)
+	router.setCooldown(cooldownID{provider: "p1"}, time.Now().UTC().Add(5*time.Minute), "", 0)
+	if got := router.CooldownUntil("p1", ""); !got.Equal(tomorrow) {
 		t.Fatalf("cooldown shortened to %v, want kept until %v", got, tomorrow)
 	}
 }
@@ -656,6 +694,10 @@ func TestRouterThinkingMetricOnlyCountsRequestedLevel(t *testing.T) {
 	if got := metrics.Value("llm_thinking_incompatible"); got != 1 {
 		t.Fatalf("unsupported thinking level metric = %v, want 1", got)
 	}
+	if got := metrics.Labeled(metricThinkingIncompatible,
+		meter.Label{Key: "provider", Value: "p1"}, meter.Label{Key: "model", Value: "m1"}); got != 1 {
+		t.Fatalf("labeled thinking metric = %v, want 1", got)
+	}
 }
 
 func TestRouterCanceledEmitNotRecordedAsProviderError(t *testing.T) {
@@ -685,6 +727,9 @@ func TestRouterCanceledEmitNotRecordedAsProviderError(t *testing.T) {
 	}
 	if got := metrics.Value("llm_errors"); got != 0 {
 		t.Fatalf("llm_errors = %v after canceled emit, want 0", got)
+	}
+	if got := metrics.Labeled(metricErrors, targetLabels("p1", "m1", eventError)...); got != 0 {
+		t.Fatalf("labeled llm_errors = %v after canceled emit, want 0", got)
 	}
 }
 

@@ -13,29 +13,48 @@ import (
 // Middleware — слой декоратора вызова: оборачивает следующий клиент.
 type Middleware func(Client) Client
 
-// errSkipProvider: cooldown-recheck в цепочке — роутер прерывает попытки
-// провайдера без usage-записи и ретрая, как сегодняшний break.
-var errSkipProvider = errors.New("provider recheck skipped the call")
+// Маркеры пропуска гейтов: цепочка трактует их как «следующая цель», а не
+// как ошибку провайдера — без cooldown и без записи в error-метрику.
+var (
+	errSkipProvider  = errors.New("provider recheck skipped the call")
+	errSkipBusy      = errors.New("provider serialization slot is busy")
+	errSkipRateLimit = errors.New("provider rate limit exhausted")
+)
 
-// Цепочка одинакова для всех провайдеров: recover -> rateLimit -> slot -> admit -> timeout -> сырой адаптер;
-// admit применяется всегда, даже без сериализации. Вызывается после создания Router: замыкания захватывают r.
+// skipClass возвращает класс события пропуска для типизированного маркера.
+func skipClass(err error) (string, bool) {
+	switch {
+	case errors.Is(err, errSkipProvider):
+		return eventSkipCooldown, true
+	case errors.Is(err, errSkipBusy):
+		return eventSkipBusy, true
+	case errors.Is(err, errSkipRateLimit):
+		return eventSkipRateLimit, true
+	}
+	return "", false
+}
+
+// Цепочка одинакова для всех провайдеров: recover -> slot -> admit -> rateLimit -> timeout -> сырой адаптер;
+// слот и cooldown проверяются до списания токена rate limit, чтобы пропуск
+// не сжигал лимит. admit применяется всегда, даже без сериализации. Вызывается
+// после создания Router: замыкания захватывают r.
 func buildChain(spec ProviderSpec, raw Client, r *Router) Client {
 	now := func() time.Time { return r.now() }
-	admit := func() error {
-		if r.isCoolingDown(spec.Name) {
+	admit := func(request Request) error {
+		if r.isCoolingDown(spec, request.Model) {
 			return errSkipProvider
 		}
 		return nil
 	}
 	layers := []Middleware{
 		withTimeout(time.Duration(spec.TimeoutMillis)*time.Millisecond, now),
-		withAdmit(admit),
-	}
-	if spec.SerializeRequests {
-		layers = append(layers, withSlot(make(chan struct{}, 1), now))
 	}
 	if limiter := r.waits[spec.Name]; limiter != nil {
 		layers = append(layers, withRateLimit(limiter, now))
+	}
+	layers = append(layers, withAdmit(admit))
+	if spec.SerializeRequests {
+		layers = append(layers, withSlot(make(chan struct{}, 1), now))
 	}
 	layers = append(layers, withRecover())
 	client := raw
@@ -67,8 +86,11 @@ func withRateLimit(limiter *rate.Limiter, now func() time.Time) Middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			stampWaitStarted(ctx, now())
-			if err := limiter.Wait(ctx); err != nil {
+			if err := ctx.Err(); err != nil {
 				return Response{}, err
+			}
+			if !limiter.Allow() {
+				return Response{}, errSkipRateLimit
 			}
 			return next.Stream(ctx, request, emit)
 		})
@@ -76,10 +98,10 @@ func withRateLimit(limiter *rate.Limiter, now func() time.Time) Middleware {
 }
 
 // withAdmit перепроверяет cooldown после гейтов цепочки.
-func withAdmit(admit func() error) Middleware {
+func withAdmit(admit func(Request) error) Middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
-			if err := admit(); err != nil {
+			if err := admit(request); err != nil {
 				return Response{}, err
 			}
 			return next.Stream(ctx, request, emit)
@@ -87,9 +109,10 @@ func withAdmit(admit func() error) Middleware {
 	}
 }
 
-// withSlot держит слот сериализации на время вызова ниже себя. Нормальный
-// путь отдаёт релиз callProvider (после классификации — как раньше); паника
-// освобождает слот здесь же, внутренним кадром до внешнего recover.
+// withSlot держит слот сериализации на время вызова ниже себя; занятый слот —
+// мгновенный пропуск, не ожидание. Нормальный путь отдаёт релиз callProvider
+// (после классификации — как раньше); паника освобождает слот здесь же,
+// внутренним кадром до внешнего recover.
 func withSlot(slot chan struct{}, now func() time.Time) Middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
@@ -99,8 +122,8 @@ func withSlot(slot chan struct{}, now func() time.Time) Middleware {
 			}
 			select {
 			case slot <- struct{}{}:
-			case <-ctx.Done():
-				return Response{}, ctx.Err()
+			default:
+				return Response{}, errSkipBusy
 			}
 			released := false
 			release := func() {
@@ -129,6 +152,9 @@ func withTimeout(timeout time.Duration, now func() time.Time) Middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			stampStarted(ctx, now())
+			if err := ctx.Err(); err != nil {
+				return Response{}, err
+			}
 			ctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			return next.Stream(ctx, request, emit)
