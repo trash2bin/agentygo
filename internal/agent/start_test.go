@@ -44,6 +44,24 @@ func (s *countingStore) ResolveBudget(ctx context.Context, userID string) (core.
 	return s.Memory.ResolveBudget(ctx, userID)
 }
 
+// gatedResultSink держит запись результата выбранной сессии: пока она висит,
+// сессия остаётся в слоте и гонка за паузу решается без гонки с финализацией.
+type gatedResultSink struct {
+	testStore
+	sessionID string
+	armed     atomic.Bool
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (sink *gatedResultSink) AppendSession(ctx context.Context, record store.SessionRecord) error {
+	if record.ID == sink.sessionID && sink.armed.Swap(false) {
+		close(sink.entered)
+		<-sink.release
+	}
+	return sink.testStore.AppendSession(ctx, record)
+}
+
 func (s *countingStore) savedStates() []core.SessionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -253,8 +271,13 @@ func TestStartAndReplyRaceOnParkedSession(t *testing.T) {
 		{Message: parkingAnswer("the pause was taken")},
 	}}
 	storage := &countingStore{Memory: parkingMemory()}
-	service := parkingServiceOver(t, storage, model)
+	// запись результата паузы висит до решения гонки: завершённая сессия не может
+	// покинуть слот раньше, чем запуск на него посмотрит
+	sink := &gatedResultSink{testStore: storage, entered: make(chan struct{}), release: make(chan struct{})}
+	service := ownershipService(t, model, parkingToolProvider{}, sink, storage)
 	parked := startParked(t, service, "u-start-race")
+	sink.sessionID = parked.ID
+	sink.armed.Store(true)
 
 	var started Session
 	startErr := make(chan error, 1)
@@ -273,6 +296,8 @@ func TestStartAndReplyRaceOnParkedSession(t *testing.T) {
 	close(release)
 
 	errStart, errReply := <-startErr, <-replyErr
+	// проигравший получил отказ, поэтому отпускать можно только выигравшее возобновление
+	close(sink.release)
 	switch {
 	case errStart == nil && errReply == nil:
 		t.Fatalf("both the start and the reply captured the park")

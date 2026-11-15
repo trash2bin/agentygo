@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
@@ -18,23 +19,42 @@ func (s *Service) park(session *runtimeSession) error {
 	}
 	session.mu.Lock()
 	session.stopActive()
-	session.state.Status = string(core.StateWaiting)
 	session.state.ExpiresAtUnixMillis = expiresAt(s.deps.Loop.ParkingTTLMillis)
 	session.mu.Unlock()
-	if err := s.saveState(session); err != nil {
+	if err := s.transition(session, evPark); err != nil {
+		return err
+	}
+	publication := session.publicationSignal()
+	// store-first: возобновление читает состояние и должно найти в нём паузу
+	if err := s.persistDetached(session); err != nil {
+		s.abortPark(session, publication)
 		return err
 	}
 	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.turns)
-	// инвариант: после публикации паузы парк-горутина не обращается к состоянию —
-	// всё, что хранится к моменту parked = true, окончательно.
+	// инвариант: после публикации паузы парк-горутина не трогает состояние,
+	// всё сохранённое к этому моменту окончательно.
 	s.dropHistory(session)
-	session.mu.Lock()
-	session.parked.Store(true)
-	session.mu.Unlock()
+	if err := s.transition(session, evPublish); err != nil {
+		close(publication)
+		return err
+	}
+	close(publication)
 	if hook := afterParkPublish.Load(); hook != nil {
 		(*hook)(session)
 	}
 	return nil
+}
+
+// abortPark снимает несостоявшуюся паузу и будит входы: они увидят живую сессию,
+// которая сейчас завершится ошибкой фиксации.
+func (s *Service) abortPark(session *runtimeSession, publication chan struct{}) {
+	session.mu.Lock()
+	session.state.ExpiresAtUnixMillis = 0
+	session.mu.Unlock()
+	if err := s.transition(session, evAbortPark); err != nil {
+		s.deps.Logger.Error("abort failed pause", "session_id", session.id, "error", err)
+	}
+	close(publication)
 }
 
 // dropHistory освобождает историю из памяти: на паузе её хранит store.
@@ -66,16 +86,28 @@ func (session *runtimeSession) expiryReached() bool {
 // settleParked переводит запаркованную сессию в терминальный для неё статус:
 // истёкшая и замещённая больше не возобновляются, ожидаемый ввод сбрасывается.
 func (s *Service) settleParked(session *runtimeSession, status core.SessionStateStatus) {
-	state, err := s.deps.Sessions.LoadState(session.ctx, session.id)
-	if err != nil {
-		s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
+	event, ok := terminalEvent(status)
+	if !ok {
+		s.deps.Logger.Error("unknown parked outcome", "session_id", session.id, "status", status)
+		return
+	}
+	// состояние паузы авторитетно в store: runtime отпустил историю при парковке,
+	// поэтому обратно пишется только прочитанное
+	state, loadErr := s.deps.Sessions.LoadState(context.Background(), session.id)
+	if loadErr != nil {
+		s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", loadErr)
 	} else {
-		state.Status = string(status)
-		state.PendingInput = nil
-		state.PendingCallID = ""
-		state.ExpiresAtUnixMillis = 0
-		state.UpdatedAtUnix = time.Now().Unix()
-		if err := s.deps.Sessions.SaveState(session.ctx, state); err != nil {
+		session.replaceState(state)
+	}
+	session.clearPending()
+	switch err := s.transition(session, event); {
+	case err != nil:
+		s.deps.Logger.Error("settle parked session", "session_id", session.id, "error", err)
+	case loadErr != nil:
+		// без авторитетного состояния запись затёрла бы сохранённую историю пустой
+		s.deps.Logger.Error("parked session status not saved", "session_id", session.id, "status", status)
+	default:
+		if err := s.persistDetached(session); err != nil {
 			s.deps.Logger.Error("save parked session status", "session_id", session.id, "status", status, "error", err)
 		}
 	}
@@ -88,6 +120,13 @@ func (s *Service) settleParked(session *runtimeSession, status core.SessionState
 	}
 	s.closeEvents(session)
 	s.release(session)
+}
+
+// replaceState: у запаркованной сессии нет исполнителя, её состояние из store.
+func (session *runtimeSession) replaceState(state core.SessionState) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.state = state
 }
 
 // parkedEventKind — вид события исхода паузы: фронт переключается по виду, а не по прозе.
@@ -110,28 +149,6 @@ func (s *Service) closeEvents(session *runtimeSession) {
 	}
 	session.eventsClosed = true
 	close(session.events)
-}
-
-// capture забирает ожидание под мьютексом: только одно возобновление может
-// захватить запаркованную сессию.
-func (session *runtimeSession) capture() bool {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if !session.parked.Load() {
-		return false
-	}
-	session.parked.Store(false)
-	session.waiting = false
-	session.resumed = true
-	return true
-}
-
-func (session *runtimeSession) uncapture() {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	session.parked.Store(true)
-	session.waiting = true
-	session.resumed = false
 }
 
 // startActive/stopActive — только под session.mu: пауза не накапливает активное время.

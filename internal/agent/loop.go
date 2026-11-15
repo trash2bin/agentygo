@@ -64,11 +64,20 @@ func (s *Service) execute(session *runtimeSession, body func() error) {
 		s.finalize(session, status, runErr)
 	}()
 	runErr = body()
-	if runErr == nil {
+	switch {
+	case runErr == nil:
 		status = core.SessionSucceeded
-	} else if (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) && session.ctx.Err() != nil {
+	case sessionCancelled(session, runErr):
 		status = core.SessionCancelled
 	}
+}
+
+// sessionCancelled: отмена засчитывается, только если провалилась операция самого
+// контекста сессии. Внутренний таймаут (свой deadline у записи состояния, у вызова
+// LLM или тула) остаётся сбоем, иначе причина теряется за словом canceled.
+func sessionCancelled(session *runtimeSession, runErr error) bool {
+	cause := context.Cause(session.ctx)
+	return cause != nil && errors.Is(runErr, cause)
 }
 
 func (s *Service) runLoop(session *runtimeSession) (string, error) {
@@ -291,17 +300,22 @@ func (s *Service) appendMessage(session *runtimeSession, message core.Message) e
 	return s.saveState(session)
 }
 
+// saveState: горячий путь, контекст сессии.
 func (s *Service) saveState(session *runtimeSession) error {
+	return s.deps.Sessions.SaveState(session.ctx, s.stateSnapshot(session))
+}
+
+// stateSnapshot: состояние с обновлёнными счётчиками под session.mu.
+func (s *Service) stateSnapshot(session *runtimeSession) core.SessionState {
 	session.mu.Lock()
+	defer session.mu.Unlock()
 	session.state.UpdatedAtUnix = time.Now().Unix()
 	session.state.Turns = session.turns
 	session.state.ToolCalls = session.toolCalls
 	session.state.ToolCounts = copyCounts(session.toolCounts)
 	session.state.Usage = session.usage
 	session.state.ActiveMillis = session.activeTime().Milliseconds()
-	state := session.state
-	session.mu.Unlock()
-	return s.deps.Sessions.SaveState(session.ctx, state)
+	return session.state
 }
 
 // errEventStreamClosed — поток сессии уже закрыт финалом или снятием паузы.
@@ -368,15 +382,17 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 			CacheReadTokens:  session.usage.CacheReadTokens,
 			CacheWriteTokens: session.usage.CacheWriteTokens,
 		}
+		// сюда идёт только сбой, завершивший сессию: отказы отдельных вызовов
+		// остаются в истории сообщений результатами тулов
+		result.Error = failureCause(status, runErr)
 		session.mu.Lock()
 		session.stopActive()
-		session.state.Status = string(status)
-		session.state.PendingInput = nil
-		session.state.PendingCallID = ""
-		session.waiting = false
-		session.parked.Store(false)
 		session.mu.Unlock()
-		if err := s.deps.Sessions.SaveState(context.Background(), session.state); err != nil {
+		session.clearPending()
+		if err := s.transition(session, finalEvent(status)); err != nil {
+			s.deps.Logger.Error("finalize session", "session_id", session.id, "error", err)
+		}
+		if err := s.persistDetached(session); err != nil {
 			s.deps.Logger.Error("save final session state", "session_id", session.id, "error", err)
 		}
 		if err := s.deps.SessionSink.AppendSession(context.Background(), store.SessionRecord{ID: session.id, UserID: session.userID, Result: result}); err != nil {
@@ -411,6 +427,14 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 // sendTerminal доставляет события финала с тем же ограничением по времени,
 // что и обычный emit: фронт мог перестать читать канал. Недоставка — факт для лога,
 // исход работы к этому моменту уже записан.
+// failureCause: у отменённой сессии причина это сама отмена, сообщать нечего.
+func failureCause(status core.SessionStatus, runErr error) string {
+	if runErr == nil || status == core.SessionSucceeded || status == core.SessionCancelled {
+		return ""
+	}
+	return runErr.Error()
+}
+
 func (s *Service) sendTerminal(session *runtimeSession, event core.Event) bool {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()

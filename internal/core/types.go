@@ -173,6 +173,8 @@ type SessionResult struct {
 	ReasoningTokens  int64         `json:"reasoning_tokens"`
 	CacheReadTokens  int64         `json:"cache_read_tokens"`
 	CacheWriteTokens int64         `json:"cache_write_tokens"`
+	// Error: сбой, завершивший сессию; отказы вызовов тулов живут в истории как результаты
+	Error string `json:"error,omitempty"`
 }
 
 type Budget struct {

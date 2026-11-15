@@ -44,8 +44,11 @@ type LoopConfig struct {
 	EventSendTimeoutMillis int
 	// ParkingTTLMillis — сколько живёт запаркованное состояние; 0 = значение по умолчанию.
 	ParkingTTLMillis int64
-	SystemPrompt     string
-	WrapUpPrompt     string
+	// StateWriteTimeoutMillis ограничивает долговременную запись конца цикла: она идёт
+	// на отвязанном от сессии контексте, но не бесконечно.
+	StateWriteTimeoutMillis int
+	SystemPrompt            string
+	WrapUpPrompt            string
 }
 
 // sessionEventBuffer — ёмкость канала событий сессии: фронт читает его асинхронно.
@@ -69,20 +72,22 @@ type runtimeSession struct {
 	sendMu       sync.Mutex  // сериализует отправку события и закрытие потока
 	eventsClosed bool        // под sendMu; session.mu под ним не берётся
 	mu           sync.Mutex
-	waiting      bool
-	resumed      bool
-	parked       atomic.Bool
-	state        core.SessionState
-	budget       core.Budget
-	usage        core.Usage
-	turns        int
-	toolCalls    int
-	toolCounts   map[string]int
-	activeMillis int64
-	activeSince  time.Time
-	toolSet      *tools.Registry
-	finalText    string
-	finalize     sync.Once
+	phase        sessionPhase  // только через дверь fsm.go
+	publication  chan struct{} // исход фиксации паузы: на нём ждут входы
+	// pauseAnswered: пауза уже забрана ответом, поэтому повторный ответ получает
+	// отдельную ошибку. Фаза этого не помнит, обе сессии в phaseActive.
+	pauseAnswered bool
+	state         core.SessionState
+	budget        core.Budget
+	usage         core.Usage
+	turns         int
+	toolCalls     int
+	toolCounts    map[string]int
+	activeMillis  int64
+	activeSince   time.Time
+	toolSet       *tools.Registry
+	finalText     string
+	finalize      sync.Once
 }
 
 func NewService(deps Dependencies) (*Service, error) {
@@ -115,6 +120,9 @@ func NewService(deps Dependencies) (*Service, error) {
 	}
 	if deps.Loop.ParkingTTLMillis < 1 {
 		deps.Loop.ParkingTTLMillis = 24 * 60 * 60 * 1000
+	}
+	if deps.Loop.StateWriteTimeoutMillis < 1 {
+		deps.Loop.StateWriteTimeoutMillis = 5000
 	}
 	return &Service{deps: deps, fronts: make(map[string]FrontCapabilities), sessions: make(map[string]*runtimeSession), byUser: make(map[string]string)}, nil
 }
@@ -150,6 +158,10 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
+	if err := s.transition(runtime, evStart); err != nil {
+		s.discardStart(runtime, nil)
+		return Session{}, err
+	}
 	superseded, err := s.register(runtime)
 	if err != nil {
 		s.discardStart(runtime, nil)
@@ -181,7 +193,7 @@ func (s *Service) checkStartable(request StartRequest) error {
 	if _, ok := s.fronts[request.FrontID]; !ok {
 		return fmt.Errorf("front %q is not registered", request.FrontID)
 	}
-	if existing := s.sessions[s.byUser[request.UserID]]; existing != nil && !existing.parked.Load() {
+	if existing := s.sessions[s.byUser[request.UserID]]; existing != nil && existing.currentPhase().busy() {
 		return ErrActiveSession
 	}
 	return nil
@@ -201,7 +213,6 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 	session.state = core.SessionState{
 		ID:           session.id,
 		UserID:       session.userID,
-		Status:       string(core.StateRunning),
 		Budget:       budget,
 		Marketplaces: append([]string{}, request.Marketplaces...),
 	}
@@ -210,6 +221,11 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 
 // гонку старта с ответом на паузу выигрывает ровно один из них.
 func (s *Service) register(session *runtimeSession) (*runtimeSession, error) {
+	// вход, заставший фиксацию паузы, ждёт публикации: иначе запуск решается по
+	// состоянию, которое ещё не стало видимым
+	if existing, ok := s.userSession(session.userID); ok {
+		existing.awaitPublication()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// захват под мьютексом сервиса закрывает гонку с одновременным Reply:
@@ -219,7 +235,7 @@ func (s *Service) register(session *runtimeSession) (*runtimeSession, error) {
 		existing := s.sessions[sessionID]
 		if existing == nil {
 			delete(s.byUser, session.userID)
-		} else if existing.capture() {
+		} else if s.tryTransition(existing, evCapture) {
 			superseded = existing
 		} else {
 			return nil, ErrActiveSession
@@ -244,7 +260,7 @@ func (s *Service) discardStart(session, superseded *runtimeSession) {
 	}
 	s.mu.Unlock()
 	if superseded != nil {
-		superseded.uncapture()
+		s.tryTransition(superseded, evUncapture)
 	}
 	s.closeEvents(session)
 }
@@ -320,7 +336,7 @@ func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply)
 	pending := session.state.PendingInput
 	session.mu.Unlock()
 	if err := validateReply(pending, reply); err != nil {
-		session.uncapture()
+		s.tryTransition(session, evUncapture)
 		return err
 	}
 	go s.resume(session, reply)
@@ -377,6 +393,13 @@ func (s *Service) session(id string) (*runtimeSession, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	session, ok := s.sessions[id]
+	return session, ok
+}
+
+func (s *Service) userSession(userID string) (*runtimeSession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[s.byUser[userID]]
 	return session, ok
 }
 

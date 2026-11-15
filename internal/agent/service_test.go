@@ -389,10 +389,10 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 		t.Fatalf("warning = %+v", warning)
 	}
 	runtime.mu.Lock()
-	waiting, status, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
+	phase, status, pending := runtime.phase, runtime.state.Status, runtime.state.PendingInput
 	runtime.mu.Unlock()
-	if waiting || status != "running" || pending != nil {
-		t.Fatalf("waiting=%v status=%q pending=%+v", waiting, status, pending)
+	if phase != phaseActive || status != "running" || pending != nil {
+		t.Fatalf("phase=%s status=%q pending=%+v", phase, status, pending)
 	}
 	if err := service.Stop(context.Background(), session.ID); err != nil {
 		t.Fatal(err)
@@ -734,10 +734,10 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 		t.Fatal("session missing")
 	}
 	runtime.mu.Lock()
-	waiting, pending := runtime.waiting, runtime.state.PendingInput
+	phase, pending := runtime.phase, runtime.state.PendingInput
 	runtime.mu.Unlock()
-	if !waiting || pending == nil {
-		t.Fatalf("session is not waiting for a reply: waiting=%v pending=%+v", waiting, pending)
+	if phase != phasePaused || pending == nil {
+		t.Fatalf("session is not waiting for a reply: phase=%s pending=%+v", phase, pending)
 	}
 	if err := service.Stop(context.Background(), session.ID); err != nil {
 		t.Fatal(err)
@@ -772,7 +772,8 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 		{"canceled with live session context", context.Canceled, false, core.SessionFailed, core.EventFailed},
 		{"canceled with cancelled session context", context.Canceled, true, core.SessionCancelled, core.EventCancelled},
 		{"deadline with live session context", context.DeadlineExceeded, false, core.SessionFailed, core.EventFailed},
-		{"deadline with cancelled session context", context.DeadlineExceeded, true, core.SessionCancelled, core.EventCancelled},
+		// отмена сессии не переписывает чужой таймаут: причина сбоя важнее ярлыка
+		{"inner deadline with cancelled session context", context.DeadlineExceeded, true, core.SessionFailed, core.EventFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
+	"market-agent/internal/meter"
 	"market-agent/internal/store"
 )
 
@@ -177,19 +178,16 @@ func TestSessionStateValidateRejectsIncompletePause(t *testing.T) {
 
 // Захват паузы атомарен: ровно один претендент получает её в работу.
 func TestCaptureGivesPauseToOneCaller(t *testing.T) {
-	session := &runtimeSession{events: make(chan core.Event, 1), waiting: true}
-	session.parked.Store(true)
-	if !session.capture() {
+	service := &Service{deps: Dependencies{Meter: meter.Noop{}, Logger: slog.Default()}}
+	session := &runtimeSession{events: make(chan core.Event, 1), phase: phasePaused}
+	if !service.tryTransition(session, evCapture) {
 		t.Fatal("first capture did not take the pause")
 	}
-	if session.capture() {
+	if service.tryTransition(session, evCapture) {
 		t.Fatal("second capture took a pause that is already in work")
 	}
-	session.mu.Lock()
-	parked, waiting, resumed := session.parked.Load(), session.waiting, session.resumed
-	session.mu.Unlock()
-	if parked || waiting || !resumed {
-		t.Fatalf("after capture parked=%v waiting=%v resumed=%v, want the pause taken over by work", parked, waiting, resumed)
+	if phase := session.currentPhase(); phase != phaseCaptured {
+		t.Fatalf("phase after capture = %s, want the pause taken over by work", phase)
 	}
 }
 

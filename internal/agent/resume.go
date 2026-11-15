@@ -14,10 +14,12 @@ import (
 	"market-agent/internal/core"
 )
 
-// captureParked забирает запаркованную сессию в работу под мьютексом.
+// captureParked забирает запаркованную сессию в работу под мьютексом: вход,
+// заставший фиксацию паузы, сначала ждёт её публикации.
 func (s *Service) captureParked(session *runtimeSession) error {
-	if !session.capture() {
-		if session.resumedAlready() {
+	session.awaitPublication()
+	if !s.tryTransition(session, evCapture) {
+		if session.answerTaken() {
 			return ErrReplyAlreadySubmitted
 		}
 		return ErrSessionNotWaiting
@@ -36,7 +38,7 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
 		if reply.Cancel && errors.Is(err, ErrSessionDetached) {
-			s.settleDetached(ctx, state, core.StateCancelled)
+			s.settleDetached(state, core.StateCancelled)
 			return nil
 		}
 		return err
@@ -52,28 +54,29 @@ func (s *Service) detachedState(ctx context.Context, sessionID string) (core.Ses
 		return core.SessionState{}, ErrSessionNotFound
 	}
 	if expiredAt(state) {
-		s.settleDetached(ctx, state, core.StateExpired)
+		s.settleDetached(state, core.StateExpired)
 		return state, ErrSessionExpired
 	}
 	return state, ErrSessionDetached
 }
 
-// settleDetached фиксирует терминальный статус сессии, к которой не подключён фронт.
-func (s *Service) settleDetached(ctx context.Context, state core.SessionState, status core.SessionStateStatus) {
-	state.Status = string(status)
-	state.PendingInput = nil
-	state.PendingCallID = ""
-	state.ExpiresAtUnixMillis = 0
-	state.UpdatedAtUnix = time.Now().Unix()
-	if err := s.deps.Sessions.SaveState(ctx, state); err != nil {
+// settleDetached фиксирует терминальный статус сессии, к которой не подключён фронт:
+// исполнителя нет, поэтому переход проверяется по сохранённому статусу.
+func (s *Service) settleDetached(state core.SessionState, status core.SessionStateStatus) {
+	event, ok := terminalEvent(status)
+	if !ok {
+		s.deps.Logger.Error("unknown detached outcome", "session_id", state.ID, "status", status)
+		return
+	}
+	session := detachedSession(state)
+	session.clearPending()
+	if err := s.transition(session, event); err != nil {
+		s.deps.Logger.Error("settle detached session", "session_id", state.ID, "status", status, "error", err)
+		return
+	}
+	if err := s.persistDetached(session); err != nil {
 		s.deps.Logger.Error("save detached session status", "session_id", state.ID, "status", status, "error", err)
 	}
-}
-
-func (session *runtimeSession) resumedAlready() bool {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	return session.resumed
 }
 
 func (s *Service) resume(session *runtimeSession, reply core.Reply) {
@@ -86,6 +89,9 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 			return fmt.Errorf("parked session state is incomplete: %w", err)
 		}
 		s.adopt(session, state)
+		if err := s.transition(session, evResume); err != nil {
+			return err
+		}
 		if err := s.buildTools(session.ctx, session, state.Marketplaces); err != nil {
 			return err
 		}
@@ -104,7 +110,6 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 // а не начинаются с начала.
 func (s *Service) adopt(session *runtimeSession, state core.SessionState) {
 	session.mu.Lock()
-	state.Status = string(core.StateRunning)
 	state.PendingInput = nil
 	state.PendingCallID = ""
 	session.state = state
@@ -148,15 +153,20 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 // захватом, что и возобновление. Проигранный захват означает, что паузу уже взял
 // в работу loop, поэтому отмена идёт в его контекст, а не в пустоту.
 func (s *Service) stopParked(session *runtimeSession) {
-	if !session.capture() {
-		session.cancel()
+	session.awaitPublication()
+	if s.tryTransition(session, evCapture) {
+		state, err := s.deps.Sessions.LoadState(context.Background(), session.id)
+		if err != nil {
+			s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
+		} else {
+			s.adopt(session, state)
+		}
+		s.finalize(session, core.SessionCancelled, nil)
 		return
 	}
-	state, err := s.deps.Sessions.LoadState(context.Background(), session.id)
-	if err != nil {
-		s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
-	} else {
-		s.adopt(session, state)
+	// паузы уже нет: отмена уходит в контекст владельца, если он ещё исполняет,
+	// и отпадает без следа в терминальной фазе
+	if s.tryTransition(session, evCancelRequest) {
+		session.cancel()
 	}
-	s.finalize(session, core.SessionCancelled, nil)
 }

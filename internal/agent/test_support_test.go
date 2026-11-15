@@ -118,10 +118,10 @@ type failNextSaveStore struct {
 func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore, status core.SessionStatus) {
 	t.Helper()
 	runtime.mu.Lock()
-	waiting, runtimeStatus, pending := runtime.waiting, runtime.state.Status, runtime.state.PendingInput
+	phase, runtimeStatus, pending := runtime.phase, runtime.state.Status, runtime.state.PendingInput
 	runtime.mu.Unlock()
-	if waiting || pending != nil || runtimeStatus != string(status) {
-		t.Fatalf("runtime waiting=%v status=%q pending=%+v", waiting, runtimeStatus, pending)
+	if phase != phaseDone || pending != nil || runtimeStatus != string(status) {
+		t.Fatalf("runtime phase=%s status=%q pending=%+v", phase, runtimeStatus, pending)
 	}
 	stored, err := storage.LoadState(context.Background(), runtime.id)
 	if err != nil {
