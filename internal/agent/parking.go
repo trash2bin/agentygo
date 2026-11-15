@@ -3,10 +3,14 @@
 package agent
 
 import (
+	"sync/atomic"
 	"time"
 
 	"market-agent/internal/core"
 )
+
+// afterParkPublish — тестовый шов сразу после публикации паузы; в бою не установлен.
+var afterParkPublish atomic.Pointer[func(*runtimeSession)]
 
 func (s *Service) park(session *runtimeSession) error {
 	if err := session.ctx.Err(); err != nil {
@@ -20,10 +24,16 @@ func (s *Service) park(session *runtimeSession) error {
 	if err := s.saveState(session); err != nil {
 		return err
 	}
+	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.turns)
+	// инвариант: после публикации паузы парк-горутина не обращается к состоянию —
+	// всё, что хранится к моменту parked = true, окончательно.
+	s.dropHistory(session)
 	session.mu.Lock()
 	session.parked.Store(true)
 	session.mu.Unlock()
-	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.turns)
+	if hook := afterParkPublish.Load(); hook != nil {
+		(*hook)(session)
+	}
 	return nil
 }
 

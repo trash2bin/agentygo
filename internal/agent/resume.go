@@ -93,7 +93,9 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 			return err
 		}
 		text, err := s.runLoop(session)
-		session.setFinalText(text)
+		if !errors.Is(err, control.ErrParked) {
+			session.setFinalText(text)
+		}
 		return err
 	})
 }

@@ -27,7 +27,9 @@ func (s *Service) run(session *runtimeSession, initialText string) {
 			return err
 		}
 		text, err := s.runLoop(session)
-		session.setFinalText(text)
+		if !errors.Is(err, control.ErrParked) {
+			session.setFinalText(text)
+		}
 		return err
 	})
 }
@@ -161,9 +163,10 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			}
 		}
 		if parkIndex >= 0 {
-			// порядок обязательный: результаты турна в историю, запись паузы,
-			// освобождение истории, опросник фронту. Иначе быстрый ответ
-			// возобновляет сессию с недописанной историей.
+			// порядок обязательный: результаты турна в историю, затем park() —
+			// запись состояния, освобождение истории и публикация паузы одним
+			// заходом, и только потом опросник фронту: быстрый ответ возобновляет
+			// сессию по состоянию, дописанному до публикации.
 			if err := s.appendToolResults(session, results, parkIndex); err != nil {
 				return "", err
 			}
@@ -176,7 +179,6 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			if err := s.park(session); err != nil {
 				return "", err
 			}
-			s.dropHistory(session)
 			interaction := *pending
 			if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
 				return "", err
