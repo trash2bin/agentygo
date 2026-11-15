@@ -25,7 +25,7 @@
 
 ## 5. Спека и проверка
 
-- [ ] 5.1 Синхронизировать дельты в основные спеки `agent-session` и `session-store`: проверка — `openspec validate --specs` без предупреждений
+- [x] 5.1 Синхронизировать дельты в основные спеки `agent-session` и `session-store`: проверка — `openspec validate --specs` без предупреждений
 - [x] 5.2 Прогнать полный набор: `gofmt -l .`, `go vet ./...`, `go test ./... -count=1` и `go test -race ./internal/agent/ -count=1` — без падений
 
 ## Workflow follow-up
