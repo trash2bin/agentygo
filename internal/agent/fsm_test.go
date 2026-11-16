@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,10 @@ import (
 	"market-agent/internal/meter"
 	"market-agent/internal/store"
 )
+
+func historyHasText(messages []core.Message, text string) bool {
+	return strings.Contains(historyText(messages), text)
+}
 
 func doorService() *Service {
 	return &Service{deps: Dependencies{Meter: meter.NewMemory(), Logger: slog.Default()}}
@@ -116,9 +121,9 @@ func (g *pauseGate) SaveState(ctx context.Context, state core.SessionState) erro
 
 func gatedParking(t *testing.T, model llm.Client, failErr error) (*Service, *pauseGate, Session, *store.Memory) {
 	t.Helper()
-	storage := parkingMemory()
+	storage := testMemoryStore()
 	gate := &pauseGate{testStore: storage, failErr: failErr, entered: make(chan struct{}), release: make(chan struct{})}
-	service := ownershipService(t, model, parkingToolProvider{}, storage, gate)
+	service := newServiceWithSink(t, model, testToolProvider{}, storage, gate)
 	gate.armed.Store(true)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-publication", Text: "find a laptop"})
 	if err != nil {
@@ -130,7 +135,7 @@ func gatedParking(t *testing.T, model llm.Client, failErr error) (*Service, *pau
 // Остановка, пришедшая между фиксацией паузы и её публикацией, не теряется:
 // она ждёт публикации и отменяет сессию.
 func TestStopDuringPublicationIsNotLost(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
 	service, gate, session, _ := gatedParking(t, model, nil)
 	<-gate.entered
 
@@ -155,8 +160,8 @@ func TestStopDuringPublicationIsNotLost(t *testing.T) {
 func TestReplyDuringPublicationWaits(t *testing.T) {
 	const want = "Answered after the pause was published."
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer(want)},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage(want)},
 	}}
 	service, gate, session, _ := gatedParking(t, model, nil)
 	<-gate.entered
@@ -182,7 +187,7 @@ func TestReplyDuringPublicationWaits(t *testing.T) {
 // Сбой фиксации паузы будит ожидающих входов: остановка отпадает бесшумно, а
 // сессия завершается ошибкой, не оставаясь полузапаркованной.
 func TestFailedPublicationWakesWaiters(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
 	service, gate, session, _ := gatedParking(t, model, errors.New("state store is down"))
 	<-gate.entered
 
@@ -212,9 +217,9 @@ func TestFailedPublicationWakesWaiters(t *testing.T) {
 // Причина сбоя приложения попадает в результат сессии, но не в историю диалога.
 func TestResultCarriesAppErrorWithoutHistory(t *testing.T) {
 	const failure = "llm stream broke"
-	storage := parkingMemory()
+	storage := testMemoryStore()
 	client := &scriptedErrClient{err: errors.New(failure), started: make(chan struct{}), proceed: make(chan struct{})}
-	service := parkingServiceOver(t, storage, client)
+	service := newStoreService(t, storage, client)
 	close(client.proceed)
 
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-app-error", Text: "find a laptop"})
@@ -265,7 +270,7 @@ func TestStatusWrittenOnlyInDoor(t *testing.T) {
 // Сбой фиксации паузы не превращается в отмену: ожидающий Stop отпадает, а
 // сессия завершается ошибкой с причиной.
 func TestFailedPublicationStaysFailedUnderStop(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
 	service, gate, session, storage := gatedParking(t, model, errors.New("state store is down"))
 	<-gate.entered
 
@@ -293,9 +298,9 @@ func TestFailedPublicationStaysFailedUnderStop(t *testing.T) {
 
 // Отмена по команде не оставляет причины в результате: это не сбой приложения.
 func TestCancelledSessionHasNoErrorCause(t *testing.T) {
-	storage := parkingMemory()
+	storage := testMemoryStore()
 	client := &blockingClient{started: make(chan struct{})}
-	service := parkingServiceOver(t, storage, client)
+	service := newStoreService(t, storage, client)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-stop-cause", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -319,10 +324,10 @@ func TestCancelledSessionHasNoErrorCause(t *testing.T) {
 // Нечитаемое состояние паузы не затирает сохранённую историю: при снятии паузы
 // запись не выполняется, если прочитать состояние не удалось.
 func TestUnreadablePauseDoesNotWipeHistory(t *testing.T) {
-	storage := &failLoadStore{testStore: parkingMemory()}
-	service := parkingServiceOver(t, storage, &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("the pause was superseded")},
+	storage := &failLoadStore{testStore: testMemoryStore()}
+	service := newStoreService(t, storage, &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("the pause was superseded")},
 	}})
 	parked := startParked(t, service, "u-load-fail")
 	storage.failNext.Store(true)
@@ -392,8 +397,8 @@ func TestCancellationCauseIsDistinguished(t *testing.T) {
 // Таймаут записи паузы при ожидающем Stop остаётся сбоем с причиной, а не
 // превращается в отмену сессии.
 func TestPauseWriteDeadlineStaysFailedUnderStop(t *testing.T) {
-	for i := 0; i < 5; i++ {
-		model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}}
+	for i := range 5 {
+		model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
 		service, gate, session, storage := gatedParking(t, model, context.DeadlineExceeded)
 		<-gate.entered
 
@@ -417,5 +422,140 @@ func TestPauseWriteDeadlineStaysFailedUnderStop(t *testing.T) {
 		if records[0].Result.Error == "" {
 			t.Fatalf("iteration %d: result lost the cause of a write timeout", i)
 		}
+	}
+}
+
+// gatedProvider блокирует Discover возобновления после захвата паузы: парк-горутина
+// проходит оставшийся путь, пока возобновление стоит в buildTools.
+type gatedProvider struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *gatedProvider) Discover(ctx context.Context, marketplaces []string) ([]core.ToolDef, error) {
+	if p.armed.Swap(false) {
+		close(p.entered)
+		<-p.release
+	}
+	return testToolProvider{}.Discover(ctx, marketplaces)
+}
+
+func (p *gatedProvider) Execute(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
+	return testToolProvider{}.Execute(ctx, name, arguments)
+}
+
+// gatedSink блокирует запись результата возобновления между дописыванием итогового
+// текста и чтением его финализацией.
+type gatedSink struct {
+	testStore
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedSink) AppendSession(ctx context.Context, record store.SessionRecord) error {
+	if g.armed.Swap(false) {
+		close(g.entered)
+		<-g.release
+	}
+	return g.testStore.AppendSession(ctx, record)
+}
+
+func setParkHook(t *testing.T, hook func(*runtimeSession)) {
+	t.Helper()
+	afterParkPublish.Store(&hook)
+	t.Cleanup(func() { afterParkPublish.Store(nil) })
+}
+
+func TestFastReplyKeepsHistoryAfterPublication(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("Answered after fast reply.")},
+	}}
+	provider := &gatedProvider{entered: make(chan struct{}), release: make(chan struct{})}
+	storage := testMemoryStore()
+	service := newServiceWithSink(t, model, provider, storage, storage)
+
+	setParkHook(t, func(session *runtimeSession) {
+		provider.armed.Store(true)
+		if err := service.Reply(context.Background(), session.id, core.Reply{Text: "computers"}); err != nil {
+			t.Errorf("fast reply: %v", err)
+			return
+		}
+		<-provider.entered // возобновление захватило состояние и встало в buildTools
+	})
+
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-fast-reply", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// опросник уходит только после публикации: к этому моменту парк-горутина
+	// уже прошла оставшиеся записи в состояние
+	readKind(t, session.Events, core.EventInteraction)
+	close(provider.release)
+	readTerminal(t, session.Events)
+
+	if len(model.Requests) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(model.Requests))
+	}
+	if !historyHasText(model.Requests[1].Messages, "find a laptop") {
+		t.Errorf("resumed request lost history: %+v", model.Requests[1].Messages)
+	}
+}
+
+// Итоговый текст переживает парковку: быстрое возобновление завершается до выхода
+// парк-горутины, и её пустой текст не затирает результат.
+func TestFinalTextSurvivesFastResume(t *testing.T) {
+	const want = "Answered after fast reply."
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage(want)},
+	}}
+	storage := testMemoryStore()
+	sink := &gatedSink{testStore: storage, entered: make(chan struct{}), release: make(chan struct{})}
+	service := newServiceWithSink(t, model, testToolProvider{}, sink, storage)
+
+	var runtime *runtimeSession
+	setParkHook(t, func(session *runtimeSession) {
+		runtime = session
+		sink.armed.Store(true)
+		if err := service.Reply(context.Background(), session.id, core.Reply{Text: "computers"}); err != nil {
+			t.Errorf("fast reply: %v", err)
+			return
+		}
+		<-sink.entered // возобновление дописало итог и замерло в финализации до его чтения
+	})
+
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-final-text", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	close(sink.release)
+	if event := readTerminal(t, session.Events); event.Kind != core.EventCompleted {
+		t.Fatalf("terminal event = %q, want completed", event.Kind)
+	}
+	// синхронизация с выходом парк-горутины: её последняя возможная запись —
+	// пустой итоговый текст; тест дожидается либо самой записи, либо таймаута,
+	// когда записи нет (корректный код её не делает), и только потом сверяет итог
+	awaitCondition(500*time.Millisecond, func() bool { return runtime.finalAnswer() == "" })
+	if got := runtime.finalAnswer(); got != want {
+		t.Errorf("final text after fast resume = %q, want %q", got, want)
+	}
+}
+
+// Захват паузы атомарен: ровно один претендент получает её в работу.
+func TestCaptureGivesPauseToOneCaller(t *testing.T) {
+	service := &Service{deps: Dependencies{Meter: meter.Noop{}, Logger: slog.Default()}}
+	session := &runtimeSession{events: make(chan core.Event, 1), phase: phasePaused}
+	if !service.tryTransition(session, evCapture) {
+		t.Fatal("first capture did not take the pause")
+	}
+	if service.tryTransition(session, evCapture) {
+		t.Fatal("second capture took a pause that is already in work")
+	}
+	if phase := session.currentPhase(); phase != phaseCaptured {
+		t.Fatalf("phase after capture = %s, want the pause taken over by work", phase)
 	}
 }

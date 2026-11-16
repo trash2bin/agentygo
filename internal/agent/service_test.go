@@ -1,34 +1,463 @@
+// Сервис: регистрация фронта, порядок старта и его откаты, реестр тулов сессии,
+// Reply и Stop на живой сессии, чтение состояния и истории по идентификатору.
 package agent
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"market-agent/internal/agent/llm"
-	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
 	"market-agent/internal/store"
 )
 
-func (p *fakeProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
-	if p.failDiscover > 0 {
-		p.failDiscover--
-		return nil, errors.New("parser unavailable")
-	}
-	if p.defs != nil {
-		return p.defs, nil
-	}
-	return []core.ToolDef{{Name: "search_market", Description: "Search", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)}}, nil
+// countingStore считает сохранённые состояния и умеет падать в резолве плана
+// или в одной записи.
+type countingStore struct {
+	*store.Memory
+	mu       sync.Mutex
+	saved    []core.SessionState
+	failPlan atomic.Bool
+	failNext atomic.Bool
 }
 
-func (p *fakeProvider) Execute(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
-	p.executes++
-	return json.RawMessage(`{"listings":[{"price":42}]}`), nil
+func (s *countingStore) SaveState(ctx context.Context, state core.SessionState) error {
+	if s.failNext.Swap(false) {
+		return errors.New("save state failed")
+	}
+	s.mu.Lock()
+	s.saved = append(s.saved, state)
+	s.mu.Unlock()
+	return s.Memory.SaveState(ctx, state)
+}
+
+func (s *countingStore) ResolveBudget(ctx context.Context, userID string) (core.Budget, error) {
+	if s.failPlan.Load() {
+		return core.Budget{}, errors.New("plan resolver unavailable")
+	}
+	return s.Memory.ResolveBudget(ctx, userID)
+}
+
+// gatedResultSink держит запись результата выбранной сессии: пока она висит,
+// сессия остаётся в слоте и гонка за паузу решается без гонки с финализацией.
+type gatedResultSink struct {
+	testStore
+	sessionID string
+	armed     atomic.Bool
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (sink *gatedResultSink) AppendSession(ctx context.Context, record store.SessionRecord) error {
+	if record.ID == sink.sessionID && sink.armed.Swap(false) {
+		close(sink.entered)
+		<-sink.release
+	}
+	return sink.testStore.AppendSession(ctx, record)
+}
+
+func (s *countingStore) savedStates() []core.SessionState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]core.SessionState(nil), s.saved...)
+}
+
+// blockingDiscoverProvider висит в обнаружении тулов до отмены контекста.
+type blockingDiscoverProvider struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (p *blockingDiscoverProvider) Discover(ctx context.Context, _ []string) ([]core.ToolDef, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (p *blockingDiscoverProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"listings":[]}`), nil
+}
+
+func startSlot(service *Service, userID string) (int, string) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return len(service.sessions), service.byUser[userID]
+}
+
+// startTrace — следы запуска: записи состояния, записи результата и слот пользователя.
+func startTrace(t *testing.T, service *Service, storage *countingStore, userID string) (int, int, int, string) {
+	t.Helper()
+	sessions, slot := startSlot(service, userID)
+	return len(storage.savedStates()), len(storage.SessionRecords()), sessions, slot
+}
+
+func startParked(t *testing.T, service *Service, userID string) Session {
+	t.Helper()
+	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: userID, Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, parked.Events, core.EventInteraction)
+	return parked
+}
+
+func startParkedState(t *testing.T, storage testStore, sessionID string) core.SessionState {
+	t.Helper()
+	state, err := storage.LoadState(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("load parked state: %v", err)
+	}
+	if state.Status != string(core.StateWaiting) || state.PendingInput == nil {
+		t.Fatalf("session is not parked: status=%q pending=%+v", state.Status, state.PendingInput)
+	}
+	return state
+}
+
+func assertParkedUntouched(t *testing.T, storage testStore, parked Session, before core.SessionState) {
+	t.Helper()
+	after := startParkedState(t, storage, parked.ID)
+	if after.UpdatedAtUnix != before.UpdatedAtUnix || after.ExpiresAtUnixMillis != before.ExpiresAtUnixMillis {
+		t.Fatalf("parked session was rewritten: before=%d/%d after=%d/%d", before.UpdatedAtUnix, before.ExpiresAtUnixMillis, after.UpdatedAtUnix, after.ExpiresAtUnixMillis)
+	}
+	if after.PendingInput.ID != before.PendingInput.ID {
+		t.Fatalf("parked pending input = %q, want %q", after.PendingInput.ID, before.PendingInput.ID)
+	}
+	select {
+	case event, ok := <-parked.Events:
+		t.Fatalf("parked stream got event %+v (open=%v) while the new session was not started", event, ok)
+	default:
+	}
+}
+
+type startFailureCase struct {
+	name       string
+	start      func(t *testing.T, model llm.Client) (*Service, *countingStore)
+	wantReason string
+}
+
+func startFailureCases() []startFailureCase {
+	return []startFailureCase{
+		{
+			name: "plan resolver fails",
+			start: func(t *testing.T, model llm.Client) (*Service, *countingStore) {
+				storage := &countingStore{Memory: testMemoryStore()}
+				storage.failPlan.Store(true)
+				service := newTestService(t, model, &fakeProvider{}, storage)
+				_ = service.RegisterFront("cli", FrontCapabilities{})
+				return service, storage
+			},
+			wantReason: "plan resolver unavailable",
+		},
+		{
+			name: "budget is incomplete",
+			start: func(t *testing.T, model llm.Client) (*Service, *countingStore) {
+				storage := &countingStore{Memory: store.NewMemory(core.Budget{})}
+				service := newTestService(t, model, &fakeProvider{}, storage)
+				_ = service.RegisterFront("cli", FrontCapabilities{})
+				return service, storage
+			},
+			wantReason: "resolved budget is incomplete",
+		},
+		{
+			name: "tool discovery fails",
+			start: func(t *testing.T, model llm.Client) (*Service, *countingStore) {
+				storage := &countingStore{Memory: testMemoryStore()}
+				service := newTestService(t, model, &fakeProvider{failDiscover: 1}, storage)
+				_ = service.RegisterFront("cli", FrontCapabilities{})
+				return service, storage
+			},
+			wantReason: "parser unavailable",
+		},
+	}
+}
+
+func TestStartFailureLeavesNoSessionTrace(t *testing.T) {
+	for _, tc := range startFailureCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("unreachable")}}}
+			service, storage := tc.start(t, model)
+			if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-trace", Text: "hello"}); err == nil {
+				t.Fatalf("start succeeded despite %s", tc.name)
+			} else if !strings.Contains(err.Error(), tc.wantReason) {
+				t.Fatalf("start error = %v, want %q", err, tc.wantReason)
+			}
+			saved, records, sessions, slot := startTrace(t, service, storage, "u-start-trace")
+			if saved != 0 || records != 0 {
+				t.Fatalf("failed start left state/result traces: %d states, %d records", saved, records)
+			}
+			if sessions != 0 || slot != "" {
+				t.Fatalf("failed start left a session slot: %d sessions, slot %q", sessions, slot)
+			}
+			if _, err := service.GetState(context.Background(), ""); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("get state of an unstarted session = %v, want ErrSessionNotFound", err)
+			}
+			if len(model.Requests) != 0 {
+				t.Fatalf("model was called %d times for a session that never started", len(model.Requests))
+			}
+		})
+	}
+}
+
+func TestStartPrepareFailureKeepsParkedSession(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("resumed after the failed start")},
+	}}
+	storage := &countingStore{Memory: testMemoryStore()}
+	service := newStoreService(t, storage, model)
+	parked := startParked(t, service, "u-start-prepare")
+	before := startParkedState(t, storage, parked.ID)
+	savedBefore := len(storage.savedStates())
+
+	storage.failPlan.Store(true)
+	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-prepare", Text: "start over"}); err == nil || !strings.Contains(err.Error(), "plan resolver unavailable") {
+		t.Fatalf("start over a parked session with a failing plan = %v, want the resolver reason", err)
+	}
+	assertParkedUntouched(t, storage, parked, before)
+	if saved := len(storage.savedStates()); saved != savedBefore {
+		t.Fatalf("failed start wrote %d states", saved-savedBefore)
+	}
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("failed start wrote session records: %+v", records)
+	}
+	if sessions, slot := startSlot(service, "u-start-prepare"); sessions != 1 || slot != parked.ID {
+		t.Fatalf("slot after a failed start = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
+	}
+
+	storage.failPlan.Store(false)
+	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+		t.Fatalf("reply to a parked session after a failed start: %v", err)
+	}
+	readKind(t, parked.Events, core.EventCompleted)
+}
+
+func TestStartSaveFailureRestoresParkedSession(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("resumed after the rollback")},
+	}}
+	storage := &countingStore{Memory: testMemoryStore()}
+	service := newStoreService(t, storage, model)
+	parked := startParked(t, service, "u-start-rollback")
+	before := startParkedState(t, storage, parked.ID)
+
+	storage.failNext.Store(true)
+	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-rollback", Text: "start over"}); err == nil || !strings.Contains(err.Error(), "save state failed") {
+		t.Fatalf("start with a failing save = %v, want the save reason", err)
+	}
+	assertParkedUntouched(t, storage, parked, before)
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("rolled back start wrote session records: %+v", records)
+	}
+	if sessions, slot := startSlot(service, "u-start-rollback"); sessions != 1 || slot != parked.ID {
+		t.Fatalf("slot after a rollback = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
+	}
+
+	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+		t.Fatalf("reply to a parked session after a rollback: %v", err)
+	}
+	readKind(t, parked.Events, core.EventCompleted)
+}
+
+func TestStartAndReplyRaceOnParkedSession(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("the pause was taken")},
+	}}
+	storage := &countingStore{Memory: testMemoryStore()}
+	// запись результата паузы висит до решения гонки: завершённая сессия не может
+	// покинуть слот раньше, чем запуск на него посмотрит
+	sink := &gatedResultSink{testStore: storage, entered: make(chan struct{}), release: make(chan struct{})}
+	service := newServiceWithSink(t, model, testToolProvider{}, sink, storage)
+	parked := startParked(t, service, "u-start-race")
+	sink.sessionID = parked.ID
+	sink.armed.Store(true)
+
+	var started Session
+	startErr := make(chan error, 1)
+	replyErr := make(chan error, 1)
+	release := make(chan struct{})
+	go func() {
+		<-release
+		session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-race", Text: "start over"})
+		started = session
+		startErr <- err
+	}()
+	go func() {
+		<-release
+		replyErr <- service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"})
+	}()
+	close(release)
+
+	errStart, errReply := <-startErr, <-replyErr
+	// проигравший получил отказ, поэтому отпускать можно только выигравшее возобновление
+	close(sink.release)
+	switch {
+	case errStart == nil && errReply == nil:
+		t.Fatalf("both the start and the reply captured the park")
+	case errStart != nil && errReply != nil:
+		t.Fatalf("neither the start nor the reply captured the park: start=%v reply=%v", errStart, errReply)
+	case errStart != nil:
+		if !errors.Is(errStart, ErrActiveSession) {
+			t.Fatalf("losing start error = %v, want ErrActiveSession", errStart)
+		}
+		readKind(t, parked.Events, core.EventCompleted)
+		state, err := storage.LoadState(context.Background(), parked.ID)
+		if err != nil {
+			t.Fatalf("load resumed state: %v", err)
+		}
+		if state.Status != string(core.SessionSucceeded) || state.PendingInput != nil {
+			t.Fatalf("resumed state = %q pending %v, want %q", state.Status, state.PendingInput, core.SessionSucceeded)
+		}
+	default:
+		// выигравший Start снял припаркованную сессию с карты, поэтому
+		// проигравший Reply может не застать её вовсе
+		if !errors.Is(errReply, ErrReplyAlreadySubmitted) && !errors.Is(errReply, ErrSessionNotWaiting) && !errors.Is(errReply, ErrSessionNotFound) {
+			t.Fatalf("losing reply error = %v, want a rejected reply", errReply)
+		}
+		readKind(t, parked.Events, core.EventSuperseded)
+		state, err := storage.LoadState(context.Background(), parked.ID)
+		if err != nil {
+			t.Fatalf("load superseded state: %v", err)
+		}
+		if state.Status != string(core.StateSuperseded) || state.PendingInput != nil {
+			t.Fatalf("superseded state = %q pending %v", state.Status, state.PendingInput)
+		}
+		readKind(t, started.Events, core.EventCompleted)
+	}
+	if records := storage.SessionRecords(); len(records) != 1 || records[0].Result.Turns < 1 {
+		t.Fatalf("session records = %+v, want exactly one record of a session that ran", records)
+	}
+}
+
+func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("resumed after the cancelled start")},
+	}}
+	storage := &countingStore{Memory: testMemoryStore()}
+	service := newStoreService(t, storage, model)
+	parked := startParked(t, service, "u-start-cancel")
+	before := startParkedState(t, storage, parked.ID)
+	savedBefore := len(storage.savedStates())
+
+	blocker := &blockingDiscoverProvider{started: make(chan struct{})}
+	service.deps.ToolProvider = blocker
+	ctx, cancel := context.WithCancel(context.Background())
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := service.Start(ctx, StartRequest{FrontID: "cli", UserID: "u-start-cancel", Text: "start over"})
+		startDone <- err
+	}()
+	select {
+	case <-blocker.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tool discovery did not start")
+	}
+	cancel()
+	if err := <-startDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled start error = %v, want context.Canceled", err)
+	}
+
+	assertParkedUntouched(t, storage, parked, before)
+	if saved := len(storage.savedStates()); saved != savedBefore {
+		t.Fatalf("cancelled start wrote %d states", saved-savedBefore)
+	}
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("cancelled start wrote session records: %+v", records)
+	}
+	if sessions, slot := startSlot(service, "u-start-cancel"); sessions != 1 || slot != parked.ID {
+		t.Fatalf("slot after a cancelled start = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
+	}
+
+	service.deps.ToolProvider = testToolProvider{}
+	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+		t.Fatalf("reply to a parked session after a cancelled start: %v", err)
+	}
+	readKind(t, parked.Events, core.EventCompleted)
+}
+
+func TestReplyResumeIgnoresReplyRequestContext(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("resumed without the reply request")},
+	}}
+	storage := &countingStore{Memory: testMemoryStore()}
+	service := newStoreService(t, storage, model)
+	parked := startParked(t, service, "u-start-reply-ctx")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := service.Reply(ctx, parked.ID, core.Reply{Text: "laptops"}); err != nil {
+		t.Fatalf("reply with a finished request context: %v", err)
+	}
+	completed := readKind(t, parked.Events, core.EventCompleted)
+	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
+		t.Fatalf("completion = %+v, want the resumed turn to continue", completed.Result)
+	}
+}
+
+func TestStartStoresStateBeforeLoopRuns(t *testing.T) {
+	storage := &countingStore{Memory: testMemoryStore()}
+	client := &blockingClient{started: make(chan struct{})}
+	service := newTestService(t, client, &fakeProvider{}, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-order", Text: "hello"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-client.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("model call did not start")
+	}
+	saved := storage.savedStates()
+	if len(saved) == 0 || saved[0].ID != session.ID || saved[0].Status != string(core.StateRunning) {
+		t.Fatalf("first saved state = %+v, want the running state of the session before any work", saved)
+	}
+	for _, state := range saved {
+		if state.Status != string(core.StateRunning) {
+			t.Fatalf("state %q was saved while the loop was still running", state.Status)
+		}
+	}
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("result record appeared before the session finished: %+v", records)
+	}
+	if err := service.Stop(context.Background(), session.ID); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	readKind(t, session.Events, core.EventCancelled)
+}
+
+func TestStartAfterFailedDiscoverySucceeds(t *testing.T) {
+	provider := &fakeProvider{failDiscover: 1}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "ok"}}}}}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "hello"}); err == nil {
+		t.Fatal("start succeeded despite parser failure")
+	}
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("a session that never ran wrote a result record: %+v", records)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "retry"})
+	if err != nil {
+		t.Fatalf("restart after failed start: %v", err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	if completed.Result.Status != core.SessionSucceeded {
+		t.Fatalf("completion = %+v", completed.Result)
+	}
+	if records := storage.SessionRecords(); len(records) != 1 || records[0].ID != session.ID {
+		t.Fatalf("session records = %+v, want exactly the started session", records)
+	}
 }
 
 func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
@@ -71,229 +500,6 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	}
 }
 
-func TestStartAfterFailedDiscoverySucceeds(t *testing.T) {
-	provider := &fakeProvider{failDiscover: 1}
-	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "ok"}}}}}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "hello"}); err == nil {
-		t.Fatal("start succeeded despite parser failure")
-	}
-	if records := storage.SessionRecords(); len(records) != 0 {
-		t.Fatalf("a session that never ran wrote a result record: %+v", records)
-	}
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u7", Text: "retry"})
-	if err != nil {
-		t.Fatalf("restart after failed start: %v", err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded {
-		t.Fatalf("completion = %+v", completed.Result)
-	}
-	if records := storage.SessionRecords(); len(records) != 1 || records[0].ID != session.ID {
-		t.Fatalf("session records = %+v, want exactly the started session", records)
-	}
-}
-
-func (s *failWaitingStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if state.Status == string(core.StateWaiting) {
-		return errors.New("save waiting state failed")
-	}
-	return s.Memory.SaveState(ctx, state)
-}
-
-func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := &failWaitingStore{Memory: testMemoryStore()}
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, ok := service.session(session.ID)
-	if !ok {
-		t.Fatal("session missing")
-	}
-	failed := readKind(t, session.Events, core.EventFailed)
-	if !strings.Contains(failed.Error, "save waiting state failed") {
-		t.Fatalf("failed event error = %q, want the park write reason", failed.Error)
-	}
-	if failed.Result.Turns != 1 {
-		t.Fatalf("turns = %d, want the turn to end on the park write failure", failed.Result.Turns)
-	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "retry"}); err != nil {
-		t.Fatalf("user slot is not released after a failed park: %v", err)
-	}
-}
-
-func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"color","kind":"single_choice","title":"Pick a color"}]}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u9", Text: "pick"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := collectUntilCompleted(t, session.Events)
-	var completed, warning core.Event
-	var interaction bool
-	for _, event := range events {
-		switch event.Kind {
-		case core.EventCompleted:
-			completed = event
-		case core.EventWarning:
-			warning = event
-		case core.EventInteraction:
-			interaction = true
-		}
-	}
-	if interaction {
-		t.Fatal("questionnaire without options reached the front")
-	}
-	if warning.Kind != core.EventWarning || warning.ToolName != "ask_user" {
-		t.Fatalf("warning = %+v", warning)
-	}
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
-		t.Fatalf("completion = %+v", completed.Result)
-	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rejected bool
-	for _, message := range history {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" && strings.Contains(part.ToolResult.Error, "missing property 'options'") {
-				rejected = true
-			}
-		}
-	}
-	if !rejected {
-		t.Fatalf("model did not receive rejection: %+v", history)
-	}
-}
-
-func TestWrapUpPromptAppendedOnce(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
-		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
-		{Message: toolMessage("search_market", "c", `{"query":"three"}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "finished"}}}},
-	}}
-	service := newTestService(t, model, provider, storage)
-	service.deps.Loop.WrapUpPrompt = "finish without tools"
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u5", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 4 {
-		t.Fatalf("completion = %+v", completed.Result)
-	}
-	if len(model.Requests) != 4 {
-		t.Fatalf("requests = %d, want 4", len(model.Requests))
-	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for _, message := range history {
-		if message.Role == core.RoleSystem && strings.Contains(messageText(message), "finish without tools") {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("wrap-up prompt appears %d times in history, want 1", count)
-	}
-}
-
-func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 5, MaxToolCalls: 1, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ghost_tool", "ghost-1", `{"query":"x"}`)},
-		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u12", Text: "find"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 {
-		t.Fatalf("completion = %+v", completed.Result)
-	}
-	if provider.executes != 1 {
-		t.Fatalf("provider executes = %d, want 1", provider.executes)
-	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var unknownRejected bool
-	unknownText := prompts.ToolUnknown("ghost_tool")
-	for _, message := range history {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ghost_tool" && part.ToolResult.Error == unknownText {
-				unknownRejected = true
-			}
-		}
-	}
-	if !unknownRejected {
-		t.Fatalf("unknown tool result missing: %+v", history)
-	}
-}
-
-func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
-		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "leftover"}}}},
-	}}
-	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2, WrapUpPrompt: "finish without tools"})
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u13", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
-		t.Fatalf("completion = %+v", completed.Result)
-	}
-	if len(model.Requests) != 2 {
-		t.Fatalf("requests = %d, want 2 (wrap-up turn + forced final)", len(model.Requests))
-	}
-	if !strings.Contains(messageText(model.Requests[0].Messages[len(model.Requests[0].Messages)-1]), "finish without tools") {
-		t.Fatal("wrap-up prompt missing from the wrap-up turn")
-	}
-	final := model.Requests[1]
-	if !final.Final || len(final.Tools) != 0 {
-		t.Fatalf("final request = %+v", final)
-	}
-	if provider.executes != 1 {
-		t.Fatalf("provider executes = %d, want 1", provider.executes)
-	}
-}
-
 func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
@@ -333,36 +539,6 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	}
 }
 
-func TestFinalTextEvent(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := testMemoryStore()
-	model := &llm.ScriptedClient{
-		Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "final answer"}}}}},
-		Events:    [][]llm.StreamEvent{{{Kind: core.EventText, Text: "final answer"}}},
-	}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u42", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	collected := collectUntilCompleted(t, session.Events)
-	kinds := make([]core.EventKind, 0, len(collected))
-	for _, event := range collected {
-		kinds = append(kinds, event.Kind)
-	}
-	if want := []core.EventKind{core.EventText, core.EventFinalText, core.EventCompleted}; !slices.Equal(kinds, want) {
-		t.Fatalf("event sequence = %v, want %v", kinds, want)
-	}
-	completed := collected[len(collected)-1]
-	if completed.Text != "" {
-		t.Fatalf("completed carries text %q, want flag only", completed.Text)
-	}
-	if collected[1].Text != "final answer" {
-		t.Fatalf("final_text = %+v", collected[1])
-	}
-}
-
 func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 	provider := &fakeProvider{}
 	client := &blockingClient{started: make(chan struct{})}
@@ -398,17 +574,6 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
-}
-
-func TestFailedSessionWithoutRunErrorUsesGenericReason(t *testing.T) {
-	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
-	events := make(chan core.Event, 4)
-	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func() {}, events: events, state: core.SessionState{ID: "s1"}}
-	service.finalize(runtime, core.SessionFailed, nil)
-	event := <-events
-	if event.Kind != core.EventFailed || event.Error != "Could not complete the request." {
-		t.Fatalf("terminal event = %+v", event)
-	}
 }
 
 func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
@@ -457,53 +622,6 @@ func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
 	readKind(t, first.Events, core.EventCancelled)
 }
 
-func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
-		{Message: toolMessage("search_market", "b", `{"query":"two"}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "finished"}}}},
-	}}
-	service := newTestService(t, model, provider, storage)
-	service.deps.Loop.ExtraTurns = 1
-	service.deps.Loop.WrapUpPrompt = "finish without tools"
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u5", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var budgetWarning bool
-	for event := range session.Events {
-		if event.Kind == core.EventBudget {
-			if event.Text != "Turn limit is almost exhausted." {
-				t.Fatalf("budget event text = %q", event.Text)
-			}
-			budgetWarning = true
-		}
-		if event.Kind == core.EventFailed {
-			t.Fatalf("session failed: %s", event.Error)
-		}
-		if event.Kind == core.EventCompleted {
-			if event.Result.Turns != 3 || !budgetWarning {
-				t.Fatalf("final result = %+v, warning=%v", event.Result, budgetWarning)
-			}
-		}
-	}
-	if len(model.Requests) != 3 || !model.Requests[2].Final || len(model.Requests[2].Tools) != 0 {
-		t.Fatalf("final LLM request = %+v", model.Requests)
-	}
-	count := 0
-	for _, message := range model.Requests[1].Messages {
-		if strings.Contains(messageText(message), "finish without tools") {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("wrap-up prompt appears %d times in extra turn, want 1", count)
-	}
-}
-
 func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 	provider := &fakeProvider{}
 	client := &blockingClient{started: make(chan struct{})}
@@ -524,322 +642,141 @@ func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 	readKind(t, session.Events, core.EventCancelled)
 }
 
-func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("search_market", "s1", `{"query": "gold`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
-	}}
-	service := newTestService(t, model, &fakeProvider{}, testMemoryStore())
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
-		t.Fatal(err)
-	}
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	collectUntilCompleted(t, session.Events)
-	if len(model.Requests) < 2 {
-		t.Fatalf("requests = %d", len(model.Requests))
-	}
-	request := model.Requests[1]
-	if _, err := json.Marshal(request); err != nil {
-		t.Fatalf("turn-2 request must marshal: %v", err)
-	}
-	var args string
-	var callErr string
-	for _, message := range request.Messages {
-		for _, part := range message.Parts {
-			if part.Kind == "tool_call" && part.ToolCall != nil {
-				args = string(part.ToolCall.Arguments)
-			}
-			if part.Kind == "tool_result" && part.ToolResult != nil {
-				callErr = part.ToolResult.Error
-			}
-		}
-	}
-	if args != "{}" {
-		t.Fatalf("history arguments = %q, want {}", args)
-	}
-	invalidPrefix := prompts.ToolArgsInvalidJson(`"{\"query\": \"gold"`)
-	if !strings.HasPrefix(callErr, invalidPrefix+": ") {
-		t.Fatalf("tool error = %q, want prefix %q", callErr, invalidPrefix)
-	}
-}
-
-func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
-	provider := &fakeProvider{}
+func TestGetStateSnapshotOfRunningSession(t *testing.T) {
 	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`)},
-		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
-		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Found a laptop for $42."}}}},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
+	client := &blockingClient{started: make(chan struct{})}
+	service := newStoreService(t, storage, client)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-running", Text: "find a laptop"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start: %v", err)
 	}
-	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
-		t.Fatal(err)
-	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// свободный текст закрывает опросник отказом и уходит отдельным сообщением пользователя:
-	// в результатах вызова он не дублируется.
-	var replyResults, userTexts int
-	for i, message := range history {
-		for _, part := range message.Parts {
-			if len(part.Data) > 0 {
-				t.Fatalf("message %d duplicates the reply as data part: %+v", i, message)
-			}
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
-				replyResults++
-			}
-			if message.Role == core.RoleUser && part.Text == "computers" {
-				userTexts++
-			}
+	defer func() {
+		if err := service.Stop(context.Background(), session.ID); err != nil {
+			t.Errorf("stop: %v", err)
 		}
-		if message.Role == core.RoleAssistant && len(toolCalls(message)) > 0 {
-			if i+1 == len(history) || history[i+1].Role != core.RoleTool {
-				t.Fatalf("tool calls at %d are not immediately followed by results: %+v", i, history)
-			}
-		}
-	}
-	if replyResults != 1 {
-		t.Fatalf("ask_user results = %d, want exactly one closing result", replyResults)
-	}
-	if userTexts != 1 {
-		t.Fatalf("reply text recorded %d times as a user message, want exactly once", userTexts)
-	}
-}
+		drainKinds(t, session.Events)
+	}()
 
-func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
-		{Message: toolMessage("finish", "finish-9", `{"answer":"late answer"}`)},
-	}}
-	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2})
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u21", Text: "hello"})
+	select {
+	case <-client.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not reach the model")
+	}
+	ready := awaitCondition(5*time.Second, func() bool {
+		history, err := service.GetHistory(context.Background(), session.ID)
+		return err == nil && strings.Contains(historyText(history), "find a laptop")
+	})
+	if !ready {
+		t.Fatal("history of the running session is not readable")
+	}
+
+	state, err := service.GetState(context.Background(), session.ID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get state: %v", err)
 	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
+	if state.Status != string(core.StateRunning) {
+		t.Errorf("status of the running session = %q, want %q", state.Status, core.StateRunning)
+	}
+	if state.PendingInput != nil {
+		t.Errorf("running session reported a pending interaction: %+v", state.PendingInput)
+	}
+	if state.ID != session.ID || state.UserID != "u-read-running" {
+		t.Errorf("state identity = %q/%q, want the session identity", state.ID, state.UserID)
+	}
+}
+
+func TestGetStateSnapshotAfterFinalization(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("listed the options")}}}
+	service, _ := newParkedService(t, model)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-final", Text: "find a laptop"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start: %v", err)
 	}
-	assertToolCallsHaveResults(t, history)
-	last := history[len(history)-1]
-	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.ToolUnavailableFinal() {
-		t.Fatalf("final turn call must get a rejection result: %+v", last)
-	}
-}
+	drainKinds(t, session.Events)
 
-func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionID string, messages []core.Message) error {
-	for _, message := range messages {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
-				return errors.New("append reply result failed")
-			}
-		}
-	}
-	return s.Memory.AppendHistory(ctx, sessionID, messages)
-}
-
-func (s *failNextSaveStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if s.failNext.Swap(false) {
-		return errors.New("save state failed")
-	}
-	return s.Memory.SaveState(ctx, state)
-}
-
-func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := &failReplyResultAppendStore{Memory: testMemoryStore()}
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
+	state, err := service.GetState(context.Background(), session.ID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get state: %v", err)
 	}
-	runtime, ok := service.session(session.ID)
-	if !ok {
-		t.Fatal("session missing")
+	if state.Status != string(core.SessionSucceeded) || state.PendingInput != nil {
+		t.Fatalf("state = %q pending %v, want the succeeded outcome", state.Status, state.PendingInput)
 	}
-	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "hello"}); err != nil {
-		t.Fatal(err)
+	history, err := service.GetHistory(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get history: %v", err)
 	}
-	failed := readKind(t, session.Events, core.EventFailed)
-	if failed.Result.Turns != 1 {
-		t.Fatalf("turns = %d, want turn to end on write failure", failed.Result.Turns)
+	text := historyText(history)
+	if !strings.Contains(text, "find a laptop") || !strings.Contains(text, "listed the options") {
+		t.Errorf("history misses the request or the answer: %+v", history)
 	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
 }
 
-func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := &failNextSaveStore{Memory: testMemoryStore()}
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u31", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
+func TestReadMethodsRejectUnknownSession(t *testing.T) {
+	service, _ := newParkedService(t, &llm.ScriptedClient{})
+	if _, err := service.GetState(context.Background(), "missing"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("get state of an unknown session = %v, want ErrSessionNotFound", err)
 	}
-	runtime, ok := service.session(session.ID)
-	if !ok {
-		t.Fatal("session missing")
+	if _, err := service.GetHistory(context.Background(), "missing"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("get history of an unknown session = %v, want ErrSessionNotFound", err)
 	}
-	readKind(t, session.Events, core.EventInteraction)
-	storage.failNext.Store(true)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "hello"}); err != nil {
-		t.Fatal(err)
-	}
-	failed := readKind(t, session.Events, core.EventFailed)
-	if failed.Result.Turns != 1 {
-		t.Fatalf("turns = %d, want turn to end on save failure", failed.Result.Turns)
-	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
 }
 
-func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
-	provider := &fakeProvider{}
-	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
-	}}
-	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u41", Text: "hello"})
+func TestGetStateOfParkedSessionWithoutStream(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
+	service, storage := newParkedService(t, model)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-parked", Text: "find a laptop"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start: %v", err)
 	}
-	readKind(t, session.Events, core.EventInteraction)
-	runtime, ok := service.session(session.ID)
-	if !ok {
-		t.Fatal("session missing")
+	waitParked(t, storage, session.ID, 5*time.Second)
+
+	state, err := service.GetState(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get state: %v", err)
 	}
-	runtime.mu.Lock()
-	phase, pending := runtime.phase, runtime.state.PendingInput
-	runtime.mu.Unlock()
-	if phase != phasePaused || pending == nil {
-		t.Fatalf("session is not waiting for a reply: phase=%s pending=%+v", phase, pending)
+	if state.Status != string(core.StateWaiting) {
+		t.Fatalf("parked status = %q, want %q", state.Status, core.StateWaiting)
+	}
+	if state.PendingInput == nil || state.PendingInput.ID != "ask-1" || len(state.PendingInput.Questions) != 1 {
+		t.Fatalf("pending interaction = %+v, want the undelivered questionnaire", state.PendingInput)
+	}
+	history, err := service.GetHistory(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get history: %v", err)
+	}
+	if !strings.Contains(historyText(history), "find a laptop") {
+		t.Errorf("parked history misses the request: %+v", history)
 	}
 	if err := service.Stop(context.Background(), session.ID); err != nil {
-		t.Fatal(err)
+		t.Fatalf("stop: %v", err)
 	}
-	readKind(t, session.Events, core.EventCancelled)
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionCancelled)
+	drainKinds(t, session.Events)
 }
 
-func TestFailedEventCarriesReason(t *testing.T) {
+func TestReadMethodsReadStoreWithoutRuntime(t *testing.T) {
 	storage := testMemoryStore()
-	model := &llm.ScriptedClient{}
-	service := newTestService(t, model, &fakeProvider{}, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u43", Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
+	state := storedParkedState()
+	state.ID = "s-restarted"
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save state: %v", err)
 	}
-	failed := readKind(t, session.Events, core.EventFailed)
-	if !strings.Contains(failed.Error, "scripted LLM has no response remaining") {
-		t.Fatalf("failed event error = %q, want provider reason", failed.Error)
+	if err := storage.AppendHistory(context.Background(), state.ID, state.History); err != nil {
+		t.Fatalf("append history: %v", err)
 	}
-}
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
 
-func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
-	cases := []struct {
-		name     string
-		err      error
-		cancel   bool
-		want     core.SessionStatus
-		wantKind core.EventKind
-	}{
-		{"canceled with live session context", context.Canceled, false, core.SessionFailed, core.EventFailed},
-		{"canceled with cancelled session context", context.Canceled, true, core.SessionCancelled, core.EventCancelled},
-		{"deadline with live session context", context.DeadlineExceeded, false, core.SessionFailed, core.EventFailed},
-		// отмена сессии не переписывает чужой таймаут: причина сбоя важнее ярлыка
-		{"inner deadline with cancelled session context", context.DeadlineExceeded, true, core.SessionFailed, core.EventFailed},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := &scriptedErrClient{err: tc.err, started: make(chan struct{}), proceed: make(chan struct{})}
-			storage := testMemoryStore()
-			service := newTestService(t, client, &fakeProvider{}, storage)
-			_ = service.RegisterFront("cli", FrontCapabilities{})
-			session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u40", Text: "hello"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-client.started:
-			case <-time.After(3 * time.Second):
-				t.Fatal("model call did not start")
-			}
-			runtime, ok := service.session(session.ID)
-			if !ok {
-				t.Fatal("session missing")
-			}
-			if tc.cancel {
-				runtime.cancel()
-			}
-			close(client.proceed)
-			terminal := readTerminal(t, session.Events)
-			if terminal.Kind != tc.wantKind || terminal.Result == nil || terminal.Result.Status != tc.want {
-				t.Fatalf("terminal event = %+v, want status %s", terminal, tc.want)
-			}
-			stored, err := storage.LoadState(context.Background(), session.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stored.Status != string(tc.want) {
-				t.Fatalf("stored status = %q, want %q", stored.Status, tc.want)
-			}
-		})
-	}
-}
-
-func TestStreamedToolArgumentFragmentsReachFront(t *testing.T) {
-	storage := testMemoryStore()
-	fragment := func(text string) []llm.StreamEvent {
-		return []llm.StreamEvent{{Kind: core.EventToolArgsDelta, Text: text, ToolCall: &core.ToolCall{ID: "call-1", Name: "search_market"}}}
-	}
-	model := &llm.ScriptedClient{
-		Responses: []llm.Response{{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "ok"}}}}},
-		Events:    [][]llm.StreamEvent{append(fragment(`{"query":`), fragment(`"laptop"}`)...)},
-	}
-	service := newTestService(t, model, &fakeProvider{}, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
+	loaded, err := restarted.GetState(context.Background(), state.ID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get state: %v", err)
 	}
-	var fragments []core.Event
-	for _, event := range collectUntilCompleted(t, session.Events) {
-		if event.Kind == core.EventToolArgsDelta {
-			fragments = append(fragments, event)
-		}
+	if loaded.Status != string(core.StateWaiting) || loaded.PendingInput == nil || loaded.PendingInput.ID != "ask-1" {
+		t.Fatalf("state of the restarted session = %q pending %+v, want the stored pause", loaded.Status, loaded.PendingInput)
 	}
-	if len(fragments) != 2 || fragments[0].Text != `{"query":` || fragments[1].Text != `"laptop"}` {
-		t.Fatalf("tool argument fragments = %+v", fragments)
+	history, err := restarted.GetHistory(context.Background(), state.ID)
+	if err != nil {
+		t.Fatalf("get history: %v", err)
 	}
-	for _, fragment := range fragments {
-		if fragment.ToolCallID != "call-1" || fragment.ToolName != "search_market" {
-			t.Fatalf("fragment call identity = %+v", fragment)
-		}
+	if len(history) != len(state.History) || !strings.Contains(historyText(history), "find a laptop") {
+		t.Errorf("history of the restarted session = %+v, want the stored one", history)
 	}
 }

@@ -1,15 +1,18 @@
-// Фейки и хелперы тестов агента: общий набор для service_test.go и parking_test.go.
+// Фейки, фикстуры и общие проверки тестов агента: один набор на весь пакет.
 package agent
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"market-agent/internal/agent/llm"
+	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
 	"market-agent/internal/meter"
 	"market-agent/internal/store"
@@ -88,7 +91,7 @@ func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, 
 }
 
 func testMemoryStore() *store.Memory {
-	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Thinking: core.ThinkingMedium, Model: "fake", Pool: "free"})
+	return store.NewMemory(core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 60000, Thinking: core.ThinkingMedium, Model: "fake", Pool: "free"})
 }
 
 func toolMessage(name, id, arguments string) core.Message {
@@ -181,5 +184,294 @@ func readKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.
 		case <-deadline:
 			t.Fatalf("timed out waiting for %q", kind)
 		}
+	}
+}
+
+func (p *fakeProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
+	if p.failDiscover > 0 {
+		p.failDiscover--
+		return nil, errors.New("parser unavailable")
+	}
+	if p.defs != nil {
+		return p.defs, nil
+	}
+	return []core.ToolDef{{Name: "search_market", Description: "Search", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)}}, nil
+}
+
+func (p *fakeProvider) Execute(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+	p.executes++
+	return json.RawMessage(`{"listings":[{"price":42}]}`), nil
+}
+
+func (s *failWaitingStore) SaveState(ctx context.Context, state core.SessionState) error {
+	if state.Status == string(core.StateWaiting) {
+		return errors.New("save waiting state failed")
+	}
+	return s.Memory.SaveState(ctx, state)
+}
+
+func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionID string, messages []core.Message) error {
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
+				return errors.New("append reply result failed")
+			}
+		}
+	}
+	return s.Memory.AppendHistory(ctx, sessionID, messages)
+}
+
+func (s *failNextSaveStore) SaveState(ctx context.Context, state core.SessionState) error {
+	if s.failNext.Swap(false) {
+		return errors.New("save state failed")
+	}
+	return s.Memory.SaveState(ctx, state)
+}
+
+const questionArgs = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`
+
+type testToolProvider struct{}
+
+func (testToolProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
+	return []core.ToolDef{{
+		Name:        "search_market",
+		Description: "Search",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+	}}, nil
+}
+
+func (testToolProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"listings":[]}`), nil
+}
+
+func newParkedService(t *testing.T, model llm.Client) (*Service, *store.Memory) {
+	t.Helper()
+	storage := testMemoryStore()
+	return newStoreService(t, storage, model), storage
+}
+
+// newStoreService поднимает ещё один процесс над тем же store: канала событий
+// и памяти о сессии у него нет.
+func newStoreService(t *testing.T, storage testStore, model llm.Client) *Service {
+	t.Helper()
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(Dependencies{
+		LLM: model, ToolProvider: testToolProvider{}, Sessions: storage, Plans: storage,
+		SessionSink: storage, UsageSink: storage, Guard: guard,
+		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func askUserCall(callID string) core.Message {
+	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{
+		Kind:     "tool_call",
+		ToolCall: &core.ToolCall{ID: callID, Name: "ask_user", Arguments: json.RawMessage(questionArgs)},
+	}}}
+}
+
+func answerMessage(text string) core.Message {
+	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: text}}}
+}
+
+func awaitCondition(timeout time.Duration, condition func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if condition() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitParked(t *testing.T, storage *store.Memory, sessionID string, timeout time.Duration) core.SessionState {
+	t.Helper()
+	var state core.SessionState
+	loaded := awaitCondition(timeout, func() bool {
+		current, err := storage.LoadState(context.Background(), sessionID)
+		if err != nil {
+			return false
+		}
+		state = current
+		return current.Status != "running"
+	})
+	if !loaded {
+		state, _ = storage.LoadState(context.Background(), sessionID)
+	}
+	return state
+}
+
+func askUserPair(first, second string) core.Message {
+	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{
+		{Kind: "tool_call", ToolCall: &core.ToolCall{ID: first, Name: "ask_user", Arguments: json.RawMessage(questionArgs)}},
+		{Kind: "tool_call", ToolCall: &core.ToolCall{ID: second, Name: "ask_user", Arguments: json.RawMessage(questionArgs)}},
+	}}
+}
+
+func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvider, sink store.SessionSink, storage testStore) *Service {
+	t.Helper()
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(Dependencies{
+		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage,
+		SessionSink: sink, UsageSink: storage, Guard: guard,
+		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func textChunks(count int) []llm.StreamEvent {
+	chunks := make([]llm.StreamEvent, 0, count)
+	for range count {
+		chunks = append(chunks, llm.StreamEvent{Kind: core.EventText, Text: "chunk"})
+	}
+	return chunks
+}
+
+// logSink — потокобезопасный приёмник логов: finalize пишет из горутины loop.
+type logSink struct {
+	mu  sync.Mutex
+	out strings.Builder
+}
+
+func (l *logSink) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.out.Write(p)
+}
+
+func (l *logSink) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.out.String()
+}
+
+func drainKinds(t *testing.T, events <-chan core.Event) []core.EventKind {
+	t.Helper()
+	kinds := make([]core.EventKind, 0, 4)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				return kinds
+			}
+			kinds = append(kinds, event.Kind)
+		case <-deadline:
+			t.Fatalf("event stream is not closed after %v: %v", 5*time.Second, kinds)
+		}
+	}
+}
+
+func assertHistoryShape(t *testing.T, history []core.Message) {
+	t.Helper()
+	closed := make(map[string]int)
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil {
+				closed[part.ToolResult.CallID]++
+			}
+		}
+	}
+	for i, message := range history {
+		if message.Role == core.RoleTool && (i == 0 || history[i-1].Role != core.RoleAssistant && history[i-1].Role != core.RoleTool) {
+			t.Errorf("tool message at %d does not follow an assistant message: %+v", i, history)
+		}
+		if message.Role != core.RoleAssistant {
+			continue
+		}
+		pending := make(map[string]bool)
+		for _, call := range toolCalls(message) {
+			pending[call.ID] = false
+			if count := closed[call.ID]; count != 1 {
+				t.Errorf("tool call %q is closed %d times, want exactly once", call.ID, count)
+			}
+		}
+		if len(pending) == 0 {
+			continue
+		}
+		for j := i + 1; j < len(history) && history[j].Role == core.RoleTool; j++ {
+			for _, part := range history[j].Parts {
+				if part.ToolResult != nil && !pending[part.ToolResult.CallID] {
+					pending[part.ToolResult.CallID] = true
+				}
+			}
+		}
+		for callID, seen := range pending {
+			if !seen {
+				t.Errorf("tool call %q is not closed by the tool messages right after its assistant message: %+v", callID, history)
+			}
+		}
+	}
+	for callID := range closed {
+		found := false
+		for _, message := range history {
+			for _, part := range message.Parts {
+				if part.ToolCall != nil && part.ToolCall.ID == callID {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("tool result %q closes no call: history is invalid for the provider", callID)
+		}
+	}
+}
+
+func resultCount(history []core.Message, callID string) int {
+	count := 0
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && part.ToolResult.CallID == callID {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func historyText(history []core.Message) string {
+	var text strings.Builder
+	for _, message := range history {
+		for _, part := range message.Parts {
+			text.WriteString(part.Text)
+		}
+	}
+	return text.String()
+}
+
+// storedParkedState — полное состояние паузы: ровно один висящий вызов,
+// он же ожидаемый ввод, и один отработанный турн.
+func storedParkedState() core.SessionState {
+	return core.SessionState{
+		ID: "s1", UserID: "u1", Status: string(core.StateWaiting),
+		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+		Turns:  1,
+		History: []core.Message{
+			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+			{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(questionArgs)}}}},
+		},
+		PendingInput:  &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
+		PendingCallID: "ask-1",
 	}
 }

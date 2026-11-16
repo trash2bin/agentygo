@@ -32,18 +32,18 @@ func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
 			t.Errorf("stream usage not requested: %+v", input)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"check\"}}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"check\"}}]}\n\n")
 		writeChunk := func(chunk streamChunk) {
 			data, err := json.Marshal(chunk)
 			if err != nil {
 				t.Errorf("marshal chunk: %v", err)
 			}
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		writeChunk(streamChunk{ID: "req-1", Choices: []streamChoice{{Delta: streamDelta{Content: "hello", ToolCalls: []toolCallDelta{{Index: 0, ID: "call-1", Function: chatFunctionCall{Name: "search", Arguments: `{"q":"`}}}}}}})
 		writeChunk(streamChunk{Choices: []streamChoice{{Delta: streamDelta{ToolCalls: []toolCallDelta{{Index: 0, Function: chatFunctionCall{Arguments: `x"}`}}}}}}})
-		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 	client, err := newClient("test-key", server.URL+"/v1", server.Client())
@@ -176,8 +176,8 @@ func TestThinkingParameterResolvedFromRegistry(t *testing.T) {
 					t.Errorf("decode request: %v", err)
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
-				fmt.Fprint(w, "data: [DONE]\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			}))
 			defer server.Close()
 			client, err := newClient("test-key", server.URL+"/v1", server.Client())
@@ -229,11 +229,11 @@ func TestStreamEmitsToolArgumentFragments(t *testing.T) {
 			if err != nil {
 				t.Errorf("marshal chunk: %v", err)
 			}
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 		}
 		writeChunk(streamChunk{ID: "req-1", Choices: []streamChoice{{Delta: streamDelta{ToolCalls: []toolCallDelta{{Index: 0, ID: "call-1", Function: chatFunctionCall{Name: "search", Arguments: `{"query":`}}}}}}})
 		writeChunk(streamChunk{Choices: []streamChoice{{Delta: streamDelta{ToolCalls: []toolCallDelta{{Index: 0, Function: chatFunctionCall{Arguments: `"laptop"}`}}}}}}})
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 	client, err := newClient("test-key", server.URL+"/v1", server.Client())
@@ -278,8 +278,8 @@ func TestStreamEmitsToolArgumentFragments(t *testing.T) {
 func TestStreamRejectsTruncatedFinishReason(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 	client, err := newClient("test-key", server.URL, server.Client())
@@ -316,10 +316,10 @@ func TestStreamReturnsSpentUsageWithFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n")
-				fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":5}}}\n\n")
 				for _, line := range test.tail {
-					fmt.Fprintf(w, "%s\n\n", line)
+					_, _ = fmt.Fprintf(w, "%s\n\n", line)
 				}
 			}))
 			defer server.Close()
@@ -352,8 +352,8 @@ func TestDataPartIncludedInWireRequest(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"req-1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 	client, err := newClient("test-key", server.URL+"/v1", server.Client())

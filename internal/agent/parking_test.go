@@ -1,7 +1,5 @@
-// Красный тест изменения session-parking: пауза без живой горутины, возобновление
-// из store, отказ от ответа, замещение запаркованной сессии и ограниченная отправка событий.
-// Проверки идут только через публичный API сервиса и store: поля и статусы, которых
-// в коде ещё нет, читаются из сериализованного состояния.
+// Пауза сессии: состояние паузы в store без живой горутины, замещение запаркованной
+// сессии, срок действия, отказ от ответа и работа с паузой без прикреплённого фронта.
 package agent
 
 import (
@@ -18,131 +16,17 @@ import (
 	"market-agent/internal/agent/llm"
 	"market-agent/internal/agent/prompts"
 	"market-agent/internal/core"
-	"market-agent/internal/store"
 )
 
-const parkingQuestion = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`
-
-type parkingToolProvider struct{}
-
-func (parkingToolProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
-	return []core.ToolDef{{
-		Name:        "search_market",
-		Description: "Search",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
-	}}, nil
-}
-
-func (parkingToolProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"listings":[]}`), nil
-}
-
-func parkingService(t *testing.T, model llm.Client) (*Service, *store.Memory) {
-	t.Helper()
-	storage := parkingMemory()
-	return parkingServiceOver(t, storage, model), storage
-}
-
-func parkingMemory() *store.Memory {
-	return store.NewMemory(core.Budget{
-		MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 60000,
-		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
-	})
-}
-
-// parkingServiceOver поднимает ещё один процесс над тем же store: канала событий
-// и памяти о сессии у него нет.
-func parkingServiceOver(t *testing.T, storage testStore, model llm.Client) *Service {
-	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
-		LLM: model, ToolProvider: parkingToolProvider{}, Sessions: storage, Plans: storage,
-		SessionSink: storage, UsageSink: storage, Guard: guard,
-		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
-		t.Fatal(err)
-	}
-	return service
-}
-
-func parkingAskUser(callID string) core.Message {
-	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{
-		Kind:     "tool_call",
-		ToolCall: &core.ToolCall{ID: callID, Name: "ask_user", Arguments: json.RawMessage(parkingQuestion)},
-	}}}
-}
-
-func parkingAnswer(text string) core.Message {
-	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: text}}}
-}
-
-func parkingEventOfKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.Event {
-	t.Helper()
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case event, ok := <-events:
-			if !ok {
-				t.Fatalf("event channel closed before %q", kind)
-			}
-			if event.Kind == kind {
-				return event
-			}
-			if event.Kind == core.EventFailed && kind != core.EventFailed {
-				t.Fatalf("session failed before %q: %s", kind, event.Error)
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for %q", kind)
-		}
-	}
-}
-
-func parkingAwait(timeout time.Duration, condition func() bool) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		if condition() {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func parkingWaitParked(t *testing.T, storage *store.Memory, sessionID string, timeout time.Duration) core.SessionState {
-	t.Helper()
-	var state core.SessionState
-	loaded := parkingAwait(timeout, func() bool {
-		current, err := storage.LoadState(context.Background(), sessionID)
-		if err != nil {
-			return false
-		}
-		state = current
-		return current.Status != "running"
-	})
-	if !loaded {
-		state, _ = storage.LoadState(context.Background(), sessionID)
-	}
-	return state
-}
-
-type parkingJSONEntry struct {
+type jsonEntry struct {
 	Key   string
 	Value any
 }
 
-// parkingStateEntries разворачивает сохранённое состояние в ключи JSON: контракт
+// stateEntries разворачивает сохранённое состояние в ключи JSON: контракт
 // проверяется по сериализации, то есть по тому, что реально увидит возобновление.
 // История и бюджет исключены — их ключи (tool_call, max_turns) не относятся к счётчикам.
-func parkingStateEntries(t *testing.T, state core.SessionState) []parkingJSONEntry {
+func stateEntries(t *testing.T, state core.SessionState) []jsonEntry {
 	t.Helper()
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -152,13 +36,13 @@ func parkingStateEntries(t *testing.T, state core.SessionState) []parkingJSONEnt
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("decode stored state: %v", err)
 	}
-	var entries []parkingJSONEntry
+	var entries []jsonEntry
 	var walk func(any)
 	walk = func(value any) {
 		switch typed := value.(type) {
 		case map[string]any:
 			for key, child := range typed {
-				entries = append(entries, parkingJSONEntry{Key: key, Value: child})
+				entries = append(entries, jsonEntry{Key: key, Value: child})
 				walk(child)
 			}
 		case []any:
@@ -175,28 +59,28 @@ func parkingStateEntries(t *testing.T, state core.SessionState) []parkingJSONEnt
 		if key == "history" || key == "budget" {
 			continue
 		}
-		entries = append(entries, parkingJSONEntry{Key: key, Value: value})
+		entries = append(entries, jsonEntry{Key: key, Value: value})
 		walk(value)
 	}
 	return entries
 }
 
-func parkingIsNumber(value any) bool {
+func isJSONNumber(value any) bool {
 	_, ok := value.(float64)
 	return ok
 }
 
-func parkingIsObject(value any) bool {
+func isJSONObject(value any) bool {
 	_, ok := value.(map[string]any)
 	return ok
 }
 
-func parkingIsArray(value any) bool {
+func isJSONArray(value any) bool {
 	_, ok := value.([]any)
 	return ok
 }
 
-func parkingHasEntry(entries []parkingJSONEntry, keyPart string, isType func(any) bool) bool {
+func hasJSONEntry(entries []jsonEntry, keyPart string, isType func(any) bool) bool {
 	for _, entry := range entries {
 		if strings.Contains(entry.Key, keyPart) && isType(entry.Value) {
 			return true
@@ -207,20 +91,20 @@ func parkingHasEntry(entries []parkingJSONEntry, keyPart string, isType func(any
 
 func TestParkingStateInStore(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("Computers are the cheapest.")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("Computers are the cheapest.")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-state", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	interaction := parkingEventOfKind(t, session.Events, core.EventInteraction)
+	interaction := readKind(t, session.Events, core.EventInteraction)
 	if interaction.Interaction == nil {
 		t.Fatal("interaction event carries no questionnaire")
 	}
 
-	state := parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	state := waitParked(t, storage, session.ID, 2*time.Second)
 	if state.Status != "waiting" {
 		t.Errorf("parked status = %q, want %q: pause is a first-class state, not running/completed", state.Status, "waiting")
 	}
@@ -241,19 +125,19 @@ func TestParkingStateInStore(t *testing.T) {
 		t.Errorf("parked session wrote a result record: %+v", records)
 	}
 
-	entries := parkingStateEntries(t, state)
+	entries := stateEntries(t, state)
 	for _, want := range []struct {
 		description string
 		keyPart     string
 		isType      func(any) bool
 	}{
-		{"turn counter", "turn", parkingIsNumber},
-		{"tool call counter", "tool_call", parkingIsNumber},
-		{"accumulated usage", "usage", parkingIsObject},
-		{"active time", "active", parkingIsNumber},
-		{"marketplace list", "marketplace", parkingIsArray},
+		{"turn counter", "turn", isJSONNumber},
+		{"tool call counter", "tool_call", isJSONNumber},
+		{"accumulated usage", "usage", isJSONObject},
+		{"active time", "active", isJSONNumber},
+		{"marketplace list", "marketplace", isJSONArray},
 	} {
-		if !parkingHasEntry(entries, want.keyPart, want.isType) {
+		if !hasJSONEntry(entries, want.keyPart, want.isType) {
 			t.Errorf("parked state has no %s (JSON key containing %q): resumption cannot restore budgets", want.description, want.keyPart)
 		}
 	}
@@ -274,24 +158,24 @@ func TestParkingStateInStore(t *testing.T) {
 func TestParkedSessionReleasesGoroutine(t *testing.T) {
 	const sessions = 8
 	model := &llm.ScriptedClient{}
-	for i := 0; i < sessions; i++ {
-		model.Responses = append(model.Responses, llm.Response{Message: parkingAskUser("ask-1")})
+	for range sessions {
+		model.Responses = append(model.Responses, llm.Response{Message: askUserCall("ask-1")})
 	}
-	service, _ := parkingService(t, model)
+	service, _ := newParkedService(t, model)
 
 	time.Sleep(100 * time.Millisecond)
 	baseline := runtime.NumGoroutine()
 
-	for i := 0; i < sessions; i++ {
+	for i := range sessions {
 		request := StartRequest{FrontID: "cli", UserID: fmt.Sprintf("u-park-goroutine-%d", i), Text: "find a laptop"}
 		session, err := service.Start(context.Background(), request)
 		if err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
-		parkingEventOfKind(t, session.Events, core.EventInteraction)
+		readKind(t, session.Events, core.EventInteraction)
 	}
 
-	if !parkingAwait(5*time.Second, func() bool { return runtime.NumGoroutine() <= baseline+2 }) {
+	if !awaitCondition(5*time.Second, func() bool { return runtime.NumGoroutine() <= baseline+2 }) {
 		t.Fatalf("%d parked sessions hold %d goroutines, baseline was %d: waiting must not keep the loop running",
 			sessions, runtime.NumGoroutine(), baseline)
 	}
@@ -299,21 +183,21 @@ func TestParkedSessionReleasesGoroutine(t *testing.T) {
 
 func TestStartAtParkedSessionSupersedes(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("fresh start done")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("fresh start done")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-supersede", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, parked.Events, core.EventInteraction)
+	readKind(t, parked.Events, core.EventInteraction)
 
 	replacement, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-supersede", Text: "start over"})
 	if err != nil {
 		t.Fatalf("start over a parked session = %v, want success: a parked session is not active", err)
 	}
-	parkingEventOfKind(t, replacement.Events, core.EventCompleted)
+	readKind(t, replacement.Events, core.EventCompleted)
 
 	state, err := storage.LoadState(context.Background(), parked.ID)
 	if err != nil {
@@ -325,20 +209,24 @@ func TestStartAtParkedSessionSupersedes(t *testing.T) {
 	if state.PendingInput != nil {
 		t.Errorf("superseded session keeps pending input: %+v", state.PendingInput)
 	}
+	kinds := drainKinds(t, parked.Events)
+	if len(kinds) == 0 || kinds[len(kinds)-1] != core.EventSuperseded {
+		t.Fatalf("parked stream = %v, want the superseded kind as the last event before the close", kinds)
+	}
 }
 
 func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	const userText = "show me the cheapest options instead"
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("Listed the cheapest options.")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("Listed the cheapest options.")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-decline", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
+	readKind(t, session.Events, core.EventInteraction)
 
 	var reply core.Reply
 	if err := json.Unmarshal([]byte(`{"declined":true,"text":"`+userText+`"}`), &reply); err != nil {
@@ -347,7 +235,7 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
 		t.Fatalf("declined reply rejected: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventCompleted)
+	readKind(t, session.Events, core.EventCompleted)
 	if len(model.Requests) != 2 || model.Requests[1].Turn != 2 {
 		t.Errorf("model requests = %d, resumed turn = %d, want turn 2 continued from the saved counter",
 			len(model.Requests), model.Requests[len(model.Requests)-1].Turn)
@@ -407,49 +295,9 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	}
 }
 
-func TestStalledFrontKeepsSessionOutcome(t *testing.T) {
-	chunks := make([]llm.StreamEvent, 0, 512)
-	for i := 0; i < 512; i++ {
-		chunks = append(chunks, llm.StreamEvent{Kind: core.EventText, Text: "chunk"})
-	}
-	model := &llm.ScriptedClient{
-		Responses: []llm.Response{{Message: parkingAnswer("never delivered")}},
-		Events:    [][]llm.StreamEvent{chunks},
-	}
-	service, storage := parkingService(t, model)
-	service.deps.Loop.EventSendTimeoutMillis = 25
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-stalled", Text: "find a laptop"})
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	// финал пишет результат после статуса: ждём запись, а не промежуточный статус
-	finalized := parkingAwait(10*time.Second, func() bool {
-		return len(storage.SessionRecords()) == 1
-	})
-	if !finalized {
-		state, _ := storage.LoadState(context.Background(), session.ID)
-		t.Fatalf("front stopped reading: session is not finalized after 10s, status = %q", state.Status)
-	}
-	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
-		t.Errorf("session result = %+v, want %q: an unread stream must not decide the outcome", records[0].Result, core.SessionSucceeded)
-	}
-	if state, err := storage.LoadState(context.Background(), session.ID); err != nil || state.Status != string(core.SessionSucceeded) {
-		t.Errorf("stored status after a stalled front = %q (err=%v), want %q", state.Status, err, core.SessionSucceeded)
-	}
-	// слот пользователя освобождается после записи результата — ждём его отдельно
-	released := parkingAwait(10*time.Second, func() bool {
-		_, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-stalled", Text: "again"})
-		return err == nil
-	})
-	if !released {
-		t.Errorf("user slot is not released after a stalled front")
-	}
-}
-
 // Поток закрывает горутина финала, поэтому отправка после закрытия — ошибка, а не паника процесса.
 func TestEventSendAfterStreamClosedFails(t *testing.T) {
-	service, _ := parkingService(t, &llm.ScriptedClient{})
+	service, _ := newParkedService(t, &llm.ScriptedClient{})
 	events := make(chan core.Event, 4)
 	session := &runtimeSession{id: "s-closed", ctx: context.Background(), cancel: func() {}, events: events}
 
@@ -484,19 +332,19 @@ func TestEventSendAfterStreamClosedFails(t *testing.T) {
 
 func TestParkingConcurrentReplyRejected(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("answered once")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("answered once")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-concurrent", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
+	readKind(t, session.Events, core.EventInteraction)
 
 	results := make(chan error, 2)
 	start := make(chan struct{})
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		go func() {
 			<-start
 			results <- service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"})
@@ -506,7 +354,7 @@ func TestParkingConcurrentReplyRejected(t *testing.T) {
 
 	var accepted, rejected int
 	var rejectErr error
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-results; err == nil {
 			accepted++
 		} else {
@@ -520,7 +368,7 @@ func TestParkingConcurrentReplyRejected(t *testing.T) {
 	if !errors.Is(rejectErr, ErrReplyAlreadySubmitted) {
 		t.Errorf("losing reply error = %v, want ErrReplyAlreadySubmitted", rejectErr)
 	}
-	parkingEventOfKind(t, session.Events, core.EventCompleted)
+	readKind(t, session.Events, core.EventCompleted)
 	if len(model.Requests) != 2 {
 		t.Errorf("model calls = %d, want 2: only one loop may resume", len(model.Requests))
 	}
@@ -532,17 +380,17 @@ func TestParkingConcurrentReplyRejected(t *testing.T) {
 func TestParkingReplyAfterExpiryRejected(t *testing.T) {
 	const ttl = 40 * time.Millisecond
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUser("ask-1")},
-		{Message: parkingAnswer("never resumed")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("never resumed")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	service.deps.Loop.ParkingTTLMillis = ttl.Milliseconds()
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-expiry", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
-	parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
 	time.Sleep(3 * ttl)
 
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionExpired) {
@@ -564,27 +412,24 @@ func TestParkingReplyAfterExpiryRejected(t *testing.T) {
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Errorf("expired session wrote a result record: %+v", records)
 	}
-}
-
-func parkingAskUserPair(first, second string) core.Message {
-	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{
-		{Kind: "tool_call", ToolCall: &core.ToolCall{ID: first, Name: "ask_user", Arguments: json.RawMessage(parkingQuestion)}},
-		{Kind: "tool_call", ToolCall: &core.ToolCall{ID: second, Name: "ask_user", Arguments: json.RawMessage(parkingQuestion)}},
-	}}
+	kinds := drainKinds(t, session.Events)
+	if len(kinds) == 0 || kinds[len(kinds)-1] != core.EventExpired {
+		t.Fatalf("parked stream = %v, want the expired kind as the last event before the close", kinds)
+	}
 }
 
 func TestParkingKeepsSinglePendingInput(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: parkingAskUserPair("ask-1", "ask-2")},
-		{Message: parkingAnswer("Answered the only questionnaire.")},
+		{Message: askUserPair("ask-1", "ask-2")},
+		{Message: answerMessage("Answered the only questionnaire.")},
 	}}
-	service, storage := parkingService(t, model)
+	service, storage := newParkedService(t, model)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-two-calls", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
-	state := parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	readKind(t, session.Events, core.EventInteraction)
+	state := waitParked(t, storage, session.ID, 2*time.Second)
 	if state.PendingInput == nil || state.PendingInput.ID != "ask-1" {
 		t.Fatalf("pending input = %+v, want the first call to keep the session parked", state.PendingInput)
 	}
@@ -592,7 +437,7 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventCompleted)
+	readKind(t, session.Events, core.EventCompleted)
 
 	history, err := storage.LoadHistory(context.Background(), session.ID)
 	if err != nil {
@@ -645,8 +490,8 @@ func TestParkingDoesNotSpendActiveTime(t *testing.T) {
 }
 
 func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAnswer("never requested")}}}
-	service, _ := parkingService(t, model)
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("never requested")}}}
+	service, _ := newParkedService(t, model)
 	session := &runtimeSession{
 		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func() {},
 		events:       make(chan core.Event, 8),
@@ -665,15 +510,15 @@ func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
 
 // Парковка — пауза, а не сбой: в логе она видна отдельной записью и без уровня ошибки.
 func TestParkingIsLoggedAsPause(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}}
-	service, _ := parkingService(t, model)
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
+	service, _ := newParkedService(t, model)
 	var logged strings.Builder
 	service.deps.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-log", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
+	readKind(t, session.Events, core.EventInteraction)
 	if !strings.Contains(logged.String(), "session parked") {
 		t.Errorf("parking is not logged as a pause:\n%s", logged.String())
 	}
@@ -683,15 +528,15 @@ func TestParkingIsLoggedAsPause(t *testing.T) {
 }
 
 func TestParkedSessionWithoutProcessIsDetached(t *testing.T) {
-	service, storage := parkingService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}})
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-detached", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
-	parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
 
-	restarted := parkingServiceOver(t, storage, &llm.ScriptedClient{})
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
 	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionDetached) {
 		t.Fatalf("reply without attached front = %v, want ErrSessionDetached", err)
 	}
@@ -706,16 +551,16 @@ func TestParkedSessionWithoutProcessIsDetached(t *testing.T) {
 
 func TestParkedSessionExpiresWithoutProcess(t *testing.T) {
 	const ttl = 40 * time.Millisecond
-	service, storage := parkingService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}})
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
 	service.deps.Loop.ParkingTTLMillis = ttl.Milliseconds()
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-expiry-restart", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
-	parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
 
-	restarted := parkingServiceOver(t, storage, &llm.ScriptedClient{})
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
 	time.Sleep(3 * ttl)
 	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionExpired) {
 		t.Errorf("reply after expiry without attached front = %v, want ErrSessionExpired", err)
@@ -733,15 +578,15 @@ func TestParkedSessionExpiresWithoutProcess(t *testing.T) {
 }
 
 func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
-	service, storage := parkingService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: parkingAskUser("ask-1")}}})
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-stop-restart", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	parkingEventOfKind(t, session.Events, core.EventInteraction)
-	parkingWaitParked(t, storage, session.ID, 2*time.Second)
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
 
-	restarted := parkingServiceOver(t, storage, &llm.ScriptedClient{})
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
 	if err := restarted.Stop(context.Background(), session.ID); err != nil {
 		t.Fatalf("stop without attached front: %v", err)
 	}
@@ -755,4 +600,63 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	if state.PendingInput != nil {
 		t.Errorf("cancelled detached pause keeps pending input: %+v", state.PendingInput)
 	}
+}
+
+func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := &failWaitingStore{Memory: testMemoryStore()}
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	failed := readKind(t, session.Events, core.EventFailed)
+	if !strings.Contains(failed.Error, "save waiting state failed") {
+		t.Fatalf("failed event error = %q, want the park write reason", failed.Error)
+	}
+	if failed.Result.Turns != 1 {
+		t.Fatalf("turns = %d, want the turn to end on the park write failure", failed.Result.Turns)
+	}
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
+	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "retry"}); err != nil {
+		t.Fatalf("user slot is not released after a failed park: %v", err)
+	}
+}
+
+func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+	}}
+	service := newTestService(t, model, provider, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u41", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	runtime.mu.Lock()
+	phase, pending := runtime.phase, runtime.state.PendingInput
+	runtime.mu.Unlock()
+	if phase != phasePaused || pending == nil {
+		t.Fatalf("session is not waiting for a reply: phase=%s pending=%+v", phase, pending)
+	}
+	if err := service.Stop(context.Background(), session.ID); err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventCancelled)
+	assertTerminalNotWaiting(t, runtime, storage, core.SessionCancelled)
 }
