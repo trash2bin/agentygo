@@ -2,3 +2,7 @@
 
 # cloned library docs, tracking TBD
 vendor-refs/
+
+# локальный кеш гейта
+.cache/
+cover.out

@@ -70,7 +70,11 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 				callOrder = append(callOrder, delta.OutputIndex)
 			}
 			call.Arguments = append(call.Arguments, delta.Delta...)
-			if err := emit(llm.StreamEvent{Kind: core.EventToolArgsDelta, Text: delta.Delta, ToolCall: &core.ToolCall{ID: call.ID, Name: call.Name}}); err != nil {
+			if err := emit(llm.StreamEvent{
+				Kind:     core.EventToolArgsDelta,
+				Text:     delta.Delta,
+				ToolCall: &core.ToolCall{ID: call.ID, Name: call.Name},
+			}); err != nil {
 				return llm.Response{}, err
 			}
 		case "response.function_call_arguments.done":

@@ -34,10 +34,19 @@ type Router struct {
 	// affinity: последняя успешная цель (провайдер×модель) каждой сессии;
 	// запись обновляется только на успехе, состояние в памяти процесса.
 	affinity map[string]affinityValue
-	now      func() time.Time
+	// affinityRev: номер последней записи прилипания — метка ревизии для
+	// проверки «запись не перезаписали», пока мы её выселяли.
+	affinityRev uint64
+	now         func() time.Time
 }
 
-func NewRouter(registry Registry, clients map[string]Client, usage store.UsageSink, metrics meter.Meter, logger *slog.Logger) (*Router, error) {
+func NewRouter(
+	registry Registry,
+	clients map[string]Client,
+	usage store.UsageSink,
+	metrics meter.Meter,
+	logger *slog.Logger,
+) (*Router, error) {
 	if err := registry.Validate(); err != nil {
 		return nil, err
 	}

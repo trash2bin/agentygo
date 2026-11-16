@@ -11,10 +11,7 @@ func newRateLimiters(providers map[string]ProviderSpec) map[string]*rate.Limiter
 		if provider.RatePerSecond <= 0 {
 			continue
 		}
-		burst := provider.Burst
-		if burst < 1 {
-			burst = 1
-		}
+		burst := max(provider.Burst, 1)
 		limiters[name] = rate.NewLimiter(rate.Limit(provider.RatePerSecond), burst)
 	}
 	return limiters

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -185,8 +186,6 @@ func copyCounts(counts map[string]int) map[string]int {
 		return nil
 	}
 	cloned := make(map[string]int, len(counts))
-	for name, count := range counts {
-		cloned[name] = count
-	}
+	maps.Copy(cloned, counts)
 	return cloned
 }

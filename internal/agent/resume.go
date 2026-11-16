@@ -140,7 +140,10 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 	} else if encoded, err := json.Marshal(reply); err == nil {
 		result.Output = encoded
 	}
-	if err := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &result}}}); err != nil {
+	if err := s.appendMessage(session, core.Message{
+		Role:  core.RoleTool,
+		Parts: []core.Part{{Kind: "tool_result", ToolResult: &result}},
+	}); err != nil {
 		return err
 	}
 	if declined && reply.Text != "" {

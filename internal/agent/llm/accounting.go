@@ -57,8 +57,8 @@ func (r *Router) recordAttempt(
 	target planTarget,
 	attempt,
 	attemptNumber int,
-	out attemptOutcome) (core.Usage, error) {
-
+	out attemptOutcome,
+) (core.Usage, error) {
 	usage := out.response.Usage
 	usage.Provider = target.provider
 	usage.Model = target.model.ID

@@ -1,0 +1,98 @@
+# Гейт проекта: те же шаги, что и локально в scripts/check.sh.
+# Версии тулов живут в scripts/check.sh (он сам их доставляет), здесь только образ линтера.
+stages:
+  - lint
+  - test
+
+variables:
+  # держится в паре с GOLANGCI в scripts/check.sh
+  GOLANGCI_IMAGE: golangci/golangci-lint:v2.14.0
+  GOFLAGS: -trimpath
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+default:
+  image: golang:1.27.4
+  # новый коммит отменяет прогон предыдущего
+  interruptible: true
+  cache:
+    key:
+      files:
+        - go.sum
+        # версии инструментов меняются здесь, а не в yaml — кеш обязан сброситься
+        - scripts/check.sh
+    paths:
+      - .cache/gopath
+      - .cache/go-build
+  before_script:
+    - export GOPATH="$CI_PROJECT_DIR/.cache/gopath"
+    - export GOCACHE="$CI_PROJECT_DIR/.cache/go-build"
+    - export PATH="$GOPATH/bin:$PATH"
+
+fmt:
+  stage: lint
+  script:
+    - ./scripts/check.sh fmt
+
+static:
+  stage: lint
+  script:
+    - CHECK_SKIP=golangci-lint ./scripts/check.sh lint
+
+golangci-lint:
+  stage: lint
+  image:
+    name: $GOLANGCI_IMAGE
+    entrypoint: [""]
+  before_script: []
+  variables:
+    GOLANGCI_LINT_CACHE: $CI_PROJECT_DIR/.cache/golangci-lint
+    GOMODCACHE: $CI_PROJECT_DIR/.cache/gomod
+  cache:
+    key:
+      prefix: golangci
+      files:
+        - go.sum
+    paths:
+      - .cache/golangci-lint
+      - .cache/gomod
+  script:
+    - golangci-lint run --timeout 5m
+
+# уязвимость в stdlib появляется без коммитов, поэтому блокирует только ночной прогон
+govulncheck:
+  stage: lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: on_success
+      allow_failure: true
+  script:
+    - ./scripts/check.sh vuln
+
+test:
+  stage: test
+  timeout: 15m
+  script:
+    - CHECK_TEST_FLAGS=-coverprofile=cover.out ./scripts/check.sh test
+    - go tool cover -func=cover.out | tail -1
+  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - cover.out
+
+# порядок тестов в blocking-прогоне фиксирован; зависимость от порядка ищет ночной прогон
+test-shuffle:
+  stage: test
+  timeout: 20m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - CHECK_TEST_FLAGS='-shuffle=on -count=3' ./scripts/check.sh test

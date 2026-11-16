@@ -19,6 +19,7 @@ type affinityValue struct {
 	provider string
 	model    string
 	updated  time.Time
+	rev      uint64
 }
 
 // affinityTTL ограничивает жизнь записи прилипания: активная сессия
@@ -92,11 +93,8 @@ func (r *Router) applyAffinity(session string, targets []planTarget) []planTarge
 		r.mu.Lock()
 		// повторная проверка под write-локом: параллельный setAffinity мог
 		// обновить запись между чтением и удалением — удаляем только если
-		// это всё ещё та же просроченная запись
-		// повторная проверка под write-локом: параллельный setAffinity мог
-		// обновить запись между чтением и удалением — удаляем только если
-		// это всё ещё та же просроченная запись
-		if current, ok := r.affinity[session]; ok && current.updated == stick.updated && r.now().Sub(current.updated) > affinityTTL {
+		// ревизия та же, что мы читали
+		if current, ok := r.affinity[session]; ok && current.rev == stick.rev && r.now().Sub(current.updated) > affinityTTL {
 			delete(r.affinity, session)
 		}
 		r.mu.Unlock()
@@ -132,7 +130,8 @@ func (r *Router) setAffinity(session string, target planTarget) {
 			delete(r.affinity, id)
 		}
 	}
-	r.affinity[session] = affinityValue{provider: target.provider, model: target.model.ID, updated: now}
+	r.affinityRev++
+	r.affinity[session] = affinityValue{provider: target.provider, model: target.model.ID, updated: now, rev: r.affinityRev}
 	r.mu.Unlock()
 }
 

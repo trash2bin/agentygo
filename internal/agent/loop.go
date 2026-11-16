@@ -19,7 +19,10 @@ import (
 func (s *Service) run(session *runtimeSession, initialText string) {
 	s.execute(session, func() error {
 		if s.deps.Loop.SystemPrompt != "" {
-			if err := s.appendMessage(session, core.Message{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}}}); err != nil {
+			if err := s.appendMessage(session, core.Message{
+				Role:  core.RoleSystem,
+				Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}},
+			}); err != nil {
 				return err
 			}
 		}
@@ -99,7 +102,10 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 				return "", err
 			}
 			if s.deps.Loop.WrapUpPrompt != "" {
-				if err := s.appendMessage(session, core.Message{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.WrapUpPrompt}}}); err != nil {
+				if err := s.appendMessage(session, core.Message{
+					Role:  core.RoleSystem,
+					Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.WrapUpPrompt}},
+				}); err != nil {
 					return "", err
 				}
 			}
@@ -120,7 +126,12 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			Final:          finalCall,
 		}
 		response, err := s.deps.LLM.Stream(session.ctx, request, func(chunk llm.StreamEvent) error {
-			return s.emit(session, core.Event{Kind: chunk.Kind, Text: chunk.Text, ToolCallID: toolCallID(chunk.ToolCall), ToolName: toolName(chunk.ToolCall)})
+			return s.emit(session, core.Event{
+				Kind:       chunk.Kind,
+				Text:       chunk.Text,
+				ToolCallID: toolCallID(chunk.ToolCall),
+				ToolName:   toolName(chunk.ToolCall),
+			})
 		})
 		addUsage(&session.usage, response.Usage)
 		if err != nil {
@@ -136,7 +147,10 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		if finalCall {
 			for _, call := range calls {
 				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolUnavailableFinal()}
-				if appendErr := s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}}}); appendErr != nil {
+				if appendErr := s.appendMessage(session, core.Message{
+					Role:  core.RoleTool,
+					Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}},
+				}); appendErr != nil {
 					return "", appendErr
 				}
 			}
@@ -257,26 +271,28 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 	// хук вызывается параллельно, поэтому ошибка отправки фиксируется под мьютексом
 	var hookMu sync.Mutex
 	var hookErr error
-	executed := session.toolSet.ExecuteAllWithHook(session.ctx, eligible, s.deps.Loop.MaxToolParallelism, func(index int, result core.ToolResult, duration time.Duration) {
-		_ = s.deps.UsageSink.AppendToolUsage(context.Background(), store.ToolUsageRecord{
-			At: time.Now(), SessionID: session.id, ToolName: eligible[index].Name,
-			DurationMS: duration.Milliseconds(), Succeeded: result.Error == "",
-		})
-		s.deps.Meter.Add("tool_calls", 1)
-		kind := core.EventToolFinished
-		text := ""
-		if result.Error != "" {
-			kind = core.EventWarning
-			text = result.Error
-		}
-		if err := s.emit(session, core.Event{Kind: kind, ToolCallID: result.CallID, ToolName: result.Name, Text: text}); err != nil {
-			hookMu.Lock()
-			if hookErr == nil {
-				hookErr = err
+	executed := session.toolSet.ExecuteAllWithHook(
+		session.ctx, eligible, s.deps.Loop.MaxToolParallelism,
+		func(index int, result core.ToolResult, duration time.Duration) {
+			_ = s.deps.UsageSink.AppendToolUsage(context.Background(), store.ToolUsageRecord{
+				At: time.Now(), SessionID: session.id, ToolName: eligible[index].Name,
+				DurationMS: duration.Milliseconds(), Succeeded: result.Error == "",
+			})
+			s.deps.Meter.Add("tool_calls", 1)
+			kind := core.EventToolFinished
+			text := ""
+			if result.Error != "" {
+				kind = core.EventWarning
+				text = result.Error
 			}
-			hookMu.Unlock()
-		}
-	})
+			if err := s.emit(session, core.Event{Kind: kind, ToolCallID: result.CallID, ToolName: result.Name, Text: text}); err != nil {
+				hookMu.Lock()
+				if hookErr == nil {
+					hookErr = err
+				}
+				hookMu.Unlock()
+			}
+		})
 	for i, result := range executed {
 		results[indices[i]] = result
 	}
@@ -395,7 +411,9 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 		if err := s.persistDetached(session); err != nil {
 			s.deps.Logger.Error("save final session state", "session_id", session.id, "error", err)
 		}
-		if err := s.deps.SessionSink.AppendSession(context.Background(), store.SessionRecord{ID: session.id, UserID: session.userID, Result: result}); err != nil {
+		if err := s.deps.SessionSink.AppendSession(context.Background(), store.SessionRecord{
+			ID: session.id, UserID: session.userID, Result: result,
+		}); err != nil {
 			s.deps.Logger.Error("write session result", "session_id", session.id, "error", err)
 		}
 		finalEvent := core.Event{SessionID: session.id, Kind: core.EventCompleted, Result: &result}

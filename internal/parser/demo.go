@@ -14,7 +14,8 @@ func (DemoClient) Discover(_ context.Context, _ []string) ([]core.ToolDef, error
 	return []core.ToolDef{{
 		Name:        "search_market",
 		Description: "Search marketplace listings for a product query.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false}`),
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1}},` +
+			`"required":["query"],"additionalProperties":false}`),
 	}}, nil
 }
 

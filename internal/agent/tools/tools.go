@@ -51,7 +51,7 @@ func NewRegistry() *Registry {
 // SchemaOf строит JSON Schema аргументов In рефлексией: без $ref/$defs, чужие поля запрещены.
 func SchemaOf[In any]() (json.RawMessage, error) {
 	reflector := &invopop.Reflector{DoNotReference: true, Anonymous: true}
-	schema := reflector.ReflectFromType(reflect.TypeOf((*In)(nil)).Elem())
+	schema := reflector.ReflectFromType(reflect.TypeFor[In]())
 	raw, err := json.Marshal(schema)
 	if err != nil {
 		return nil, err
@@ -228,8 +228,7 @@ func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) e
 		return fmt.Errorf("%s: %w", prompts.ToolArgsInvalidJson(argsSnippet(arguments)), err)
 	}
 	if err := compiled.Validate(input); err != nil {
-		var validation *jsonschema.ValidationError
-		if errors.As(err, &validation) {
+		if validation, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
 			return errors.New(validation.GoString())
 		}
 		return err
@@ -248,7 +247,12 @@ func (r *Registry) ExecuteAll(ctx context.Context, calls []core.ToolCall, parall
 	return r.ExecuteAllWithHook(ctx, calls, parallelism, nil)
 }
 
-func (r *Registry) ExecuteAllWithHook(ctx context.Context, calls []core.ToolCall, parallelism int, completed func(int, core.ToolResult, time.Duration)) []core.ToolResult {
+func (r *Registry) ExecuteAllWithHook(
+	ctx context.Context,
+	calls []core.ToolCall,
+	parallelism int,
+	completed func(int, core.ToolResult, time.Duration),
+) []core.ToolResult {
 	results := make([]core.ToolResult, len(calls))
 	if parallelism < 1 {
 		parallelism = 1

@@ -35,7 +35,7 @@ type Capabilities struct {
 	Streaming      bool                 `json:"streaming"`
 	ToolCalling    bool                 `json:"tool_calling"`
 	ThinkingLevels []core.ThinkingLevel `json:"thinking_levels"`
-	Thinking       ThinkingSpec         `json:"thinking,omitempty"`
+	Thinking       ThinkingSpec         `json:"thinking"`
 }
 
 // ThinkingSpec — объявление thinking-параметра модели: «уровень → значение», ровно один режим из двух.
@@ -81,7 +81,7 @@ func LoadRegistry(path string) (Registry, error) {
 	if err != nil {
 		return Registry{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	return DecodeRegistry(file)
 }
 
@@ -267,11 +267,16 @@ func validateThinking(capabilities Capabilities) error {
 }
 
 func knownThinkingLevel(level core.ThinkingLevel) bool {
-	return slices.Contains([]core.ThinkingLevel{core.ThinkingMinimal, core.ThinkingLow, core.ThinkingMedium, core.ThinkingHigh, core.ThinkingMax}, level)
+	return slices.Contains([]core.ThinkingLevel{
+		core.ThinkingMinimal, core.ThinkingLow, core.ThinkingMedium, core.ThinkingHigh, core.ThinkingMax,
+	}, level)
 }
 
 func validatePrices(pricing Pricing) error {
-	values := []float64{pricing.InputPerMillion, pricing.OutputPerMillion, pricing.CacheReadPerMillion, pricing.CacheWritePerMillion, pricing.ReasoningPerMillion}
+	values := []float64{
+		pricing.InputPerMillion, pricing.OutputPerMillion, pricing.CacheReadPerMillion,
+		pricing.CacheWritePerMillion, pricing.ReasoningPerMillion,
+	}
 	for _, value := range values {
 		if value < 0 {
 			return errors.New("prices cannot be negative")

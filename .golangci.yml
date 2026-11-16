@@ -1,0 +1,36 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    # Объявления и вызовы шире 140 символов: gofmt строки не переносит, длину держит линтер.
+    # Тесты исключены — таблицы и литералы фикстур там длиннее кода.
+    - lll
+    # Ратчет на разрастание функций: порог ниже сегодняшнего максимума только у трёх
+    # функций-техдолга, они перечислены в исключениях.
+    - funlen
+  settings:
+    lll:
+      line-length: 140
+      tab-width: 1
+    funlen:
+      lines: 100
+      statements: 80
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - lll
+          - funlen
+      - path: cmd/agentd/main\.go
+        linters:
+          - funlen
+        text: "Function 'wire'"
+      - path: internal/agent/llm/openai/client\.go
+        linters:
+          - funlen
+        text: "Function 'Stream'"
+      - path: internal/agent/loop\.go
+        linters:
+          - funlen
+        text: "Function 'runLoop'"

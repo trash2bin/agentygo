@@ -31,7 +31,13 @@ func NewCachedProvider(client Client, toolCache cache.Cache, ttl time.Duration) 
 	return NewCachedProviderWithRetry(client, toolCache, ttl, 3, 30*time.Second)
 }
 
-func NewCachedProviderWithRetry(client Client, toolCache cache.Cache, ttl time.Duration, retries int, timeout time.Duration) (*CachedProvider, error) {
+func NewCachedProviderWithRetry(
+	client Client,
+	toolCache cache.Cache,
+	ttl time.Duration,
+	retries int,
+	timeout time.Duration,
+) (*CachedProvider, error) {
 	if client == nil || toolCache == nil {
 		return nil, fmt.Errorf("parser client and cache are required")
 	}

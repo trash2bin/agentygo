@@ -80,8 +80,8 @@ func (r *Router) callProvider(
 	ctx context.Context,
 	target planTarget,
 	request Request,
-	emit func(StreamEvent) error) attemptOutcome {
-
+	emit func(StreamEvent) error,
+) attemptOutcome {
 	attemptRequest := r.attemptRequest(target, request)
 	if target.model.ID != request.Model {
 		r.logger.Info("LLM request served by fallback model",

@@ -91,7 +91,8 @@ type runtimeSession struct {
 }
 
 func NewService(deps Dependencies) (*Service, error) {
-	if deps.LLM == nil || deps.ToolProvider == nil || deps.Sessions == nil || deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil || deps.Guard == nil {
+	if deps.LLM == nil || deps.ToolProvider == nil || deps.Sessions == nil ||
+		deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil || deps.Guard == nil {
 		return nil, errors.New("agent dependencies are incomplete")
 	}
 	if deps.Meter == nil {
@@ -124,7 +125,12 @@ func NewService(deps Dependencies) (*Service, error) {
 	if deps.Loop.StateWriteTimeoutMillis < 1 {
 		deps.Loop.StateWriteTimeoutMillis = 5000
 	}
-	return &Service{deps: deps, fronts: make(map[string]FrontCapabilities), sessions: make(map[string]*runtimeSession), byUser: make(map[string]string)}, nil
+	return &Service{
+		deps:     deps,
+		fronts:   make(map[string]FrontCapabilities),
+		sessions: make(map[string]*runtimeSession),
+		byUser:   make(map[string]string),
+	}, nil
 }
 
 func (s *Service) RegisterFront(id string, capabilities FrontCapabilities) error {
@@ -208,7 +214,11 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 	if budget.MaxTurns < 1 || budget.Model == "" {
 		return errors.New("resolved budget is incomplete")
 	}
-	s.deps.Logger.Info("session budget resolved", "session_id", session.id, "user_id", session.userID, "model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking, "max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD, "max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
+	s.deps.Logger.Info("session budget resolved",
+		"session_id", session.id, "user_id", session.userID,
+		"model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking,
+		"max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD,
+		"max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
 	session.budget = budget
 	session.state = core.SessionState{
 		ID:           session.id,

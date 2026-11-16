@@ -130,7 +130,13 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	if err != nil {
 		return nil, err
 	}
-	parserProvider, err := parser.NewCachedProviderWithRetry(parser.DemoClient{}, toolCache, time.Duration(runtime.ToolCacheTTLMS)*time.Millisecond, runtime.ParserRetries, time.Duration(runtime.ParserTimeoutMS)*time.Millisecond)
+	parserProvider, err := parser.NewCachedProviderWithRetry(
+		parser.DemoClient{},
+		toolCache,
+		time.Duration(runtime.ToolCacheTTLMS)*time.Millisecond,
+		runtime.ParserRetries,
+		time.Duration(runtime.ParserTimeoutMS)*time.Millisecond,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +191,16 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 		Guard:        guard,
 		Meter:        metrics,
 		Logger:       logger,
-		Loop:         agent.LoopConfig{ExtraTurns: runtime.ExtraTurns, MaxToolParallelism: runtime.MaxToolParallelism, ToolRatePerSecond: runtime.ToolRatePerSecond, ToolRateBurst: runtime.ToolRateBurst, EventSendTimeoutMillis: runtime.EventSendTimeoutMS, ParkingTTLMillis: runtime.ParkingTTLMS, SystemPrompt: systemPrompt, WrapUpPrompt: wrapUpPrompt},
+		Loop: agent.LoopConfig{
+			ExtraTurns:             runtime.ExtraTurns,
+			MaxToolParallelism:     runtime.MaxToolParallelism,
+			ToolRatePerSecond:      runtime.ToolRatePerSecond,
+			ToolRateBurst:          runtime.ToolRateBurst,
+			EventSendTimeoutMillis: runtime.EventSendTimeoutMS,
+			ParkingTTLMillis:       runtime.ParkingTTLMS,
+			SystemPrompt:           systemPrompt,
+			WrapUpPrompt:           wrapUpPrompt,
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -212,7 +227,7 @@ func (a *application) run(input io.Reader, output io.Writer) error {
 	finished := make(chan string, 1)
 	print := func(format string, args ...any) {
 		a.outputMu.Lock()
-		fmt.Fprintf(output, format, args...)
+		_, _ = fmt.Fprintf(output, format, args...)
 		a.outputMu.Unlock()
 	}
 	print("Market agent. Enter a request; use :stop, :quit.\n> ")
@@ -256,7 +271,12 @@ func (a *application) run(input io.Reader, output io.Writer) error {
 				print("> ")
 				continue
 			}
-			session, err := a.api.Start(context.Background(), agent.StartRequest{FrontID: "cli", UserID: a.userID, Text: line, Marketplaces: a.marketplaces})
+			session, err := a.api.Start(context.Background(), agent.StartRequest{
+				FrontID:      "cli",
+				UserID:       a.userID,
+				Text:         line,
+				Marketplaces: a.marketplaces,
+			})
 			if err != nil {
 				print("Could not start session: %v\n> ", err)
 				continue
@@ -315,46 +335,64 @@ func discardRestOfLine(r *bufio.Reader) error {
 	}
 }
 
+// completedFormat — формат итоговой строки турна: разложен рядом с константами, потому что целиком не влезает в строку.
+const completedFormat = "\n[completed] status=%s turns=%d cost=$%.6f tools=%d input_tokens=%d" +
+	" output_tokens=%d reasoning_tokens=%d cache_read_tokens=%d cache_write_tokens=%d\n"
+
 func (a *application) printEvents(session *cliSession, output io.Writer, finished chan<- string) {
 	defer func() { finished <- session.api.ID }()
 	for event := range session.api.Events {
 		a.outputMu.Lock()
 		switch event.Kind {
 		case core.EventText:
-			fmt.Fprint(output, event.Text)
+			_, _ = fmt.Fprint(output, event.Text)
 		case core.EventThinking:
-			fmt.Fprintf(output, "\n[thinking] %s\n", event.Text)
+			_, _ = fmt.Fprintf(output, "\n[thinking] %s\n", event.Text)
 		case core.EventStatus, core.EventWarning, core.EventBudget:
-			fmt.Fprintf(output, "\n[%s] %s\n", event.Kind, event.Text)
+			_, _ = fmt.Fprintf(output, "\n[%s] %s\n", event.Kind, event.Text)
 		case core.EventToolStarted:
-			fmt.Fprintf(output, "\n[tool started] %s\n", event.ToolName)
+			_, _ = fmt.Fprintf(output, "\n[tool started] %s\n", event.ToolName)
 		case core.EventToolFinished:
-			fmt.Fprintf(output, "[tool finished] %s\n", event.ToolName)
+			_, _ = fmt.Fprintf(output, "[tool finished] %s\n", event.ToolName)
 		case core.EventInteraction:
 			a.printInteraction(output, event.Interaction)
 			session.paused.Store(true)
 		case core.EventCompleted:
-			fmt.Fprintf(output, "\n[completed] status=%s turns=%d cost=$%.6f tools=%d input_tokens=%d output_tokens=%d reasoning_tokens=%d cache_read_tokens=%d cache_write_tokens=%d\n", event.Result.Status, event.Result.Turns, event.Result.CostUSD, event.Result.ToolCalls, event.Result.InputTokens, event.Result.OutputTokens, event.Result.ReasoningTokens, event.Result.CacheReadTokens, event.Result.CacheWriteTokens)
+			_, _ = fmt.Fprintf(output, completedFormat,
+				event.Result.Status, event.Result.Turns, event.Result.CostUSD, event.Result.ToolCalls,
+				event.Result.InputTokens, event.Result.OutputTokens, event.Result.ReasoningTokens,
+				event.Result.CacheReadTokens, event.Result.CacheWriteTokens)
 		case core.EventFailed:
-			fmt.Fprintf(output, "\n[failed] %s\n", event.Error)
+			_, _ = fmt.Fprintf(output, "\n[failed] %s\n", event.Error)
 		case core.EventCancelled:
-			fmt.Fprintln(output, "\n[cancelled]")
+			_, _ = fmt.Fprintln(output, "\n[cancelled]")
 		case core.EventSuperseded, core.EventExpired:
-			fmt.Fprintf(output, "\n[%s]\n", event.Kind)
+			_, _ = fmt.Fprintf(output, "\n[%s]\n", event.Kind)
 		}
 		a.outputMu.Unlock()
 	}
 }
 
 func (a *application) printInteraction(output io.Writer, interaction *core.Interaction) {
-	fmt.Fprintf(output, "\n%s\n", interaction.Title)
+	_, _ = fmt.Fprintf(output, "\n%s\n", interaction.Title)
 	for i, question := range interaction.Questions {
-		fmt.Fprintf(output, "%d. %s\n", i+1, question.Title)
+		_, _ = fmt.Fprintf(output, "%d. %s\n", i+1, question.Title)
 		for _, option := range question.Options {
-			fmt.Fprintf(output, "  - %s: %s\n", option.ID, option.Label)
+			_, _ = fmt.Fprintf(output, "  - %s: %s\n", option.ID, option.Label)
 		}
 	}
-	fmt.Fprintln(output, "Type your reply and press Enter.")
+	_, _ = fmt.Fprintln(output, "Type your reply and press Enter.")
+}
+
+func toolCallMessage(id, name, arguments string) core.Message {
+	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{
+		Kind:     "tool_call",
+		ToolCall: &core.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(arguments)},
+	}}}
+}
+
+func textMessage(text string) core.Message {
+	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: text}}}
 }
 
 func demoLLM() llm.Client {
@@ -367,9 +405,10 @@ func demoLLM() llm.Client {
 	}
 	return &llm.ScriptedClient{
 		Responses: []llm.Response{
-			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"title":"Clarification","questions":[{"id":"category","kind":"text","title":"Which product are you looking for?","required":true}]}`)}}}}},
-			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "search-1", Name: "search_market", Arguments: json.RawMessage(`{"query":"demo product"}`)}}}}},
-			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "The demo catalog returned a sample listing for 42 USD."}}}},
+			{Message: toolCallMessage("ask-1", "ask_user", `{"title":"Clarification","questions":[`+
+				`{"id":"category","kind":"text","title":"Which product are you looking for?","required":true}]}`)},
+			{Message: toolCallMessage("search-1", "search_market", `{"query":"demo product"}`)},
+			{Message: textMessage("The demo catalog returned a sample listing for 42 USD.")},
 		},
 		Events: [][]llm.StreamEvent{
 			{},

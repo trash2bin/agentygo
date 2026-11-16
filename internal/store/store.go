@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sync"
 	"time"
@@ -200,7 +201,8 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return core.Budget{}, err
 	}
-	if budget.MaxTurns < 1 || budget.MaxToolCalls < 0 || budget.MaxCostUSD < 0 || budget.MaxDurationMillis < 1 || budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
+	if budget.MaxTurns < 1 || budget.MaxToolCalls < 0 || budget.MaxCostUSD < 0 || budget.MaxDurationMillis < 1 ||
+		budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
 		return core.Budget{}, errors.New("default budget is incomplete")
 	}
 	return budget, nil
@@ -212,9 +214,7 @@ func cloneState(state core.SessionState) core.SessionState {
 	state.Marketplaces = append([]string{}, state.Marketplaces...)
 	if state.ToolCounts != nil {
 		counts := make(map[string]int, len(state.ToolCounts))
-		for name, count := range state.ToolCounts {
-			counts[name] = count
-		}
+		maps.Copy(counts, state.ToolCounts)
 		state.ToolCounts = counts
 	}
 	if state.PendingInput != nil {
