@@ -143,7 +143,14 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	memoryStore := store.NewMemory(budget)
 	var modelClient llm.Client
 	if demo {
-		modelClient, err = llm.NewRouter(registry, map[string]llm.Client{"nvidia": demoLLM(), "polza": demoLLM()}, memoryStore, metrics, logger)
+		// демо сквозное: один скрипт на всех провайдеров и без rate limit —
+		// фолбэк не переигрывает сценарий с начала и не упирается в лимит
+		scripted := demoLLM()
+		for name, provider := range registry.Providers {
+			provider.RatePerSecond = 0
+			registry.Providers[name] = provider
+		}
+		modelClient, err = llm.NewRouter(registry, map[string]llm.Client{"nvidia": scripted, "polza": scripted}, memoryStore, metrics, logger)
 		if err != nil {
 			return nil, err
 		}

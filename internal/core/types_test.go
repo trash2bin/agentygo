@@ -61,6 +61,19 @@ func TestSessionStateValidateRejectsInconsistentState(t *testing.T) {
 	}
 }
 
+// Дубликат идентификатора вызова в истории: результат закрывает ровно один
+// вызов, и новый вызов с тем же id остаётся открытым — пауза валидна.
+func TestSessionStateValidateAcceptsDuplicateCallID(t *testing.T) {
+	state := waitingState()
+	state.History = append(state.History,
+		Message{Role: RoleTool, Parts: []Part{{Kind: "tool_result", ToolResult: &ToolResult{CallID: "ask-1"}}}},
+		Message{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{}`)}}}},
+	)
+	if err := state.Validate(); err != nil {
+		t.Fatalf("history with a repeated call id rejected: %v", err)
+	}
+}
+
 func TestSessionStateValidateRejectsIncompletePause(t *testing.T) {
 	tests := []struct {
 		name     string

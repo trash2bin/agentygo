@@ -348,6 +348,31 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 	}
 }
 
+// Дубликат call id после возобновления (демо-провайдеры делят скрипт):
+// повторный опросник паркуется снова, а не роняет сессию проверкой висящих вызовов.
+func TestReparkOnDuplicateCallIDDoesNotFailSession(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("Found a sample listing for 42 USD.")},
+	}}
+	service, _ := newParkedService(t, model)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-repark-dup", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}
+	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+		t.Fatalf("first reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+		t.Fatalf("second reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventCompleted)
+}
+
 func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()

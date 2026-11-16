@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 type Role string
@@ -245,23 +246,20 @@ func (state SessionState) Validate() error {
 	return nil
 }
 
-// OpenToolCalls возвращает вызовы истории без парного результата: закрыть их
-// обязан тот, кто продолжает историю, поэтому открытым остаётся только вызов,
-// который закроется при возобновлении.
+// OpenToolCalls возвращает вызовы истории без парного результата: каждый
+// результат закрывает ровно один вызов с тем же идентификатором (FIFO),
+// поэтому дубликат id в истории не закрывает вызовы пачкой.
 func OpenToolCalls(history []Message) []string {
-	closed := make(map[string]bool)
-	for _, message := range history {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil {
-				closed[part.ToolResult.CallID] = true
-			}
-		}
-	}
 	var open []string
 	for _, message := range history {
 		for _, part := range message.Parts {
-			if part.ToolCall != nil && !closed[part.ToolCall.ID] {
+			if part.ToolCall != nil {
 				open = append(open, part.ToolCall.ID)
+			}
+			if part.ToolResult != nil {
+				if index := slices.Index(open, part.ToolResult.CallID); index >= 0 {
+					open = append(open[:index], open[index+1:]...)
+				}
 			}
 		}
 	}
