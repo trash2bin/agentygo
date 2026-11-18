@@ -29,6 +29,9 @@ type ModelSpec struct {
 	Provider     string       `json:"provider"`
 	Capabilities Capabilities `json:"capabilities"`
 	Pricing      Pricing      `json:"pricing"`
+	// CacheTTL: сколько провайдер держит prefix cache модели; предел
+	// межрепличного прилипания. Пусто — держится только внутри прогона.
+	CacheTTL string `json:"cache_ttl,omitempty"`
 }
 
 type Capabilities struct {
@@ -38,7 +41,7 @@ type Capabilities struct {
 	Thinking       ThinkingSpec         `json:"thinking"`
 }
 
-// ThinkingSpec — объявление thinking-параметра модели: «уровень → значение», ровно один режим из двух.
+// объявление thinking-параметра модели: «уровень → значение», ровно один режим из двух.
 type ThinkingSpec struct {
 	Budget map[core.ThinkingLevel]int    `json:"budget,omitempty"`
 	Effort map[core.ThinkingLevel]string `json:"effort,omitempty"`
@@ -184,6 +187,9 @@ func (r Registry) Validate() error {
 		if err := validateThinking(model.Capabilities); err != nil {
 			return fmt.Errorf("model %q: %w", id, err)
 		}
+		if err := validateCacheTTL(model.CacheTTL); err != nil {
+			return fmt.Errorf("model %q: %w", id, err)
+		}
 	}
 	for name, provider := range r.Providers {
 		if name == "" || provider.Name != name || provider.Pool != "free" && provider.Pool != "paid" {
@@ -214,6 +220,37 @@ func (r Registry) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validateCacheTTL(value string) error {
+	if value == "" {
+		return nil
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("cache_ttl: %w", err)
+	}
+	if ttl <= 0 {
+		return fmt.Errorf("cache_ttl must be positive, got %q", value)
+	}
+	return nil
+}
+
+// разбирает объявленные сроки prefix cache один раз на старте: на
+// планировании нужен только поиск по модели, ошибок разбора там быть не может.
+func (r Registry) cacheTTLs() (map[string]time.Duration, error) {
+	ttls := make(map[string]time.Duration, len(r.Models))
+	for id, model := range r.Models {
+		if model.CacheTTL == "" {
+			continue
+		}
+		ttl, err := time.ParseDuration(model.CacheTTL)
+		if err != nil {
+			return nil, fmt.Errorf("model %q: cache_ttl: %w", id, err)
+		}
+		ttls[id] = ttl
+	}
+	return ttls, nil
 }
 
 func validateThinking(capabilities Capabilities) error {

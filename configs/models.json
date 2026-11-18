@@ -37,6 +37,7 @@
     "gpt-6-luna": {
       "id": "gpt-6-luna",
       "provider": "openai",
+      "cache_ttl": "5m",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -54,6 +55,7 @@
     "gpt-6.1-terra": {
       "id": "gpt-6.1-terra",
       "provider": "openai",
+      "cache_ttl": "5m",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -71,6 +73,7 @@
     "claude-fable-5-2": {
       "id": "claude-fable-5-2",
       "provider": "anthropic",
+      "cache_ttl": "5m",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -88,6 +91,7 @@
     "openai/gpt-6-luna": {
       "id": "openai/gpt-6-luna",
       "provider": "polza",
+      "cache_ttl": "5m",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
@@ -105,6 +109,7 @@
     "xiaomi/mimo-v2.6-flash": {
       "id": "xiaomi/mimo-v2.6-flash",
       "provider": "polza",
+      "cache_ttl": "5m",
       "capabilities": {
         "streaming": true,
         "tool_calling": true,

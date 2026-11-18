@@ -1,10 +1,11 @@
-// План вызова: прилипание к последней успешной цели, порядок целей,
+// План вызова: прилипание диалога к последней успешной цели, порядок целей,
 // выбор провайдера под запрошенные модели.
 package llm
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -15,45 +16,63 @@ import (
 	"market-agent/internal/store"
 )
 
-func affinityRegistry() Registry {
+func affinityRegistry(cacheTTL string) Registry {
 	registry := testRegistry()
 	spec := registry.Providers["p1"]
 	spec.Retries = 1
 	spec.Patterns = nil
 	registry.Providers["p1"] = spec
+	for _, id := range []string{"m1", "m2"} {
+		model := registry.Models[id]
+		model.CacheTTL = cacheTTL
+		registry.Models[id] = model
+	}
 	return registry
 }
 
-func affinityRequest(session string) Request {
+// affinityRequest: диалог и прогон в нём; один диалог живёт много прогонов.
+func affinityRequest(conversation, session string) Request {
 	return Request{
-		SessionID: session, Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid",
+		SessionID: session, ConversationID: conversation,
+		Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid",
 	}
 }
 
-func TestRouterPlanStartsFromSessionStickyTarget(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{errors.New("temporary failure")}}
-	fallback := &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
-	metrics := meter.NewMemory()
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), metrics, nil)
+// affinityRouter: прилипание проверяется на реестре с объявленным сроком prefix cache.
+// Клиенты возвращаются отдельно: цепочка middleware оборачивает их до Router.
+func affinityRouter(t *testing.T, registry Registry, primary, fallback *attemptClient) (*Router, *attemptClient, *attemptClient) {
+	t.Helper()
+	if primary == nil {
+		primary = &attemptClient{errors: []error{errors.New("temporary failure")}}
+	}
+	if fallback == nil {
+		fallback = &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
+	}
+	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback},
+		store.NewMemory(core.Budget{}), meter.Noop{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return router, primary, fallback
+}
+
+func TestRouterStickyTargetAcrossTurnsOfOneRun(t *testing.T) {
+	router, primary, fallback := affinityRouter(t, affinityRegistry(""), nil, nil)
 	emit := func(StreamEvent) error { return nil }
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
 	if primary.calls != 1 || fallback.calls != 1 {
 		t.Fatalf("turn 1: primary=%d fallback=%d", primary.calls, fallback.calls)
 	}
-	plan, err := router.plan(affinityRequest("s1"))
+	plan, err := router.plan(affinityRequest("c1", "s1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan[0].provider != "p2" || plan[0].model.ID != "m2" {
 		t.Fatalf("turn 2 plan starts with %s/%s, want p2/m2", plan[0].provider, plan[0].model.ID)
 	}
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
 	if primary.calls != 1 {
@@ -64,31 +83,83 @@ func TestRouterPlanStartsFromSessionStickyTarget(t *testing.T) {
 	}
 }
 
-func TestRouterAffinityFollowsSuccessAndFailure(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{nil, errors.New("temporary failure")}}
-	fallback := &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+func TestRouterAffinityCrossesReplyWhileCacheIsWarm(t *testing.T) {
+	router, _, _ := affinityRouter(t, affinityRegistry("5m"), nil, nil)
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), func(StreamEvent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// следующая реплика того же диалога — другой прогон, заметка та же
+	plan, err := router.plan(affinityRequest("c1", "s2"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if plan[0].provider != "p2" || plan[0].model.ID != "m2" {
+		t.Fatalf("next reply plan starts with %s/%s, want sticky p2/m2", plan[0].provider, plan[0].model.ID)
+	}
+}
+
+func TestRouterAffinityExpiresWithDeclaredCacheWindow(t *testing.T) {
+	router, _, _ := affinityRouter(t, affinityRegistry("5m"), nil, nil)
+	base := time.Now()
+	current := base
+	router.now = func() time.Time { return current }
+	emit := func(StreamEvent) error { return nil }
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
+		t.Fatal(err)
+	}
+	current = base.Add(4 * time.Minute)
+	if plan, _ := router.plan(affinityRequest("c1", "s2")); plan[0].provider != "p2" {
+		t.Fatalf("plan inside the cache window starts with %s, want sticky p2", plan[0].provider)
+	}
+	current = base.Add(6 * time.Minute)
+	if plan, _ := router.plan(affinityRequest("c1", "s2")); plan[0].provider != "p1" {
+		t.Fatalf("plan after the cache window starts with %s, want the chain order back", plan[0].provider)
+	}
+	// протухшая заметка не выселяется на чтении: чистка не должна стоить обхода карты
+	if router.affinity.len() != 1 {
+		t.Fatalf("affinity entries = %d, want the expired note kept until evicted by capacity", router.affinity.len())
+	}
+}
+
+func TestRouterAffinityWithoutDeclaredCacheWindowStaysInRun(t *testing.T) {
+	router, _, _ := affinityRouter(t, affinityRegistry(""), nil, nil)
+	base := time.Now()
+	current := base
+	router.now = func() time.Time { return current }
+	emit := func(StreamEvent) error { return nil }
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
+		t.Fatal(err)
+	}
+	// внутри прогона срок не действует: соседний турн не пробует цель, от которой ушли
+	current = base.Add(24 * time.Hour)
+	if plan, _ := router.plan(affinityRequest("c1", "s1")); plan[0].provider != "p2" {
+		t.Fatalf("turn plan starts with %s, want sticky p2 regardless of age", plan[0].provider)
+	}
+	// между репликами прилипания нет: модель не объявила срок prefix cache
+	if plan, _ := router.plan(affinityRequest("c1", "s2")); plan[0].provider != "p1" {
+		t.Fatalf("next reply plan starts with %s, want the chain order without cache_ttl", plan[0].provider)
+	}
+}
+
+func TestRouterAffinityFollowsSuccessAndFailure(t *testing.T) {
+	router, primary, _ := affinityRouter(t, affinityRegistry(""), &attemptClient{errors: []error{nil, errors.New("temporary failure")}}, nil)
 	emit := func(StreamEvent) error { return nil }
 	// турн 1: успех на p1 — прилипание к p1/m1
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
 	// турн 2: прилипшая цель отказалась — успех на соседней перезаписывает прилипание
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := router.plan(affinityRequest("s1"))
+	plan, err := router.plan(affinityRequest("c1", "s1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan[0].provider != "p2" || plan[1].provider != "p1" {
 		t.Fatalf("turn 3 plan = %s/%s, %s/%s; want p2 first, p1 back at its place", plan[0].provider, plan[0].model.ID, plan[1].provider, plan[1].model.ID)
 	}
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
 	if primary.calls != 2 {
@@ -97,21 +168,17 @@ func TestRouterAffinityFollowsSuccessAndFailure(t *testing.T) {
 }
 
 func TestRouterAffinitySurvivesFullyFailedTurn(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{nil, errors.New("down"), errors.New("down")}}
-	fallback := &attemptClient{errors: []error{errors.New("down")}}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	router, _, _ := affinityRouter(t, affinityRegistry(""),
+		&attemptClient{errors: []error{nil, errors.New("down"), errors.New("down")}},
+		&attemptClient{errors: []error{errors.New("down")}})
 	emit := func(StreamEvent) error { return nil }
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); !errors.Is(err, ErrNoProvidersAvailable) {
+	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); !errors.Is(err, ErrNoProvidersAvailable) {
 		t.Fatalf("fully failed turn error = %v, want ErrNoProvidersAvailable", err)
 	}
-	plan, err := router.plan(affinityRequest("s1"))
+	plan, err := router.plan(affinityRequest("c1", "s1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,99 +187,21 @@ func TestRouterAffinitySurvivesFullyFailedTurn(t *testing.T) {
 	}
 }
 
-func TestRouterAffinityExpiresAfterTTL(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{errors.New("temporary failure")}}
-	fallback := &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestRouterAffinityIsolatedPerConversation(t *testing.T) {
+	router, _, _ := affinityRouter(t, affinityRegistry("5m"),
+		&attemptClient{errors: []error{errors.New("temporary failure"), nil}}, &attemptClient{responses: []Response{{}, {}}})
 	emit := func(StreamEvent) error { return nil }
-	base := time.Now()
-	current := base
-	router.now = func() time.Time { return current }
-	if _, err := router.Stream(context.Background(), affinityRequest("s1"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("conversation-a", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
-	if plan, _ := router.plan(affinityRequest("s1")); plan[0].provider != "p2" {
-		t.Fatalf("plan before TTL starts with %s, want sticky p2", plan[0].provider)
-	}
-	current = base.Add(affinityTTL + time.Minute)
-	if plan, _ := router.plan(affinityRequest("s1")); plan[0].provider != "p1" {
-		t.Fatalf("plan after TTL starts with %s, want expired affinity back to p1", plan[0].provider)
-	}
-	if _, expired := router.affinity["s1"]; expired {
-		t.Fatal("expired affinity entry must be evicted")
-	}
-	// запись на новую сессию выкидывает истёкшие записи других сессий
-	router.affinity["stale"] = affinityValue{provider: "p2", model: "m2", updated: base}
-	if _, err := router.Stream(context.Background(), affinityRequest("s2"), emit); err != nil {
+	if _, err := router.Stream(context.Background(), affinityRequest("conversation-b", "s2"), emit); err != nil {
 		t.Fatal(err)
 	}
-	if _, stale := router.affinity["stale"]; stale {
-		t.Fatal("stale entry must be swept on write")
-	}
-	if _, alive := router.affinity["s2"]; !alive {
-		t.Fatal("fresh entry must survive the sweep")
-	}
-}
-
-func TestRouterAffinityExpiryDoesNotDeleteFreshUpdate(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{errors.New("temporary failure")}}
-	fallback := &attemptClient{responses: []Response{{}}}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	planA, err := router.plan(affinityRequest("conversation-a", "s3"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := time.Now()
-	// просроченная запись s1
-	router.affinity["s1"] = affinityValue{provider: "p2", model: "m2", updated: base}
-	fresh := base.Add(affinityTTL + time.Minute)
-	// хук now() срабатывает в applyAffinity между чтением записи и её
-	// удалением (окно гонки); в этом окне «параллельный» турн обновляет
-	// прилипание той же сессии
-	hooked := false
-	router.now = func() time.Time {
-		if !hooked {
-			hooked = true
-			router.setAffinity("s1", planTarget{provider: "p1", model: ModelSpec{ID: "m1"}})
-		}
-		return fresh
-	}
-	if _, err := router.plan(affinityRequest("s1")); err != nil {
-		t.Fatal(err)
-	}
-	entry, ok := router.affinity["s1"]
-	if !ok {
-		t.Fatal("expiry cleanup must not delete an affinity entry refreshed in the race window")
-	}
-	if entry.updated != fresh || entry.provider != "p1" {
-		t.Fatalf("surviving entry = %+v, want the fresh p1 update", entry)
-	}
-}
-
-func TestRouterAffinityIsolatedPerSession(t *testing.T) {
-	registry := affinityRegistry()
-	primary := &attemptClient{errors: []error{errors.New("temporary failure"), nil}}
-	fallback := &attemptClient{responses: []Response{{}, {}}}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	emit := func(StreamEvent) error { return nil }
-	if _, err := router.Stream(context.Background(), affinityRequest("session-a"), emit); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := router.Stream(context.Background(), affinityRequest("session-b"), emit); err != nil {
-		t.Fatal(err)
-	}
-	planA, err := router.plan(affinityRequest("session-a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	planB, err := router.plan(affinityRequest("session-b"))
+	planB, err := router.plan(affinityRequest("conversation-b", "s4"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +210,27 @@ func TestRouterAffinityIsolatedPerSession(t *testing.T) {
 	}
 	if len(planA) != 2 || len(planB) != 2 || planA[1].provider != "p1" || planB[1].provider != "p2" {
 		t.Fatalf("plans lost original order: A=%+v B=%+v", planA, planB)
+	}
+}
+
+func TestRouterAffinityEvictsOldestConversationByCapacity(t *testing.T) {
+	router, _, _ := affinityRouter(t, affinityRegistry("5m"), nil, nil)
+	base := time.Now()
+	current := base
+	router.now = func() time.Time { return current }
+	target := planTarget{provider: "p2", model: ModelSpec{ID: "m2"}}
+	for i := range affinityCapacity + 8 {
+		current = base.Add(time.Duration(i) * time.Second)
+		router.setAffinity(fmt.Sprintf("conversation-%d", i), "s", target)
+	}
+	if router.affinity.len() != affinityCapacity {
+		t.Fatalf("affinity entries = %d, want the capacity bound %d", router.affinity.len(), affinityCapacity)
+	}
+	if _, alive := router.affinity.get("conversation-0"); alive {
+		t.Fatal("oldest conversation survived capacity eviction")
+	}
+	if _, alive := router.affinity.get(fmt.Sprintf("conversation-%d", affinityCapacity+7)); !alive {
+		t.Fatal("fresh conversation was evicted")
 	}
 }
 

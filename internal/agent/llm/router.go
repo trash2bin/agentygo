@@ -31,13 +31,13 @@ type Router struct {
 
 	mu        sync.RWMutex
 	cooldowns map[cooldownID]cooldownState
-	// affinity: последняя успешная цель (провайдер×модель) каждой сессии;
+	// affinity: последняя успешная цель (провайдер×модель) каждого диалога;
 	// запись обновляется только на успехе, состояние в памяти процесса.
-	affinity map[string]affinityValue
-	// affinityRev: номер последней записи прилипания — метка ревизии для
-	// проверки «запись не перезаписали», пока мы её выселяли.
-	affinityRev uint64
-	now         func() time.Time
+	affinity *affinityMap
+	// cacheTTL: объявленный в реестре срок жизни prefix cache модели — предел
+	// межрепличного прилипания; у модели без объявления его нет.
+	cacheTTL map[string]time.Duration
+	now      func() time.Time
 }
 
 func NewRouter(
@@ -64,6 +64,10 @@ func NewRouter(
 			return nil, fmt.Errorf("client registered for unknown provider %q", name)
 		}
 	}
+	cacheTTL, err := registry.cacheTTLs()
+	if err != nil {
+		return nil, err
+	}
 	r := &Router{
 		registry:  registry,
 		clients:   clients,
@@ -72,7 +76,8 @@ func NewRouter(
 		logger:    logger,
 		waits:     newRateLimiters(registry.Providers),
 		cooldowns: make(map[cooldownID]cooldownState),
-		affinity:  make(map[string]affinityValue),
+		affinity:  newAffinityMap(),
+		cacheTTL:  cacheTTL,
 		now:       time.Now,
 	}
 	r.chainClients()
@@ -162,7 +167,7 @@ func (r *Router) tryTarget(ctx context.Context, request Request, target planTarg
 		}
 		cyc.total = addAttemptUsage(cyc.total, usage)
 		if out.callErr == nil {
-			r.setAffinity(request.SessionID, target)
+			r.setAffinity(request.ConversationID, request.SessionID, target)
 			out.response.Usage = cyc.total
 			return targetResult{response: out.response, ok: true}
 		}

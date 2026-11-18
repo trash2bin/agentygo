@@ -1,10 +1,7 @@
 // plan: разрешение запроса в упорядоченные цели (модель × провайдер) до отправки провайдеру.
 package llm
 
-import (
-	"fmt"
-	"time"
-)
+import "fmt"
 
 // planTarget: одна цель попытки.
 type planTarget struct {
@@ -13,20 +10,6 @@ type planTarget struct {
 	client   Client
 	model    ModelSpec
 }
-
-// affinityValue: последняя успешная цель сессии и когда обновлена.
-type affinityValue struct {
-	provider string
-	model    string
-	updated  time.Time
-	rev      uint64
-}
-
-// affinityTTL ограничивает жизнь записи прилипания: активная сессия
-// продлевает её каждым успешным турном, брошенная отваливается. Кеш
-// провайдера живёт ~5 минут, поэтому потеря прилипания после паузы
-// дольше TTL ничего не стоит.
-const affinityTTL = 30 * time.Minute
 
 // plan валидирует модели и пул запроса и строит цели: модели запроса в порядке
 // объявления × провайдеры цепочки пула, объявляющие модель и имеющие клиент.
@@ -73,31 +56,20 @@ func (r *Router) plan(request Request) ([]planTarget, error) {
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("no provider in pool %q serves models %v", request.Pool, modelIDs)
 	}
-	return r.applyAffinity(request.SessionID, targets), nil
+	return r.applyAffinity(request.ConversationID, request.SessionID, targets), nil
 }
 
-// applyAffinity ставит последнюю успешную цель сессии первой, если она не в
+// Ставит последнюю успешную цель диалога первой, если она не в
 // локдауне; остальные цели сохраняют исходный порядок. Это сортировка, а не
 // запрет: прилипшая цель проваливается вниз обычными правилами, дедлока нет.
-func (r *Router) applyAffinity(session string, targets []planTarget) []planTarget {
-	if session == "" {
+func (r *Router) applyAffinity(conversation, session string, targets []planTarget) []planTarget {
+	if conversation == "" {
 		return targets
 	}
 	r.mu.RLock()
-	stick, ok := r.affinity[session]
+	stick, ok := r.affinity.get(conversation)
 	r.mu.RUnlock()
-	if !ok {
-		return targets
-	}
-	if r.now().Sub(stick.updated) > affinityTTL {
-		r.mu.Lock()
-		// повторная проверка под write-локом: параллельный setAffinity мог
-		// обновить запись между чтением и удалением — удаляем только если
-		// ревизия та же, что мы читали
-		if current, ok := r.affinity[session]; ok && current.rev == stick.rev && r.now().Sub(current.updated) > affinityTTL {
-			delete(r.affinity, session)
-		}
-		r.mu.Unlock()
+	if !ok || !r.affinityUsable(stick, session) {
 		return targets
 	}
 	for i, target := range targets {
@@ -116,26 +88,37 @@ func (r *Router) applyAffinity(session string, targets []planTarget) []planTarge
 	return targets
 }
 
-// setAffinity обновляет прилипание сессии; вызывается только на успехе.
-// Записи старше affinityTTL выкидываются лениво при записи — карта не растёт
-// без ограничения в долгоживущем процессе.
-func (r *Router) setAffinity(session string, target planTarget) {
-	if session == "" {
+// Внутри прогона заметка годна всегда — прогон длится минуты, а
+// соседние турны не должны заново пробовать цель, от которой уже ушли. Между
+// репликами заметка держится только пока жив prefix cache модели: срок объявляет
+// сама модель в реестре, поэтому без объявления межрепличного прилипания нет.
+func (r *Router) affinityUsable(stick affinityValue, session string) bool {
+	if stick.session == session {
+		return true
+	}
+	ttl, declared := r.cacheTTL[stick.model]
+	if !declared {
+		return false
+	}
+	return r.now().Sub(stick.updated) <= ttl
+}
+
+// обновляет прилипание диалога; вызывается только на успехе.
+func (r *Router) setAffinity(conversation, session string, target planTarget) {
+	if conversation == "" {
 		return
 	}
 	now := r.now()
 	r.mu.Lock()
-	for id, entry := range r.affinity {
-		if now.Sub(entry.updated) > affinityTTL {
-			delete(r.affinity, id)
-		}
-	}
-	r.affinityRev++
-	r.affinity[session] = affinityValue{provider: target.provider, model: target.model.ID, updated: now, rev: r.affinityRev}
+	r.affinity.set(conversation, affinityValue{
+		provider: target.provider,
+		model:    target.model.ID,
+		updated:  now,
+		session:  session,
+	})
 	r.mu.Unlock()
 }
 
-// modelForProvider: модель провайдера, только если провайдер её объявляет.
 func (r *Router) modelForProvider(provider, modelID string) (ModelSpec, bool) {
 	model, ok := r.registry.Models[modelID]
 	if !ok || model.Provider != provider {

@@ -131,6 +131,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		}
 		request := llm.Request{
 			SessionID:      session.id,
+			ConversationID: session.conversationID,
 			Turn:           turn,
 			Model:          session.budget.limit.Model,
 			ModelFallbacks: append([]string(nil), session.budget.limit.ModelFallbacks...),

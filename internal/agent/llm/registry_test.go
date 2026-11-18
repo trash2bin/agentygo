@@ -192,6 +192,54 @@ func TestDecodeRegistryValidatesThinkingDeclaration(t *testing.T) {
 	}
 }
 
+func TestDecodeRegistryValidatesCacheTTL(t *testing.T) {
+	tests := []struct {
+		name     string
+		cacheTTL string
+		wantErr  string
+	}{
+		{name: "declared window", cacheTTL: `,"cache_ttl":"5m"`},
+		{name: "not declared"},
+		{name: "not a duration", cacheTTL: `,"cache_ttl":"five minutes"`, wantErr: "cache_ttl"},
+		{name: "not positive", cacheTTL: `,"cache_ttl":"-1s"`, wantErr: "must be positive"},
+		{name: "zero", cacheTTL: `,"cache_ttl":"0s"`, wantErr: "must be positive"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true}` + test.cacheTTL + `}},
+				"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+			_, err := DecodeRegistry(strings.NewReader(input))
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("registry rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestRegistryExposesDeclaredCacheTTLs(t *testing.T) {
+	input := `{"models":{
+			"cached":{"id":"cached","provider":"p","capabilities":{"streaming":true},"cache_ttl":"5m"},
+			"plain":{"id":"plain","provider":"p","capabilities":{"streaming":true}}},
+		"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+	registry, err := DecodeRegistry(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttls, err := registry.cacheTTLs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ttls) != 1 || ttls["cached"] != 5*time.Minute {
+		t.Fatalf("cache ttls = %v, want only cached=5m", ttls)
+	}
+}
+
 func TestProviderChainPreservesProviderDeclarationOrder(t *testing.T) {
 	input := `{
 		"models": {"m": {"id":"m","provider":"paid-first","capabilities":{"streaming":true},"pricing":{}}},
