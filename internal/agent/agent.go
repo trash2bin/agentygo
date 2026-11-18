@@ -27,8 +27,7 @@ type Session struct {
 type Agent interface {
 	RegisterFront(id string) error
 	Start(ctx context.Context, request StartRequest) (Session, error)
+	Attach(ctx context.Context, sessionID, userID string) (Session, error)
 	Reply(ctx context.Context, sessionID string, reply core.Reply) error
 	Stop(ctx context.Context, sessionID string) error
-	GetState(ctx context.Context, sessionID string) (core.SessionState, error)
-	GetHistory(ctx context.Context, sessionID string) ([]core.Message, error)
 }

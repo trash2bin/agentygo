@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -65,6 +66,8 @@ type PlanResolver interface {
 type ConversationStore interface {
 	CreateConversation(context.Context, core.Conversation) error
 	LoadConversation(context.Context, string) (core.Conversation, error)
+	// ListConversations отдаёт диалоги пользователя по последней активности.
+	ListConversations(context.Context, string) ([]core.Conversation, error)
 }
 
 type Memory struct {
@@ -105,9 +108,30 @@ func (m *Memory) CreateConversation(_ context.Context, conversation core.Convers
 		if conversation.CreatedAtUnix == 0 {
 			conversation.CreatedAtUnix = time.Now().Unix()
 		}
+		if conversation.UpdatedAtUnixMillis == 0 {
+			conversation.UpdatedAtUnixMillis = conversation.CreatedAtUnix * 1000
+		}
 		m.conversations[conversation.ID] = conversation
 	}
 	return nil
+}
+
+func (m *Memory) ListConversations(_ context.Context, userID string) ([]core.Conversation, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	listed := make([]core.Conversation, 0, len(m.conversations))
+	for _, conversation := range m.conversations {
+		if conversation.UserID == userID {
+			listed = append(listed, conversation)
+		}
+	}
+	sort.Slice(listed, func(i, j int) bool {
+		if listed[i].UpdatedAtUnixMillis != listed[j].UpdatedAtUnixMillis {
+			return listed[i].UpdatedAtUnixMillis > listed[j].UpdatedAtUnixMillis
+		}
+		return listed[i].ID < listed[j].ID
+	})
+	return listed, nil
 }
 
 func (m *Memory) LoadConversation(_ context.Context, conversationID string) (core.Conversation, error) {
@@ -165,6 +189,10 @@ func (m *Memory) AppendHistory(_ context.Context, conversationID string, message
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.history[conversationID] = append(m.history[conversationID], cloneMessages(messages)...)
+	if conversation, ok := m.conversations[conversationID]; ok {
+		conversation.UpdatedAtUnixMillis = time.Now().UnixMilli()
+		m.conversations[conversationID] = conversation
+	}
 	return nil
 }
 

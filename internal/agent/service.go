@@ -14,7 +14,6 @@ import (
 
 	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/llm"
-	"market-agent/internal/agent/prompts"
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
 	"market-agent/internal/meter"
@@ -357,18 +356,9 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 // closeDanglingCalls закрывает вызовы прерванного прогона: провайдер не принимает
 // assistant-сообщение с tool_calls без парных результатов. История только дописывается.
 func (s *Service) closeDanglingCalls(ctx context.Context, conversationID string, history []core.Message) ([]core.Message, error) {
-	dangling := core.DanglingCalls(history)
-	if len(dangling) == 0 {
+	closed := interruptedResults(history)
+	if len(closed) == 0 {
 		return history, nil
-	}
-	closed := make([]core.Message, 0, len(dangling))
-	for _, call := range dangling {
-		closed = append(closed, core.Message{
-			Role: core.RoleTool,
-			Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{
-				CallID: call.ID, Name: call.Name, Error: prompts.ToolCallInterrupted(),
-			}}},
-		})
 	}
 	if err := s.deps.Sessions.AppendHistory(ctx, conversationID, closed); err != nil {
 		return nil, fmt.Errorf("close dangling tool calls: %w", err)
@@ -395,7 +385,11 @@ func (s *Service) createConversation(ctx context.Context, conversation conversat
 	if !conversation.create {
 		return nil
 	}
-	if err := s.deps.Conversations.CreateConversation(ctx, core.Conversation{ID: conversation.id, UserID: userID}); err != nil {
+	record := core.Conversation{
+		ID: conversation.id, UserID: userID,
+		CreatedAtUnix: time.Now().Unix(), UpdatedAtUnixMillis: time.Now().UnixMilli(),
+	}
+	if err := s.deps.Conversations.CreateConversation(ctx, record); err != nil {
 		return fmt.Errorf("create conversation: %w", err)
 	}
 	return nil
@@ -554,31 +548,6 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-func (s *Service) GetState(ctx context.Context, sessionID string) (core.SessionState, error) {
-	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return core.SessionState{}, ErrSessionNotFound
-		}
-		return core.SessionState{}, err
-	}
-	return state, nil
-}
-
-// GetHistory читает историю диалога, к которому относится сессия; отсутствие сессии
-// проверяется отдельно: история несуществующей сессии неотличима от пустой.
-func (s *Service) GetHistory(ctx context.Context, sessionID string) ([]core.Message, error) {
-	state, err := s.GetState(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	history, err := s.deps.Sessions.LoadHistory(ctx, state.ConversationID)
-	if err != nil {
-		return nil, err
-	}
-	return history, nil
-}
-
 func (s *Service) session(id string) (*runtimeSession, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -617,6 +586,8 @@ var (
 	ErrSessionNotWaiting     = errors.New("session is not waiting for a reply")
 	ErrReplyAlreadySubmitted = errors.New("reply already submitted")
 	ErrSessionDetached       = errors.New("session is parked without an attached front: no event stream is available")
+	ErrSessionOwned          = errors.New("session belongs to another user")
+	ErrSessionFinished       = errors.New("session is already finished: nothing to attach to")
 	ErrSessionExpired        = errors.New("parked session expired")
 	ErrConversationNotFound  = errors.New("conversation not found")
 	ErrConversationOwned     = store.ErrConversationOwned

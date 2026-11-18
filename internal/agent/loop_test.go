@@ -698,17 +698,14 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 		t.Errorf("tool executions = %d, want 2: every call of the turn must run", provider.executes.Load())
 	}
 
-	state, err := service.GetState(context.Background(), session.ID)
+	state, err := storage.LoadState(context.Background(), session.ID)
 	if err != nil {
-		t.Fatalf("get state: %v", err)
+		t.Fatalf("load state: %v", err)
 	}
 	if state.Status != core.StatusSucceeded || state.PendingInput != nil {
 		t.Fatalf("stored state = %q pending %v, want %q", state.Status, state.PendingInput, core.StatusSucceeded)
 	}
-	history, err := service.GetHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	assertHistoryShape(t, history)
 	for _, callID := range []string{"t-1", "t-2"} {
 		if count := resultCount(history, callID); count != 1 {

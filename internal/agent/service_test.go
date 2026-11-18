@@ -195,9 +195,6 @@ func TestStartFailureLeavesNoSessionTrace(t *testing.T) {
 			if sessions != 0 || slot != "" {
 				t.Fatalf("failed start left a session slot: %d sessions, slot %q", sessions, slot)
 			}
-			if _, err := service.GetState(context.Background(), ""); !errors.Is(err, ErrSessionNotFound) {
-				t.Fatalf("get state of an unstarted session = %v, want ErrSessionNotFound", err)
-			}
 			if len(model.Requests) != 0 {
 				t.Fatalf("model was called %d times for a session that never started", len(model.Requests))
 			}
@@ -643,143 +640,197 @@ func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 	readKind(t, session.Events, core.EventCancelled)
 }
 
-func TestGetStateSnapshotOfRunningSession(t *testing.T) {
+// Новый обработчик фронта получает свежий канал: прежний закрывается, чтобы
+// старый потребитель увидел конец потока, а не тишину.
+func TestAttachRebindsLiveSessionChannel(t *testing.T) {
 	storage := testMemoryStore()
 	client := &blockingClient{started: make(chan struct{})}
 	service := newStoreService(t, storage, client)
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-running", Text: "find a laptop"})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-attach-live", Text: "find a laptop"})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer func() {
-		if err := service.Stop(context.Background(), session.ID); err != nil {
-			t.Errorf("stop: %v", err)
-		}
-		drainKinds(t, session.Events)
-	}()
-
 	select {
 	case <-client.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the loop did not reach the model")
 	}
-	ready := awaitCondition(5*time.Second, func() bool {
-		history, err := service.GetHistory(context.Background(), session.ID)
-		return err == nil && strings.Contains(historyText(history), "find a laptop")
-	})
-	if !ready {
-		t.Fatal("history of the running session is not readable")
+	if _, err := service.Attach(context.Background(), session.ID, "someone-else"); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("attach to a foreign running session = %v, want ErrSessionOwned", err)
 	}
-
-	state, err := service.GetState(context.Background(), session.ID)
+	attached, err := service.Attach(context.Background(), session.ID, "u-attach-live")
 	if err != nil {
-		t.Fatalf("get state: %v", err)
+		t.Fatalf("attach: %v", err)
 	}
-	if state.Status != core.StatusRunning {
-		t.Errorf("status of the running session = %q, want %q", state.Status, core.StatusRunning)
+	if attached.ID != session.ID || attached.ConversationID != session.ConversationID {
+		t.Fatalf("attached session = %+v, want the same identity", attached)
 	}
-	if state.PendingInput != nil {
-		t.Errorf("running session reported a pending interaction: %+v", state.PendingInput)
+	for range session.Events {
 	}
-	if state.ID != session.ID || state.UserID != "u-read-running" {
-		t.Errorf("state identity = %q/%q, want the session identity", state.ID, state.UserID)
+	if err := service.Stop(context.Background(), attached.ID); err != nil {
+		t.Fatalf("stop through the attached channel: %v", err)
 	}
+	readKind(t, attached.Events, core.EventCancelled)
 }
 
-func TestGetStateSnapshotAfterFinalization(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("listed the options")}}}
-	service, _ := newParkedService(t, model)
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-final", Text: "find a laptop"})
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	drainKinds(t, session.Events)
-
-	state, err := service.GetState(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get state: %v", err)
-	}
-	if state.Status != core.StatusSucceeded || state.PendingInput != nil {
-		t.Fatalf("state = %q pending %v, want the succeeded outcome", state.Status, state.PendingInput)
-	}
-	history, err := service.GetHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get history: %v", err)
-	}
-	text := historyText(history)
-	if !strings.Contains(text, "find a laptop") || !strings.Contains(text, "listed the options") {
-		t.Errorf("history misses the request or the answer: %+v", history)
-	}
-}
-
-func TestReadMethodsRejectUnknownSession(t *testing.T) {
-	service, _ := newParkedService(t, &llm.ScriptedClient{})
-	if _, err := service.GetState(context.Background(), "missing"); !errors.Is(err, ErrSessionNotFound) {
-		t.Errorf("get state of an unknown session = %v, want ErrSessionNotFound", err)
-	}
-	if _, err := service.GetHistory(context.Background(), "missing"); !errors.Is(err, ErrSessionNotFound) {
-		t.Errorf("get history of an unknown session = %v, want ErrSessionNotFound", err)
-	}
-}
-
-func TestGetStateOfParkedSessionWithoutStream(t *testing.T) {
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
-	service, storage := newParkedService(t, model)
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-read-parked", Text: "find a laptop"})
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	waitParked(t, storage, session.ID, 5*time.Second)
-
-	state, err := service.GetState(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get state: %v", err)
-	}
-	if state.Status != core.StatusWaiting {
-		t.Fatalf("parked status = %q, want %q", state.Status, core.StatusWaiting)
-	}
-	if state.PendingInput == nil || state.PendingInput.ID != "ask-1" || len(state.PendingInput.Questions) != 1 {
-		t.Fatalf("pending interaction = %+v, want the undelivered questionnaire", state.PendingInput)
-	}
-	history, err := service.GetHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get history: %v", err)
-	}
-	if !strings.Contains(historyText(history), "find a laptop") {
-		t.Errorf("parked history misses the request: %+v", history)
-	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	drainKinds(t, session.Events)
-}
-
-func TestReadMethodsReadStoreWithoutRuntime(t *testing.T) {
+func TestAttachRejectsForeignAndFinishedSessions(t *testing.T) {
 	storage := testMemoryStore()
 	state := storedParkedState()
-	state.ID = "s-restarted"
 	if err := storage.SaveState(context.Background(), state); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
-	stored := storedParkedHistory()
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, stored); err != nil {
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
 		t.Fatalf("append history: %v", err)
 	}
-	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
+	service := newStoreService(t, storage, &llm.ScriptedClient{})
+	if _, err := service.Attach(context.Background(), state.ID, "someone-else"); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("attach to a foreign session = %v, want ErrSessionOwned", err)
+	}
+	if _, err := service.Attach(context.Background(), "missing", "u1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("attach to an unknown session = %v, want ErrSessionNotFound", err)
+	}
+	state.Status = core.StatusSucceeded
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save terminal state: %v", err)
+	}
+	if _, err := service.Attach(context.Background(), state.ID, "u1"); !errors.Is(err, ErrSessionFinished) {
+		t.Fatalf("attach to a finished session = %v, want ErrSessionFinished", err)
+	}
+}
 
-	loaded, err := restarted.GetState(context.Background(), state.ID)
+// Рестарт процесса: сессия, ждавшая ответа, собирается из store, висящий вопрос
+// повторно уходит фронту, ответ продолжает прогон.
+func TestAttachRestoresParkedSession(t *testing.T) {
+	storage := testMemoryStore()
+	state := storedParkedState()
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("restored answer")}}}
+	service := newStoreService(t, storage, model)
+	attached, err := service.Attach(context.Background(), state.ID, "u1")
 	if err != nil {
-		t.Fatalf("get state: %v", err)
+		t.Fatalf("attach: %v", err)
 	}
-	if loaded.Status != core.StatusWaiting || loaded.PendingInput == nil || loaded.PendingInput.ID != "ask-1" {
-		t.Fatalf("state of the restarted session = %q pending %+v, want the stored pause", loaded.Status, loaded.PendingInput)
+	interaction := readKind(t, attached.Events, core.EventInteraction)
+	if interaction.Interaction == nil || interaction.Interaction.ID != "ask-1" {
+		t.Fatalf("attached session emitted %+v, want the pending interaction", interaction)
 	}
-	history, err := restarted.GetHistory(context.Background(), state.ID)
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}
+	if err := service.Reply(context.Background(), attached.ID, reply); err != nil {
+		t.Fatalf("reply to the restored session: %v", err)
+	}
+	readKind(t, attached.Events, core.EventCompleted)
+	loaded, err := storage.LoadState(context.Background(), state.ID)
 	if err != nil {
-		t.Fatalf("get history: %v", err)
+		t.Fatalf("load state: %v", err)
 	}
-	if len(history) != len(stored) || !strings.Contains(historyText(history), "find a laptop") {
-		t.Errorf("history of the restarted session = %+v, want the stored one", history)
+	if loaded.Status != core.StatusSucceeded {
+		t.Fatalf("restored session status = %q, want %q", loaded.Status, core.StatusSucceeded)
+	}
+	if text := historyText(historyOf(t, storage, state.ID)); !strings.Contains(text, "restored answer") {
+		t.Fatalf("restored history misses the answer: %q", text)
+	}
+}
+
+// Истёкшая пауза не притворяется несуществующей: причина ошибки — истечение.
+func TestAttachAndReplyToExpiredSessionReportExpiry(t *testing.T) {
+	storage := testMemoryStore()
+	state := storedParkedState()
+	state.ExpiresAtUnixMillis = time.Now().Add(-time.Minute).UnixMilli()
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	service := newStoreService(t, storage, &llm.ScriptedClient{})
+	if _, err := service.Attach(context.Background(), state.ID, "u1"); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("attach to an expired pause = %v, want ErrSessionExpired", err)
+	}
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}
+	if err := service.Reply(context.Background(), state.ID, reply); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("reply to an expired pause = %v, want ErrSessionExpired", err)
+	}
+}
+
+// Прогон, оборванный рестартом: висящий вызов закрывается как прерванный,
+// следующий турн продолжает работу.
+func TestAttachResumesInterruptedRun(t *testing.T) {
+	storage := testMemoryStore()
+	state := core.SessionState{
+		ID: "s-cut", UserID: "u-cut", ConversationID: "c-cut", Status: core.StatusRunning,
+		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 5000, Model: "fake", Pool: "free"},
+		Turns:  1,
+	}
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	history := []core.Message{
+		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+		toolMessage("search", "call-cut", `{"query":"laptop"}`),
+	}
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, history); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("recovered answer")}}}
+	service := newStoreService(t, storage, model)
+	attached, err := service.Attach(context.Background(), state.ID, "u-cut")
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	readKind(t, attached.Events, core.EventCompleted)
+	if len(model.Requests) != 1 {
+		t.Fatalf("model calls after resuming = %d, want the continuation turn", len(model.Requests))
+	}
+	stored := historyOf(t, storage, state.ID)
+	assertToolCallsHaveResults(t, stored)
+	if stored[len(stored)-2].Parts[0].ToolResult.Error == "" {
+		t.Fatalf("interrupted call is not closed with an error: %+v", stored)
+	}
+	loaded, err := storage.LoadState(context.Background(), state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Status != core.StatusSucceeded {
+		t.Fatalf("resumed session status = %q, want %q", loaded.Status, core.StatusSucceeded)
+	}
+}
+
+// Ответ успел быть получен, а финализация нет: продолжение не зовёт модель заново.
+func TestAttachFinalizesAnswerThatMissedFinalize(t *testing.T) {
+	storage := testMemoryStore()
+	state := core.SessionState{
+		ID: "s-answer", UserID: "u-answer", ConversationID: "c-answer", Status: core.StatusRunning,
+		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 5000, Model: "fake", Pool: "free"},
+		Turns:  1,
+	}
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	history := []core.Message{
+		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+		answerMessage("already answered"),
+	}
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, history); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	model := &llm.ScriptedClient{}
+	service := newStoreService(t, storage, model)
+	attached, err := service.Attach(context.Background(), state.ID, "u-answer")
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	final := readKind(t, attached.Events, core.EventFinalText)
+	if final.Text != "already answered" {
+		t.Fatalf("final text = %q, want the stored answer", final.Text)
+	}
+	readKind(t, attached.Events, core.EventCompleted)
+	if len(model.Requests) != 0 {
+		t.Fatalf("model calls = %d, want none: the answer is already in history", len(model.Requests))
 	}
 }
 
@@ -848,11 +899,7 @@ func TestHistorySurvivesSessionCompletion(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	collectUntilCompleted(t, session.Events)
-	history, err := service.GetHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("get history after completion: %v", err)
-	}
-	text := historyText(history)
+	text := historyText(historyOf(t, storage, session.ID))
 	if !strings.Contains(text, "find a laptop") || !strings.Contains(text, "the answer") {
 		t.Fatalf("history after completion = %q, want both the request and the answer", text)
 	}

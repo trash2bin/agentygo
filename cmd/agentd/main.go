@@ -54,6 +54,7 @@ type cliSession struct {
 
 type application struct {
 	api      *agent.Service
+	sessions *store.Memory
 	userID   string
 	sources  []string
 	outputMu sync.Mutex
@@ -220,7 +221,12 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	if userID == "" {
 		userID = "dev-cli"
 	}
-	return &application{api: service, userID: userID, sources: envList("AGENT_SOURCES", []string{"demo-market"})}, nil
+	return &application{
+		api:      service,
+		sessions: memoryStore,
+		userID:   userID,
+		sources:  envList("AGENT_SOURCES", []string{"demo-market"}),
+	}, nil
 }
 
 const maxLineBytes = 1 << 20

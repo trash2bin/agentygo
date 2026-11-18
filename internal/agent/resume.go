@@ -49,7 +49,14 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 // источник срока жизни в этом случае это store.
 func (s *Service) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
-	if err != nil || state.Status != core.StatusWaiting {
+	if err != nil {
+		return core.SessionState{}, ErrSessionNotFound
+	}
+	switch state.Status {
+	case core.StatusWaiting:
+	case core.StatusExpired:
+		return state, ErrSessionExpired
+	default:
 		return core.SessionState{}, ErrSessionNotFound
 	}
 	if expiredAt(state) {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"market-agent/internal/core"
 )
@@ -81,6 +82,47 @@ func resumeState() core.SessionState {
 		PendingInput:   &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
 		PendingCallID:  "ask-1",
 		UpdatedAtUnix:  42,
+	}
+}
+
+// Список диалогов упорядочен по последней активности: дописывание истории
+// двигает диалог наверх, чужие диалоги в список не попадают.
+func TestListConversationsOrderedByLastActivity(t *testing.T) {
+	memory := NewMemory(core.Budget{})
+	ctx := context.Background()
+	old := core.Conversation{ID: "c-old", UserID: "u1", CreatedAtUnix: 100, UpdatedAtUnixMillis: 100_000}
+	fresh := core.Conversation{ID: "c-fresh", UserID: "u1", CreatedAtUnix: 200, UpdatedAtUnixMillis: 200_000}
+	foreign := core.Conversation{ID: "c-foreign", UserID: "u2", CreatedAtUnix: 300, UpdatedAtUnixMillis: 300_000}
+	for _, conversation := range []core.Conversation{old, fresh, foreign} {
+		if err := memory.CreateConversation(ctx, conversation); err != nil {
+			t.Fatalf("create conversation: %v", err)
+		}
+	}
+	listed, err := memory.ListConversations(ctx, "u1")
+	if err != nil {
+		t.Fatalf("list conversations: %v", err)
+	}
+	if len(listed) != 2 || listed[0].ID != "c-fresh" || listed[1].ID != "c-old" {
+		t.Fatalf("listed = %+v, want the fresh conversation first and no foreign one", listed)
+	}
+	time.Sleep(3 * time.Millisecond)
+	if err := memory.AppendHistory(ctx, old.ID, []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}}); err != nil {
+		t.Fatalf("append history: %v", err)
+	}
+	reloaded, err := memory.LoadConversation(ctx, old.ID)
+	if err != nil {
+		t.Fatalf("load conversation: %v", err)
+	}
+	if reloaded.UpdatedAtUnixMillis <= fresh.UpdatedAtUnixMillis {
+		t.Fatalf("updated at = %d, want a bump after appending history (fresh = %d)",
+			reloaded.UpdatedAtUnixMillis, fresh.UpdatedAtUnixMillis)
+	}
+	listed, err = memory.ListConversations(ctx, "u1")
+	if err != nil {
+		t.Fatalf("list conversations after append: %v", err)
+	}
+	if listed[0].ID != "c-old" {
+		t.Fatalf("listed = %+v, want the active conversation first", listed)
 	}
 }
 

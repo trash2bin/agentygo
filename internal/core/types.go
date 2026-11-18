@@ -196,6 +196,9 @@ type Conversation struct {
 	ID            string `json:"id"`
 	UserID        string `json:"user_id"`
 	CreatedAtUnix int64  `json:"created_at_unix"`
+	// UpdatedAtUnixMillis двигается при дописывании истории: список диалогов фронт
+	// сортирует по последней активности, а секунд не хватает на два сообщения подряд.
+	UpdatedAtUnixMillis int64 `json:"updated_at_unix_millis"`
 }
 
 type SessionState struct {
