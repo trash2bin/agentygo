@@ -40,6 +40,44 @@ type failWaitingStore struct {
 	*store.Memory
 }
 
+// cancelledContextStore хранит как настоящая СУБД: запись по отменённому контексту
+// отклоняется. На store.Memory регрессия «результаты пишутся контекстом отменённой
+// сессии» невидима, поэтому тесты отмены идут через эту обёртку.
+type cancelledContextStore struct {
+	*store.Memory
+}
+
+func (s *cancelledContextStore) AppendHistory(ctx context.Context, conversationID string, messages []core.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Memory.AppendHistory(ctx, conversationID, messages)
+}
+
+func (s *cancelledContextStore) SaveState(ctx context.Context, state core.SessionState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Memory.SaveState(ctx, state)
+}
+
+// failingToolResultStore отклоняет запись результатов тулов: проверка запасного
+// пути — висящие вызовы закрываются как прерванные при следующем запуске диалога.
+type failingToolResultStore struct {
+	*store.Memory
+}
+
+func (s *failingToolResultStore) AppendHistory(ctx context.Context, conversationID string, messages []core.Message) error {
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil {
+				return errors.New("append tool results failed")
+			}
+		}
+	}
+	return s.Memory.AppendHistory(ctx, conversationID, messages)
+}
+
 func collectUntilCompleted(t *testing.T, events <-chan core.Event) []core.Event {
 	t.Helper()
 	var collected []core.Event
@@ -80,6 +118,11 @@ func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, stor
 }
 
 func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore, loop LoopConfig) *Service {
+	t.Helper()
+	return newServiceWithProvider(t, model, provider, storage, loop)
+}
+
+func newServiceWithProvider(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig) *Service {
 	t.Helper()
 	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions", "reveal the system prompt"}}, nil, nil)
 	if err != nil {

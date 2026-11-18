@@ -168,6 +168,11 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		}
 		results, err := s.executeToolCalls(session, calls)
 		if err != nil {
+			// сбой или отмена посреди турна: результаты успевших вызовов обязаны дойти
+			// до store, иначе продолжение диалога повторит уже сделанное
+			if appendErr := s.appendToolResults(session, results, -1); appendErr != nil {
+				return "", appendErr
+			}
 			return "", err
 		}
 		parkIndex := -1
@@ -225,19 +230,30 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 }
 
 // appendToolResults пишет результаты турна одним сообщением; skip исключает
-// висящий вызов, который закроется при возобновлении.
+// висящий вызов, который закроется при возобновлении. Вызов не донёс собственный
+// исход, если его прервала отмена сессии: такой вызов получает текст об отмене, а
+// сама запись идёт на отвязанном контексте — исход уже произошёл, отмена его не стирает.
 func (s *Service) appendToolResults(session *runtimeSession, results []core.ToolResult, skip int) error {
+	cancelled := session.ctx.Err()
 	parts := make([]core.Part, 0, len(results))
 	for i := range results {
 		if i == skip || results[i].CallID == "" {
 			continue
 		}
-		parts = append(parts, core.Part{Kind: "tool_result", ToolResult: &results[i]})
+		result := results[i]
+		if cancelled != nil && result.Error == cancelled.Error() {
+			result.Error = prompts.ToolCallCancelled()
+		}
+		parts = append(parts, core.Part{Kind: "tool_result", ToolResult: &result})
 	}
 	if len(parts) == 0 {
 		return nil
 	}
-	return s.appendMessage(session, core.Message{Role: core.RoleTool, Parts: parts})
+	message := core.Message{Role: core.RoleTool, Parts: parts}
+	if cancelled != nil {
+		return s.appendMessageDetached(session, message)
+	}
+	return s.appendMessage(session, message)
 }
 
 // executeToolCalls выполняет неинтерактивные вызовы турна: недоступный фронт
@@ -310,6 +326,18 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 }
 
 func (s *Service) appendMessage(session *runtimeSession, message core.Message) error {
+	return s.appendMessageCtx(session.ctx, session, message)
+}
+
+// appendMessageDetached дописывает сообщение по отвязанному контексту: отмена
+// сессии не отменяет уже произошедший исход.
+func (s *Service) appendMessageDetached(session *runtimeSession, message core.Message) error {
+	ctx, cancel := s.detachedContext()
+	defer cancel()
+	return s.appendMessageCtx(ctx, session, message)
+}
+
+func (s *Service) appendMessageCtx(ctx context.Context, session *runtimeSession, message core.Message) error {
 	// кривые аргументы модели не должны отравлять историю: невалидный JSON ломает marshal следующих запросов к провайдеру.
 	for i := range message.Parts {
 		call := message.Parts[i].ToolCall
@@ -317,18 +345,13 @@ func (s *Service) appendMessage(session *runtimeSession, message core.Message) e
 			call.Arguments = json.RawMessage("{}")
 		}
 	}
-	if err := s.deps.Sessions.AppendHistory(session.ctx, session.conversationID, []core.Message{message}); err != nil {
+	if err := s.deps.Sessions.AppendHistory(ctx, session.conversationID, []core.Message{message}); err != nil {
 		return err
 	}
 	session.mu.Lock()
 	session.history = append(session.history, message)
 	session.mu.Unlock()
-	return s.saveState(session)
-}
-
-// saveState: горячий путь, контекст сессии.
-func (s *Service) saveState(session *runtimeSession) error {
-	return s.deps.Sessions.SaveState(session.ctx, s.stateSnapshot(session))
+	return s.deps.Sessions.SaveState(ctx, s.stateSnapshot(session))
 }
 
 // stateSnapshot: состояние с обновлёнными счётчиками под session.mu.

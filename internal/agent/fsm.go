@@ -238,9 +238,16 @@ func phaseOfStatus(status core.SessionStatus) sessionPhase {
 // уже случившегося исхода.
 func (s *Service) persistDetached(session *runtimeSession) error {
 	state := s.stateSnapshot(session)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.deps.Loop.StateWriteTimeoutMillis)*time.Millisecond)
+	ctx, cancel := s.detachedContext()
 	defer cancel()
 	return s.deps.Sessions.SaveState(ctx, state)
+}
+
+// detachedContext: запись, фиксирующая уже произошедший исход. Контекст сессии её
+// не прерывает, а лимит не даёт зависшему store держать финализацию.
+func (s *Service) detachedContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(
+		context.Background(), time.Duration(s.deps.Loop.StateWriteTimeoutMillis)*time.Millisecond)
 }
 
 // clearPending снимает ожидание ввода: терминальное состояние его не содержит.

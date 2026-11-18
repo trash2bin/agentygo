@@ -35,6 +35,10 @@ func ToolCallInterrupted() string {
 	return mustRender("tool_call_interrupted.tmpl", nil)
 }
 
+func ToolCallCancelled() string {
+	return mustRender("tool_call_cancelled.tmpl", nil)
+}
+
 func ToolTimeout(name string, timeout time.Duration) string {
 	return mustRender("tool_timeout.tmpl", struct {
 		Name    string

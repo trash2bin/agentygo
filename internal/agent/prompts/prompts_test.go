@@ -70,6 +70,11 @@ func TestPromptTexts(t *testing.T) {
 			want: "the previous session ended before this call returned a result\n",
 		},
 		{
+			name: "ToolCallCancelled",
+			got:  ToolCallCancelled(),
+			want: "this call was cancelled before it returned a result: its outcome is unknown, do not assume it did not run\n",
+		},
+		{
 			name: "AskUserSinglePending",
 			got:  AskUserSinglePending(),
 			want: "another questionnaire is already waiting for the user, so this call was rejected",
@@ -99,6 +104,7 @@ func TestModelTextsHaveNoCyrillic(t *testing.T) {
 		"ToolArgsInvalidJson":   ToolArgsInvalidJson("snippet"),
 		"ToolTimeout":           ToolTimeout("name", 30*time.Second),
 		"ToolCallInterrupted":   ToolCallInterrupted(),
+		"ToolCallCancelled":     ToolCallCancelled(),
 	}
 	for name, text := range accessors {
 		t.Run(name, func(t *testing.T) {
