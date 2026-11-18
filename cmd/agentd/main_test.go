@@ -50,7 +50,7 @@ func TestDemoScenarioParksResumesAndCompletes(t *testing.T) {
 				}
 				replies++
 			case core.EventCompleted:
-				if event.Result == nil || event.Result.Status != core.SessionSucceeded {
+				if event.Result == nil || event.Result.Status != core.StatusSucceeded {
 					t.Fatalf("result = %+v, want succeeded", event.Result)
 				}
 				// демо-скрипт задаёт вопрос один раз: повторный опросник означает,
@@ -71,7 +71,7 @@ func TestPrintEventsDoesNotRepeatFinalText(t *testing.T) {
 	session := &cliSession{api: agent.Session{ID: "s1", Events: events}}
 	events <- core.Event{Kind: core.EventText, Text: "Hello"}
 	events <- core.Event{Kind: core.EventFinalText, Text: "Hello (authoritative final)"}
-	events <- core.Event{Kind: core.EventCompleted, Result: &core.SessionResult{Status: core.SessionSucceeded}}
+	events <- core.Event{Kind: core.EventCompleted, Result: &core.SessionResult{Status: core.StatusSucceeded}}
 	close(events)
 	app := &application{}
 	var out bytes.Buffer
@@ -166,7 +166,7 @@ func runDemoSession(t *testing.T, ctx context.Context, app *application, session
 					t.Fatalf("reply: %v", err)
 				}
 			case core.EventCompleted:
-				if event.Result == nil || event.Result.Status != core.SessionSucceeded {
+				if event.Result == nil || event.Result.Status != core.StatusSucceeded {
 					t.Fatalf("result = %+v, want succeeded", event.Result)
 				}
 				if interactions != wantInteractions {

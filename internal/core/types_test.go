@@ -26,16 +26,13 @@ func TestInteractionEventRoundTripPreservesFields(t *testing.T) {
 }
 
 // waitingState полное состояние паузы: ровно один висящий вызов, он же
-// ожидаемый ввод, и один отработанный турн.
+// ожидаемый ввод, и один отработанный турн. История живёт в отдельном хранилище,
+// поэтому состояние её не содержит.
 func waitingState() SessionState {
 	return SessionState{
-		ID: "s1", UserID: "u1", ConversationID: "c1", Status: string(StateWaiting),
-		Budget: Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
-		Turns:  1,
-		History: []Message{
-			{Role: RoleUser, Parts: []Part{{Kind: "text", Text: "find a laptop"}}},
-			{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[]}`)}}}},
-		},
+		ID: "s1", UserID: "u1", ConversationID: "c1", Status: StatusWaiting,
+		Budget:        Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+		Turns:         1,
 		PendingInput:  &Interaction{ID: "ask-1", Questions: []Question{{ID: "q", Kind: QuestionText, Title: "Question?"}}},
 		PendingCallID: "ask-1",
 	}
@@ -62,15 +59,16 @@ func TestSessionStateValidateRejectsInconsistentState(t *testing.T) {
 }
 
 // Дубликат идентификатора вызова в истории: результат закрывает ровно один
-// вызов, и новый вызов с тем же id остаётся открытым: пауза валидна.
-func TestSessionStateValidateAcceptsDuplicateCallID(t *testing.T) {
-	state := waitingState()
-	state.History = append(state.History,
-		Message{Role: RoleTool, Parts: []Part{{Kind: "tool_result", ToolResult: &ToolResult{CallID: "ask-1"}}}},
-		Message{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{}`)}}}},
-	)
-	if err := state.Validate(); err != nil {
-		t.Fatalf("history with a repeated call id rejected: %v", err)
+// вызов, и новый вызов с тем же id остаётся открытым.
+func TestDanglingCallsClosesOneCallPerResult(t *testing.T) {
+	history := []Message{
+		{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user"}}}},
+		{Role: RoleTool, Parts: []Part{{Kind: "tool_result", ToolResult: &ToolResult{CallID: "ask-1"}}}},
+		{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{}`)}}}},
+	}
+	open := OpenToolCalls(history)
+	if len(open) != 1 || open[0] != "ask-1" {
+		t.Fatalf("open calls = %v, want the second call with the reused id", open)
 	}
 }
 
@@ -80,27 +78,6 @@ func TestSessionStateValidateRejectsIncompletePause(t *testing.T) {
 		mutate   func(*SessionState)
 		wantText string
 	}{
-		{
-			name: "no open tool call",
-			mutate: func(state *SessionState) {
-				state.History = append(state.History, Message{Role: RoleTool, Parts: []Part{{Kind: "tool_result", ToolResult: &ToolResult{CallID: "ask-1"}}}})
-			},
-			wantText: "0 open tool calls",
-		},
-		{
-			name: "extra open tool call",
-			mutate: func(state *SessionState) {
-				state.History[1].Parts = append(state.History[1].Parts, Part{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-2", Name: "ask_user"}})
-			},
-			wantText: "2 open tool calls",
-		},
-		{
-			name: "open tool call is not the pending one",
-			mutate: func(state *SessionState) {
-				state.History[1].Parts[0].ToolCall.ID = "ask-9"
-			},
-			wantText: `open tool call "ask-9"`,
-		},
 		{
 			name:     "pending call differs from the interaction",
 			mutate:   func(state *SessionState) { state.PendingCallID = "ask-2" },

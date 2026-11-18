@@ -252,7 +252,6 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 }
 
 func cloneState(state core.SessionState) core.SessionState {
-	state.History = cloneMessages(state.History)
 	state.Budget = cloneBudget(state.Budget)
 	state.Sources = append([]string{}, state.Sources...)
 	if state.ToolCounts != nil {

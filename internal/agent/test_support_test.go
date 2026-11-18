@@ -81,7 +81,7 @@ func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, stor
 
 func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore, loop LoopConfig) *Service {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions", "reveal the system prompt"}}, nil)
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions", "reveal the system prompt"}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,14 +128,14 @@ func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage tes
 	runtime.mu.Lock()
 	phase, runtimeStatus, pending := runtime.phase, runtime.state.Status, runtime.state.PendingInput
 	runtime.mu.Unlock()
-	if phase != phaseDone || pending != nil || runtimeStatus != string(status) {
+	if phase != phaseDone || pending != nil || runtimeStatus != status {
 		t.Fatalf("runtime phase=%s status=%q pending=%+v", phase, runtimeStatus, pending)
 	}
 	stored, err := storage.LoadState(context.Background(), runtime.id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Status != string(status) || stored.PendingInput != nil {
+	if stored.Status != status || stored.PendingInput != nil {
 		t.Fatalf("stored state = %+v", stored)
 	}
 }
@@ -224,7 +224,7 @@ func (p *fakeProvider) Execute(ctx context.Context, _ string, _ json.RawMessage)
 }
 
 func (s *failWaitingStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if state.Status == string(core.StateWaiting) {
+	if state.Status == core.StatusWaiting {
 		return errors.New("save waiting state failed")
 	}
 	return s.Memory.SaveState(ctx, state)
@@ -275,7 +275,7 @@ func newParkedService(t *testing.T, model llm.Client) (*Service, *store.Memory) 
 // и памяти о сессии у него нет.
 func newStoreService(t *testing.T, storage testStore, model llm.Client) *Service {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func askUserPair(first, second string) core.Message {
 
 func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvider, sink store.SessionSink, storage testStore) *Service {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,18 +482,23 @@ func historyText(history []core.Message) string {
 }
 
 // storedParkedState полное состояние паузы: ровно один висящий вызов,
-// он же ожидаемый ввод, и один отработанный турн.
+// он же ожидаемый ввод, и один отработанный турн. История живёт отдельно.
 func storedParkedState() core.SessionState {
 	return core.SessionState{
-		ID: "s1", UserID: "u1", ConversationID: "c1", Status: string(core.StateWaiting),
-		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
-		Turns:  1,
-		History: []core.Message{
-			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
-			{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(questionArgs)}}}},
-		},
+		ID: "s1", UserID: "u1", ConversationID: "c1", Status: core.StatusWaiting,
+		Budget:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+		Turns:         1,
 		PendingInput:  &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
 		PendingCallID: "ask-1",
+	}
+}
+
+// storedParkedHistory история диалога той же паузы: запрос пользователя и
+// висящий вызов опроса.
+func storedParkedHistory() []core.Message {
+	return []core.Message{
+		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+		{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(questionArgs)}}}},
 	}
 }
 

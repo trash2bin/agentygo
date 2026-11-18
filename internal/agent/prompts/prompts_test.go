@@ -45,6 +45,11 @@ func TestPromptTexts(t *testing.T) {
 			want: `call limit reached for "search_offers"`,
 		},
 		{
+			name: "ToolArgumentsTooLarge",
+			got:  ToolArgumentsTooLarge("write_file", 65536),
+			want: `arguments for "write_file" exceed the declared limit of 65536 bytes; send a smaller call`,
+		},
+		{
 			name: "ToolUnavailableFinal",
 			got:  ToolUnavailableFinal(),
 			want: "tools are unavailable on the final turn",
@@ -87,18 +92,19 @@ func TestPromptTexts(t *testing.T) {
 // Модель читает эти тексты как есть: кириллица или пустой вывод регрессия контракта.
 func TestModelTextsHaveNoCyrillic(t *testing.T) {
 	accessors := map[string]string{
-		"System":               System(),
-		"WrapUp":               WrapUp(),
-		"AskUserDescription":   AskUserDescription(),
-		"AskUserDeclined":      AskUserDeclined(),
-		"AskUserSinglePending": AskUserSinglePending(),
-		"ToolUnknown":          ToolUnknown("name"),
-		"ToolBudgetReached":    ToolBudgetReached(),
-		"ToolCallLimit":        ToolCallLimit("name"),
-		"ToolUnavailableFinal": ToolUnavailableFinal(),
-		"ToolArgsInvalidJson":  ToolArgsInvalidJson("snippet"),
-		"ToolTimeout":          ToolTimeout("name", 30*time.Second),
-		"ToolCallInterrupted":  ToolCallInterrupted(),
+		"System":                System(),
+		"WrapUp":                WrapUp(),
+		"AskUserDescription":    AskUserDescription(),
+		"AskUserDeclined":       AskUserDeclined(),
+		"AskUserSinglePending":  AskUserSinglePending(),
+		"ToolUnknown":           ToolUnknown("name"),
+		"ToolBudgetReached":     ToolBudgetReached(),
+		"ToolCallLimit":         ToolCallLimit("name"),
+		"ToolArgumentsTooLarge": ToolArgumentsTooLarge("name", 1024),
+		"ToolUnavailableFinal":  ToolUnavailableFinal(),
+		"ToolArgsInvalidJson":   ToolArgsInvalidJson("snippet"),
+		"ToolTimeout":           ToolTimeout("name", 30*time.Second),
+		"ToolCallInterrupted":   ToolCallInterrupted(),
 	}
 	for name, text := range accessors {
 		t.Run(name, func(t *testing.T) {

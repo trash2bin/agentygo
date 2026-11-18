@@ -118,8 +118,12 @@ func TestParkingStateInStore(t *testing.T) {
 			t.Errorf("pending input questions = %d, want 1", len(state.PendingInput.Questions))
 		}
 	}
-	if len(state.History) < 2 {
-		t.Errorf("parked history has %d messages, want the user message and the tool call", len(state.History))
+	history, err := storage.LoadHistory(context.Background(), state.ConversationID)
+	if err != nil {
+		t.Fatalf("load parked history: %v", err)
+	}
+	if len(history) < 2 {
+		t.Errorf("parked history has %d messages, want the user message and the tool call", len(history))
 	}
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Errorf("parked session wrote a result record: %+v", records)
@@ -542,7 +546,7 @@ func TestParkedSessionWithoutProcessIsDetached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if state.Status != string(core.StateWaiting) || state.PendingInput == nil {
+	if state.Status != core.StatusWaiting || state.PendingInput == nil {
 		t.Errorf("detached pause = status %q pending %v, want untouched waiting with pending input", state.Status, state.PendingInput)
 	}
 }
@@ -567,8 +571,8 @@ func TestParkedSessionExpiresWithoutProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if state.Status != string(core.StateExpired) {
-		t.Errorf("expired status = %q, want %q", state.Status, core.StateExpired)
+	if state.Status != core.StatusExpired {
+		t.Errorf("expired status = %q, want %q", state.Status, core.StatusExpired)
 	}
 	if state.PendingInput != nil || state.ExpiresAtUnixMillis != 0 {
 		t.Errorf("expired detached pause keeps state: pending=%v expires=%d", state.PendingInput, state.ExpiresAtUnixMillis)
@@ -592,8 +596,8 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if state.Status != string(core.StateCancelled) {
-		t.Errorf("stopped detached pause = status %q, want %q", state.Status, core.StateCancelled)
+	if state.Status != core.StatusCancelled {
+		t.Errorf("stopped detached pause = status %q, want %q", state.Status, core.StatusCancelled)
 	}
 	if state.PendingInput != nil {
 		t.Errorf("cancelled detached pause keeps pending input: %+v", state.PendingInput)
@@ -623,7 +627,7 @@ func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	if failed.Result.Turns != 1 {
 		t.Fatalf("turns = %d, want the turn to end on the park write failure", failed.Result.Turns)
 	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
+	assertTerminalNotWaiting(t, runtime, storage, core.StatusFailed)
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "retry"}); err != nil {
 		t.Fatalf("user slot is not released after a failed park: %v", err)
 	}
@@ -656,5 +660,5 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionCancelled)
+	assertTerminalNotWaiting(t, runtime, storage, core.StatusCancelled)
 }

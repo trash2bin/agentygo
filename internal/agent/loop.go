@@ -19,7 +19,7 @@ import (
 func (s *Service) run(session *runtimeSession, initialText string) {
 	s.execute(session, func() error {
 		// системное сообщение открывает только новый диалог: продолженная история уже его содержит
-		if len(session.state.History) == 0 && s.deps.Loop.SystemPrompt != "" {
+		if session.historyLen() == 0 && s.deps.Loop.SystemPrompt != "" {
 			if err := s.appendMessage(session, core.Message{
 				Role:  core.RoleSystem,
 				Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}},
@@ -54,12 +54,12 @@ func (session *runtimeSession) finalAnswer() string {
 // execute общая обёртка работы loop для старта и возобновления: паника и ошибка
 // финализируют сессию, парковка не финализирует.
 func (s *Service) execute(session *runtimeSession, body func() error) {
-	status := core.SessionFailed
+	status := core.StatusFailed
 	var runErr error
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			runErr = fmt.Errorf("agent loop panic: %v", recovered)
-			status = core.SessionFailed
+			status = core.StatusFailed
 			s.deps.Logger.Error("agent loop panic", "session_id", session.id, "panic", recovered)
 		}
 		if errors.Is(runErr, control.ErrParked) {
@@ -74,9 +74,9 @@ func (s *Service) execute(session *runtimeSession, body func() error) {
 	}
 	switch {
 	case runErr == nil:
-		status = core.SessionSucceeded
+		status = core.StatusSucceeded
 	case sessionCancelled(session, runErr):
-		status = core.SessionCancelled
+		status = core.StatusCancelled
 	}
 }
 
@@ -135,7 +135,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			Model:          session.budget.limit.Model,
 			ModelFallbacks: append([]string(nil), session.budget.limit.ModelFallbacks...),
 			Pool:           session.budget.limit.Pool,
-			Messages:       cloneHistory(session.state.History),
+			Messages:       session.historySnapshot(),
 			Tools:          definitions,
 			Thinking:       session.budget.limit.Thinking,
 			Final:          finalCall,
@@ -326,7 +326,7 @@ func (s *Service) appendMessage(session *runtimeSession, message core.Message) e
 		return err
 	}
 	session.mu.Lock()
-	session.state.History = append(session.state.History, message)
+	session.history = append(session.history, message)
 	session.mu.Unlock()
 	return s.saveState(session)
 }
@@ -434,19 +434,19 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 		}
 		finalEvent := core.Event{SessionID: session.id, Kind: core.EventCompleted, Result: &result}
 		switch status {
-		case core.SessionFailed:
+		case core.StatusFailed:
 			finalEvent.Kind = core.EventFailed
 			finalEvent.Error = "Could not complete the request."
 			if runErr != nil {
 				finalEvent.Error = runErr.Error()
 				s.deps.Logger.Error("agent session failed", "session_id", session.id, "error", runErr)
 			}
-		case core.SessionCancelled:
+		case core.StatusCancelled:
 			finalEvent.Kind = core.EventCancelled
 		}
 		s.dropSlot(session)
 		s.release(session)
-		if text := session.finalAnswer(); status == core.SessionSucceeded && text != "" {
+		if text := session.finalAnswer(); status == core.StatusSucceeded && text != "" {
 			finalText := core.Event{SessionID: session.id, Kind: core.EventFinalText, Text: text}
 			if !s.sendTerminal(session, finalText) {
 				s.deps.Logger.Error("terminal event not delivered", "session_id", session.id, "kind", finalText.Kind)
@@ -464,7 +464,7 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 // исход работы к этому моменту уже записан.
 // failureCause: у отменённой сессии причина это сама отмена, сообщать нечего.
 func failureCause(status core.SessionStatus, runErr error) string {
-	if runErr == nil || status == core.SessionSucceeded || status == core.SessionCancelled {
+	if runErr == nil || status == core.StatusSucceeded || status == core.StatusCancelled {
 		return ""
 	}
 	return runErr.Error()
@@ -519,6 +519,22 @@ func cloneHistory(messages []core.Message) []core.Message {
 	cloned := make([]core.Message, len(messages))
 	copy(cloned, messages)
 	return cloned
+}
+
+// historySnapshot копия среза для отправки провайдеру: сообщения неизменяемы после
+// записи (дописывается только срез), поэтому хватает копии заголовков. Правило
+// держится на том, что сообщение не правится после appendMessage — новые данные
+// это новое сообщение.
+func (session *runtimeSession) historySnapshot() []core.Message {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return cloneHistory(session.history)
+}
+
+func (session *runtimeSession) historyLen() int {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return len(session.history)
 }
 
 func toolCallID(call *core.ToolCall) string {

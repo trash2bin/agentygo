@@ -93,11 +93,11 @@ func TestStopAfterResumeStartCancelsLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load final state: %v", err)
 	}
-	if state.Status != string(core.SessionCancelled) {
-		t.Errorf("stored status = %q, want %q", state.Status, core.SessionCancelled)
+	if state.Status != core.StatusCancelled {
+		t.Errorf("stored status = %q, want %q", state.Status, core.StatusCancelled)
 	}
 	records := storage.SessionRecords()
-	if len(records) != 1 || records[0].Result.Status != core.SessionCancelled {
+	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
 		t.Errorf("session result records = %+v, want one cancelled record", records)
 	}
 }
@@ -116,7 +116,7 @@ func TestStopLosingCaptureReachesTerminalState(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		return state.Status != string(core.StateWaiting) && state.Status != string(core.StateRunning)
+		return state.Status != core.StatusWaiting && state.Status != core.StatusRunning
 	})
 	if !terminal {
 		state, _ := storage.LoadState(context.Background(), session.ID)
@@ -183,23 +183,26 @@ func TestConcurrentReplyAndStopTerminatesSession(t *testing.T) {
 			t.Fatalf("iteration %d: %d replies were accepted, want exactly one", i, accepted)
 		}
 
+		// финализация пишет статус и результат двумя шагами, поэтому ждать надо оба:
+		// ожидание одного статуса читает записи ровно в окне между ними
 		terminal := awaitCondition(5*time.Second, func() bool {
 			state, err := storage.LoadState(context.Background(), session.ID)
-			if err != nil {
+			if err != nil || state.Status == core.StatusWaiting || state.Status == core.StatusRunning {
 				return false
 			}
-			return state.Status != string(core.StateWaiting) && state.Status != string(core.StateRunning)
+			return len(storage.SessionRecords()) == 1
 		})
 		if !terminal {
 			state, _ := storage.LoadState(context.Background(), session.ID)
-			t.Fatalf("iteration %d: session stayed %q after a concurrent reply and stop", i, state.Status)
+			t.Fatalf("iteration %d: session stayed %q with %d result records after a concurrent reply and stop",
+				i, state.Status, len(storage.SessionRecords()))
 		}
 		state, err := storage.LoadState(context.Background(), session.ID)
 		if err != nil {
 			t.Fatalf("iteration %d: load state: %v", i, err)
 		}
-		if state.Status != string(core.SessionCancelled) {
-			t.Errorf("iteration %d: status = %q, want %q", i, state.Status, core.SessionCancelled)
+		if state.Status != core.StatusCancelled {
+			t.Errorf("iteration %d: status = %q, want %q", i, state.Status, core.StatusCancelled)
 		}
 		records := storage.SessionRecords()
 		if len(records) != 1 {
@@ -260,7 +263,7 @@ type parkedStore struct {
 }
 
 func (s *parkedStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if state.Status == string(core.StateWaiting) {
+	if state.Status == core.StatusWaiting {
 		s.mu.Lock()
 		s.parked = append(s.parked, state)
 		s.mu.Unlock()
@@ -303,12 +306,13 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 	}
 	// пауза записана раньше опросника: иначе быстрый ответ обгонит результаты турна
 	parked := storage.firstParked(t)
-	if count := resultCount(parked.History, "t-1"); count != 1 {
-		t.Fatalf("parked state closes t-1 %d times, want exactly once: %+v", count, parked.History)
+	parkedHistory := historyOf(t, storage, parked.ID)
+	if count := resultCount(parkedHistory, "t-1"); count != 1 {
+		t.Fatalf("parked state closes t-1 %d times, want exactly once: %+v", count, parkedHistory)
 	}
 	// запись паузы обязана быть готовой к возобновлению: открыт только ожидаемый вызов
-	if open := core.OpenToolCalls(parked.History); len(open) != 1 || open[0] != parked.PendingCallID {
-		t.Fatalf("parked history leaves open %v, want exactly the pending call %q: %+v", open, parked.PendingCallID, parked.History)
+	if open := core.OpenToolCalls(parkedHistory); len(open) != 1 || open[0] != parked.PendingCallID {
+		t.Fatalf("parked history leaves open %v, want exactly the pending call %q: %+v", open, parked.PendingCallID, parkedHistory)
 	}
 
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
@@ -337,8 +341,8 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load final state: %v", err)
 	}
-	if state.Status != string(core.SessionSucceeded) {
-		t.Errorf("final status = %q, want %q", state.Status, core.SessionSucceeded)
+	if state.Status != core.StatusSucceeded {
+		t.Errorf("final status = %q, want %q", state.Status, core.StatusSucceeded)
 	}
 }
 
@@ -440,7 +444,7 @@ func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	if failed.Result.Turns != 1 {
 		t.Fatalf("turns = %d, want turn to end on write failure", failed.Result.Turns)
 	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
+	assertTerminalNotWaiting(t, runtime, storage, core.StatusFailed)
 }
 
 func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
@@ -468,5 +472,115 @@ func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
 	if failed.Result.Turns != 1 {
 		t.Fatalf("turns = %d, want turn to end on save failure", failed.Result.Turns)
 	}
-	assertTerminalNotWaiting(t, runtime, storage, core.SessionFailed)
+	assertTerminalNotWaiting(t, runtime, storage, core.StatusFailed)
+}
+
+// Согласованность паузы с историей проверяет агент: store хранит статус и
+// историю раздельно, поэтому единственное место, где видны оба, — возобновление.
+func TestValidatePauseNeedsExactlyThePendingOpenCall(t *testing.T) {
+	state := storedParkedState()
+	if err := validatePause(state, storedParkedHistory()); err != nil {
+		t.Fatalf("consistent pause rejected: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		history  []core.Message
+		wantText string
+	}{
+		{
+			name: "no open tool call",
+			history: append(storedParkedHistory(),
+				core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{CallID: "ask-1"}}}}),
+			wantText: "0 open tool calls",
+		},
+		{
+			name: "extra open tool call",
+			history: append(storedParkedHistory(),
+				core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-2", Name: control.AskUserName}}}}),
+			wantText: "2 open tool calls",
+		},
+		{
+			name: "open tool call is not the pending one",
+			history: append(storedParkedHistory(),
+				core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{CallID: "ask-1"}}}},
+				core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-9", Name: control.AskUserName}}}}),
+			wantText: `open tool call "ask-9"`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validatePause(state, test.history)
+			if err == nil {
+				t.Fatal("pause inconsistent with the history was accepted")
+			}
+			if !strings.Contains(err.Error(), test.wantText) {
+				t.Errorf("error = %q, want it to point at %q", err, test.wantText)
+			}
+		})
+	}
+}
+
+// Дубликат идентификатора вызова не закрывает вызовы пачкой: результат
+// закрывает ровно один вызов, пауза остаётся валидной.
+func TestValidatePauseAcceptsReusedCallID(t *testing.T) {
+	history := append(storedParkedHistory(),
+		core.Message{Role: core.RoleTool, Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{CallID: "ask-1"}}}},
+		core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: control.AskUserName}}}},
+	)
+	if err := validatePause(storedParkedState(), history); err != nil {
+		t.Fatalf("history with a repeated call id rejected: %v", err)
+	}
+}
+
+// Паузу мог снять другой инстанс: терминальный статус в store означает, что
+// возобновлять нечего. Рантайм закрывается, исход второй раз не пишется, слот
+// освобождается — иначе сессия осталась бы захваченной навсегда.
+func TestReplyOnExternallySettledParkAbandonsRuntime(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("done")},
+	}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	_ = service.RegisterFront("cli", FrontCapabilities{})
+	parked := startParked(t, service, "u-stale-park")
+
+	state, err := storage.LoadState(context.Background(), parked.ID)
+	if err != nil {
+		t.Fatalf("load parked state: %v", err)
+	}
+	state.Status = core.StatusCancelled
+	state.PendingInput = nil
+	state.PendingCallID = ""
+	if err := storage.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("settle parked state: %v", err)
+	}
+
+	if err := service.Reply(context.Background(), parked.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+		t.Fatalf("reply on a settled park: %v", err)
+	}
+	settled := awaitCondition(5*time.Second, func() bool {
+		_, exists := service.session(parked.ID)
+		return !exists
+	})
+	if !settled {
+		t.Fatal("runtime session of a settled park stayed captured")
+	}
+	stored, err := storage.LoadState(context.Background(), parked.ID)
+	if err != nil {
+		t.Fatalf("load settled state: %v", err)
+	}
+	if stored.Status != core.StatusCancelled {
+		t.Fatalf("status = %q, want the external outcome %q", stored.Status, core.StatusCancelled)
+	}
+	if records := storage.SessionRecords(); len(records) != 0 {
+		t.Fatalf("session results = %d, want the external outcome not to be written twice", len(records))
+	}
+	// слот и запись пользователя отпущены: следующая реплика начинается свободно
+	next, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-stale-park", Text: "again"})
+	if err != nil {
+		t.Fatalf("start after a settled park: %v", err)
+	}
+	readKind(t, next.Events, core.EventCompleted)
 }

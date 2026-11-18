@@ -61,6 +61,10 @@ type ToolDef struct {
 	// TimeoutMillis переопределяет таймаут исполнения: > 0 предел, < 0 без ограничения,
 	// 0 время не объявлено (тул не регистрируется, поставщик может подставить своё).
 	TimeoutMillis int `json:"timeout_millis,omitempty"`
+	// MaxArgumentsBytes предел аргументов вызова: > 0 предел, ≤ 0 не объявлено и ядро
+	// не ограничивает. Значение выбирает поставщик тула: он знает, сколько его
+	// исполнению нужно, у ядра такого знания нет.
+	MaxArgumentsBytes int `json:"max_arguments_bytes,omitempty"`
 }
 
 type Usage struct {
@@ -148,23 +152,19 @@ type Answer struct {
 	Text       string   `json:"text,omitempty"`
 }
 
+// SessionStatus одно поле на два вопроса: чем сессия занята сейчас и чем кончилась.
+// running/waiting/superseded/expired живут в store, терминальная тройка совпадает
+// с исходом прогона в результате сессии.
 type SessionStatus string
 
 const (
-	SessionSucceeded SessionStatus = "succeeded"
-	SessionFailed    SessionStatus = "failed"
-	SessionCancelled SessionStatus = "cancelled"
-)
-
-// Статусы состояния сессии в store; терминальные статусы совпадают с SessionStatus.
-type SessionStateStatus string
-
-const (
-	StateRunning    SessionStateStatus = "running"
-	StateWaiting    SessionStateStatus = "waiting"
-	StateSuperseded SessionStateStatus = "superseded"
-	StateExpired    SessionStateStatus = "expired"
-	StateCancelled  SessionStateStatus = SessionStateStatus(SessionCancelled)
+	StatusRunning    SessionStatus = "running"
+	StatusWaiting    SessionStatus = "waiting"
+	StatusSuperseded SessionStatus = "superseded"
+	StatusExpired    SessionStatus = "expired"
+	StatusSucceeded  SessionStatus = "succeeded"
+	StatusFailed     SessionStatus = "failed"
+	StatusCancelled  SessionStatus = "cancelled"
 )
 
 type SessionResult struct {
@@ -203,8 +203,7 @@ type SessionState struct {
 	ID             string         `json:"id"`
 	UserID         string         `json:"user_id"`
 	ConversationID string         `json:"conversation_id"`
-	Status         string         `json:"status"`
-	History        []Message      `json:"history"`
+	Status         SessionStatus  `json:"status"`
 	Budget         Budget         `json:"budget"`
 	Turns          int            `json:"turns"`
 	ToolCalls      int            `json:"tool_calls"`
@@ -223,7 +222,8 @@ type SessionState struct {
 
 // Validate отсекает состояние, которого не хватает для продолжения: нули вместо
 // счётчиков вернули бы сессию в работу с обнулёнными бюджетами. Состояние паузы
-// обязано содержать ровно один висящий вызов, тот, который закроет возобновление.
+// обязано ссылаться на ожидаемый ввод; согласованность с историей (ровно один
+// висящий вызов — он же ожидаемый) проверяет агент, у которого есть оба.
 func (state SessionState) Validate() error {
 	switch {
 	case state.ID == "":
@@ -238,23 +238,16 @@ func (state SessionState) Validate() error {
 		return errors.New("session state has an incomplete budget")
 	case (state.PendingInput == nil) != (state.PendingCallID == ""):
 		return errors.New("session state has inconsistent pending input")
-	case state.Status == string(StateWaiting) && state.PendingInput == nil:
+	case state.Status == StatusWaiting && state.PendingInput == nil:
 		return errors.New("session state waits for user input without a pending interaction")
 	case state.PendingInput != nil && state.PendingCallID != state.PendingInput.ID:
 		return fmt.Errorf("session state has pending call %q for interaction %q", state.PendingCallID, state.PendingInput.ID)
 	}
-	if state.Status != string(StateWaiting) {
+	if state.Status != StatusWaiting {
 		return nil
 	}
 	if state.Turns < 1 {
 		return fmt.Errorf("session state waits with %d turns, want at least 1", state.Turns)
-	}
-	open := OpenToolCalls(state.History)
-	if len(open) != 1 {
-		return fmt.Errorf("session state waits with %d open tool calls, want exactly the pending one", len(open))
-	}
-	if open[0] != state.PendingCallID {
-		return fmt.Errorf("session state waits with open tool call %q, want the pending one %q", open[0], state.PendingCallID)
 	}
 	return nil
 }

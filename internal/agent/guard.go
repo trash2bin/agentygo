@@ -17,9 +17,17 @@ var (
 	ErrPromptInjection = errors.New("message matches a prompt-injection pattern")
 )
 
+// InputGuard политика входа, обязательная зависимость ядра. Политики нет —
+// подставляется NilGuard явно: отсутствие входа в зависимостях остаётся ошибкой
+// конфигурации, а не тихо отключённой защитой.
 type InputGuard interface {
 	Validate(string) error
 }
+
+// NilGuard ничего не проверяет: политика входа отключена осознанно.
+type NilGuard struct{}
+
+func (NilGuard) Validate(string) error { return nil }
 
 type GuardConfig struct {
 	MaxRunes          int      `json:"max_runes"`
@@ -33,14 +41,14 @@ type PatternGuard struct {
 	meter    meter.Meter
 }
 
-func NewPatternGuard(config GuardConfig, logger *slog.Logger, metrics ...meter.Meter) (*PatternGuard, error) {
+func NewPatternGuard(config GuardConfig, logger *slog.Logger, metrics meter.Meter) (*PatternGuard, error) {
+	if metrics == nil {
+		metrics = meter.Noop{}
+	}
 	if config.MaxRunes < 1 {
 		return nil, errors.New("guard max_runes must be positive")
 	}
-	guard := &PatternGuard{maxRunes: config.MaxRunes, logger: logger, meter: meter.Noop{}}
-	if len(metrics) > 0 && metrics[0] != nil {
-		guard.meter = metrics[0]
-	}
+	guard := &PatternGuard{maxRunes: config.MaxRunes, logger: logger, meter: metrics}
 	for _, pattern := range config.InjectionPatterns {
 		compiled, err := regexp.Compile("(?i)" + normalizeForMatch(pattern))
 		if err != nil {

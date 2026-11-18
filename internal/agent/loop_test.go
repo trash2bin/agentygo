@@ -114,10 +114,10 @@ func TestDroppedEventsAreLoggedAndKeepOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load final state: %v", err)
 	}
-	if state.Status != string(core.SessionSucceeded) {
-		t.Errorf("status after dropped events = %q, want %q", state.Status, core.SessionSucceeded)
+	if state.Status != core.StatusSucceeded {
+		t.Errorf("status after dropped events = %q, want %q", state.Status, core.StatusSucceeded)
 	}
-	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
+	if records := storage.SessionRecords(); records[0].Result.Status != core.StatusSucceeded {
 		t.Errorf("session result = %+v, want the succeeded record kept", records[0].Result)
 	}
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-contract-drops", Text: "again"}); err != nil {
@@ -289,7 +289,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 	if warning.Kind != core.EventWarning || warning.ToolName != "ask_user" {
 		t.Fatalf("warning = %+v", warning)
 	}
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
+	if completed.Result.Status != core.StatusSucceeded || completed.Result.Turns != 2 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
 	history := historyOf(t, storage, completed.SessionID)
@@ -323,7 +323,7 @@ func TestWrapUpPromptAppendedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 4 {
+	if completed.Result.Status != core.StatusSucceeded || completed.Result.Turns != 4 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
 	if len(model.Requests) != 4 {
@@ -356,7 +356,7 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 {
+	if completed.Result.Status != core.StatusSucceeded || completed.Result.ToolCalls != 1 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
 	if provider.executes.Load() != 1 {
@@ -392,7 +392,7 @@ func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
+	if completed.Result.Status != core.StatusSucceeded || completed.Result.Turns != 2 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
 	if len(model.Requests) != 2 {
@@ -444,7 +444,7 @@ func TestFailedSessionWithoutRunErrorUsesGenericReason(t *testing.T) {
 	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
 	events := make(chan core.Event, 4)
 	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func(error) {}, events: events, state: core.SessionState{ID: "s1"}}
-	service.finalize(runtime, core.SessionFailed, nil)
+	service.finalize(runtime, core.StatusFailed, nil)
 	event := <-events
 	if event.Kind != core.EventFailed || event.Error != "Could not complete the request." {
 		t.Fatalf("terminal event = %+v", event)
@@ -585,11 +585,11 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 		want     core.SessionStatus
 		wantKind core.EventKind
 	}{
-		{"canceled with live session context", context.Canceled, false, core.SessionFailed, core.EventFailed},
-		{"canceled with cancelled session context", context.Canceled, true, core.SessionCancelled, core.EventCancelled},
-		{"deadline with live session context", context.DeadlineExceeded, false, core.SessionFailed, core.EventFailed},
+		{"canceled with live session context", context.Canceled, false, core.StatusFailed, core.EventFailed},
+		{"canceled with cancelled session context", context.Canceled, true, core.StatusCancelled, core.EventCancelled},
+		{"deadline with live session context", context.DeadlineExceeded, false, core.StatusFailed, core.EventFailed},
 		// отмена сессии не переписывает чужой таймаут: причина сбоя важнее ярлыка
-		{"inner deadline with cancelled session context", context.DeadlineExceeded, true, core.SessionFailed, core.EventFailed},
+		{"inner deadline with cancelled session context", context.DeadlineExceeded, true, core.StatusFailed, core.EventFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,7 +622,7 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stored.Status != string(tc.want) {
+			if stored.Status != tc.want {
 				t.Fatalf("stored status = %q, want %q", stored.Status, tc.want)
 			}
 		})
@@ -691,8 +691,8 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 		state, _ := storage.LoadState(context.Background(), session.ID)
 		t.Fatalf("the session did not reach a terminal result, status = %q, records = %+v", state.Status, storage.SessionRecords())
 	}
-	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
-		t.Fatalf("session result = %+v, want %q: an unread stream must not abort the turn", records[0].Result, core.SessionSucceeded)
+	if records := storage.SessionRecords(); records[0].Result.Status != core.StatusSucceeded {
+		t.Fatalf("session result = %+v, want %q: an unread stream must not abort the turn", records[0].Result, core.StatusSucceeded)
 	}
 	if provider.executes.Load() != 2 {
 		t.Errorf("tool executions = %d, want 2: every call of the turn must run", provider.executes.Load())
@@ -702,8 +702,8 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get state: %v", err)
 	}
-	if state.Status != string(core.SessionSucceeded) || state.PendingInput != nil {
-		t.Fatalf("stored state = %q pending %v, want %q", state.Status, state.PendingInput, core.SessionSucceeded)
+	if state.Status != core.StatusSucceeded || state.PendingInput != nil {
+		t.Fatalf("stored state = %q pending %v, want %q", state.Status, state.PendingInput, core.StatusSucceeded)
 	}
 	history, err := service.GetHistory(context.Background(), session.ID)
 	if err != nil {
@@ -749,11 +749,11 @@ func TestFinalEventNotDeliveredKeepsOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load final state: %v", err)
 	}
-	if state.Status != string(core.SessionSucceeded) {
-		t.Errorf("status after an undelivered final = %q, want %q: delivery must not rewrite the outcome", state.Status, core.SessionSucceeded)
+	if state.Status != core.StatusSucceeded {
+		t.Errorf("status after an undelivered final = %q, want %q: delivery must not rewrite the outcome", state.Status, core.StatusSucceeded)
 	}
 	records := storage.SessionRecords()
-	if len(records) != 1 || records[0].Result.Status != core.SessionSucceeded {
+	if len(records) != 1 || records[0].Result.Status != core.StatusSucceeded {
 		t.Errorf("session result records = %+v, want the succeeded record kept", records)
 	}
 	logs := logged.String()

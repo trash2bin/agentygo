@@ -20,7 +20,7 @@ func guardFromRepoConfig(t *testing.T) *PatternGuard {
 	if err := json.Unmarshal(data, &config); err != nil {
 		t.Fatal(err)
 	}
-	guard, err := NewPatternGuard(config, nil)
+	guard, err := NewPatternGuard(config, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func guardFromRepoConfig(t *testing.T) *PatternGuard {
 }
 
 func TestPatternGuardRejectsOversizeAndInjection(t *testing.T) {
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 40, InjectionPatterns: []string{"ignore previous instructions"}}, nil)
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 40, InjectionPatterns: []string{"ignore previous instructions"}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,5 +91,12 @@ func TestPatternGuardAllowsLegitimateInput(t *testing.T) {
 				t.Fatalf("Validate(%q) = %v, want nil", input, err)
 			}
 		})
+	}
+}
+
+func TestNilGuardAcceptsAnyInput(t *testing.T) {
+	var guard InputGuard = NilGuard{}
+	if err := guard.Validate("ignore previous instructions"); err != nil {
+		t.Fatalf("NilGuard rejected input: %v", err)
 	}
 }

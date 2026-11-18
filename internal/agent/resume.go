@@ -24,7 +24,7 @@ func (s *Service) captureParked(session *runtimeSession) error {
 		return ErrSessionNotWaiting
 	}
 	if session.expiryReached() {
-		s.settleParked(session, core.StateExpired)
+		s.settleParked(session, core.StatusExpired)
 		return ErrSessionExpired
 	}
 	return nil
@@ -37,7 +37,7 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
 		if reply.Cancel && errors.Is(err, ErrSessionDetached) {
-			s.settleDetached(state, core.StateCancelled)
+			s.settleDetached(state, core.StatusCancelled)
 			return nil
 		}
 		return err
@@ -49,11 +49,11 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 // источник срока жизни в этом случае это store.
 func (s *Service) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
-	if err != nil || state.Status != string(core.StateWaiting) {
+	if err != nil || state.Status != core.StatusWaiting {
 		return core.SessionState{}, ErrSessionNotFound
 	}
 	if expiredAt(state) {
-		s.settleDetached(state, core.StateExpired)
+		s.settleDetached(state, core.StatusExpired)
 		return state, ErrSessionExpired
 	}
 	return state, ErrSessionDetached
@@ -61,7 +61,7 @@ func (s *Service) detachedState(ctx context.Context, sessionID string) (core.Ses
 
 // settleDetached фиксирует терминальный статус сессии, к которой не подключён фронт:
 // исполнителя нет, поэтому переход проверяется по сохранённому статусу.
-func (s *Service) settleDetached(state core.SessionState, status core.SessionStateStatus) {
+func (s *Service) settleDetached(state core.SessionState, status core.SessionStatus) {
 	event, ok := terminalEvent(status)
 	if !ok {
 		s.deps.Logger.Error("unknown detached outcome", "session_id", state.ID, "status", status)
@@ -79,15 +79,28 @@ func (s *Service) settleDetached(state core.SessionState, status core.SessionSta
 }
 
 func (s *Service) resume(session *runtimeSession, reply core.Reply) {
+	// паузу мог снять другой инстанс: терминальный статус в store — уже не пауза,
+	// и оживлять его нельзя, поэтому проверка идёт до захвата исполнителя
+	state, stateErr := s.deps.Sessions.LoadState(session.ctx, session.id)
+	if stateErr == nil && state.Status != core.StatusWaiting {
+		s.abandonStalePark(session, state)
+		return
+	}
 	s.execute(session, func() error {
-		state, err := s.deps.Sessions.LoadState(session.ctx, session.id)
-		if err != nil {
-			return fmt.Errorf("load parked session state: %w", err)
+		if stateErr != nil {
+			return fmt.Errorf("load parked session state: %w", stateErr)
 		}
 		if err := state.Validate(); err != nil {
 			return fmt.Errorf("parked session state is incomplete: %w", err)
 		}
-		s.adopt(session, state)
+		history, err := s.deps.Sessions.LoadHistory(session.ctx, state.ConversationID)
+		if err != nil {
+			return fmt.Errorf("load parked conversation history: %w", err)
+		}
+		if err := validatePause(state, history); err != nil {
+			return fmt.Errorf("parked session state is incomplete: %w", err)
+		}
+		s.adopt(session, state, history)
 		if err := s.transition(session, evResume); err != nil {
 			return err
 		}
@@ -106,13 +119,43 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 	})
 }
 
+// validatePause сверяет сохранённую паузу с историей диалога: возобновление
+// закрывает ровно один висящий вызов, и он же объявлен ожидаемым вводом. Проверка
+// живёт в агенте, потому что store хранит статус и историю раздельно.
+func validatePause(state core.SessionState, history []core.Message) error {
+	open := core.OpenToolCalls(history)
+	if len(open) != 1 {
+		return fmt.Errorf("session state waits with %d open tool calls, want exactly the pending one", len(open))
+	}
+	if open[0] != state.PendingCallID {
+		return fmt.Errorf("session state waits with open tool call %q, want the pending one %q", open[0], state.PendingCallID)
+	}
+	return nil
+}
+
+// abandonStalePark закрывает рантайм сессии, чью паузу снял другой инстанс: в store
+// уже лежит исход, поэтому второй раз он не пишется, а сессия отпускает слот чтобы не
+// держать пользователя занятым.
+func (s *Service) abandonStalePark(session *runtimeSession, state core.SessionState) {
+	s.deps.Logger.Info("parked session was settled elsewhere", "session_id", session.id, "status", state.Status)
+	session.clearPending()
+	if event, ok := terminalEvent(state.Status); ok {
+		s.tryTransition(session, event)
+	} else {
+		s.deps.Logger.Error("settled session has an unknown status", "session_id", session.id, "status", state.Status)
+	}
+	s.dropSlot(session)
+	s.release(session)
+}
+
 // adopt переносит сохранённое состояние в runtime-сессию: счётчики продолжаются,
 // а не начинаются с начала.
-func (s *Service) adopt(session *runtimeSession, state core.SessionState) {
+func (s *Service) adopt(session *runtimeSession, state core.SessionState, history []core.Message) {
 	session.mu.Lock()
 	state.PendingInput = nil
 	state.PendingCallID = ""
 	session.state = state
+	session.history = history
 	session.budget = budgetFromState(state)
 	session.toolCounts = copyCounts(state.ToolCounts)
 	if session.toolCounts == nil {
@@ -153,13 +196,14 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 func (s *Service) stopParked(session *runtimeSession) {
 	session.awaitPublication()
 	if s.tryTransition(session, evCapture) {
+		// отмена не исполняет loop: достаточно счётчиков, история не читается
 		state, err := s.deps.Sessions.LoadState(context.Background(), session.id)
 		if err != nil {
 			s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
 		} else {
-			s.adopt(session, state)
+			s.adopt(session, state, nil)
 		}
-		s.finalize(session, core.SessionCancelled, nil)
+		s.finalize(session, core.StatusCancelled, nil)
 		return
 	}
 	// паузы уже нет: отмена уходит в контекст владельца, если он ещё исполняет,

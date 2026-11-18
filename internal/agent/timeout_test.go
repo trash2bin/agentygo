@@ -33,7 +33,7 @@ func TestToolTimeoutKeepsSessionRunning(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded {
+	if completed.Result.Status != core.StatusSucceeded {
 		t.Fatalf("status = %q, want the session to continue after the tool timeout", completed.Result.Status)
 	}
 	history := historyOf(t, storage, session.ID)
@@ -70,7 +70,7 @@ func TestControlToolOutlivesToolTimeout(t *testing.T) {
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply after a pause longer than the tool timeout: %v", err)
 	}
-	if completed := readKind(t, session.Events, core.EventCompleted); completed.Result.Status != core.SessionSucceeded {
+	if completed := readKind(t, session.Events, core.EventCompleted); completed.Result.Status != core.StatusSucceeded {
 		t.Fatalf("status = %q, want success", completed.Result.Status)
 	}
 }

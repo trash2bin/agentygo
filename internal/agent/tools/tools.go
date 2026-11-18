@@ -72,7 +72,10 @@ type Typed[In, Out any] struct {
 	// (предел задаёт сторож длительности сессии), 0 не объявлено и тул не регистрируется.
 	// Для control-тула не применяется.
 	TimeoutMillis int
-	Handler       func(ctx context.Context, callID string, in In) (Out, error)
+	// MaxArgumentsBytes сколько терпят аргументы вызова: ≤ 0 не объявлено, ядро не
+	// ограничивает.
+	MaxArgumentsBytes int
+	Handler           func(ctx context.Context, callID string, in In) (Out, error)
 }
 
 // Register добавляет typed-тулз: схема компилируется один раз при регистрации,
@@ -91,7 +94,8 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	}
 	return r.register(registeredTool{
 		definition: core.ToolDef{
-			Name: tool.Name, Description: tool.Description, InputSchema: raw, TimeoutMillis: tool.TimeoutMillis,
+			Name: tool.Name, Description: tool.Description, InputSchema: raw,
+			TimeoutMillis: tool.TimeoutMillis, MaxArgumentsBytes: tool.MaxArgumentsBytes,
 		},
 		schema:  compiled,
 		control: tool.Control,
@@ -192,13 +196,21 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 		err := errors.New(prompts.ToolUnknown(call.Name))
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
+	// предел аргументов объявляет поставщик тула: у ядра своего значения нет, поэтому
+	// без объявления проверки не происходит
+	if limit := tool.definition.MaxArgumentsBytes; limit > 0 && len(call.Arguments) > limit {
+		err := errors.New(prompts.ToolArgumentsTooLarge(call.Name, limit))
+		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
+	}
+	if err := validateArguments(tool.schema, call.Arguments); err != nil {
+		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
+	}
+	// сторож частоты стоит после проверок: отклонённый вызов не занимает место в
+	// очереди тех, что дойдут до исполнения
 	if limiter != nil {
 		if err := limiter.Wait(ctx); err != nil {
 			return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 		}
-	}
-	if err := validateArguments(tool.schema, call.Arguments); err != nil {
-		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
 	output, err := r.run(ctx, tool, call)
 	result := core.ToolResult{CallID: call.ID, Name: call.Name, Output: output}

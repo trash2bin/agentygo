@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,6 +94,7 @@ type runtimeSession struct {
 	// отдельную ошибку. Фаза этого не помнит, обе сессии в phaseActive.
 	pauseAnswered bool
 	state         core.SessionState
+	history       []core.Message // под mu: append-only контекст прогона
 	budget        sessionBudget
 	toolCounts    map[string]int
 	toolSet       *tools.Registry
@@ -214,9 +215,9 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 	}
 	// пауза замещается последней: до этой точки её не трогает ни один отказ старта
 	if superseded != nil {
-		status := core.StateSuperseded
+		status := core.StatusSuperseded
 		if superseded.expiryReached() {
-			status = core.StateExpired
+			status = core.StatusExpired
 		}
 		s.settleParked(superseded, status)
 	}
@@ -337,14 +338,17 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 		"max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD,
 		"max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
 	session.budget = newSessionBudget(budget)
+	// под mu, как и договорено полем: сессия ещё не в map, но правило одно для всех
+	session.mu.Lock()
+	session.history = history
 	session.state = core.SessionState{
 		ID:             session.id,
 		UserID:         session.userID,
 		ConversationID: session.conversationID,
-		History:        history,
 		Budget:         budget,
 		Sources:        append([]string{}, request.Sources...),
 	}
+	session.mu.Unlock()
 	if err := s.buildTools(ctx, session, request.Sources); err != nil {
 		return err
 	}
@@ -492,11 +496,9 @@ func (s *Service) buildTools(ctx context.Context, session *runtimeSession, sourc
 
 func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply) error {
 	if !reply.Cancel {
-		payload, err := json.Marshal(reply)
-		if err != nil {
-			return err
-		}
-		if err := s.deps.Guard.Validate(string(payload)); err != nil {
+		// проверяется текст пользователя, а не его сериализация, и целиком: ответ на
+		// опросник — один ввод, поэтому лимит объёма считается по всем полям сразу
+		if err := s.deps.Guard.Validate(strings.Join(replyTexts(reply), "\n")); err != nil {
 			return err
 		}
 	}
@@ -623,3 +625,20 @@ var (
 )
 
 var _ Agent = (*Service)(nil)
+
+// replyTexts исходные тексты ответа: свободный текст и значения ответов на
+// опросник. Guard проверяет их вместе — так он видит то, что вводил человек, а не
+// экранированную сериализацию.
+func replyTexts(reply core.Reply) []string {
+	texts := make([]string, 0, 1+len(reply.Answers))
+	if reply.Text != "" {
+		texts = append(texts, reply.Text)
+	}
+	for _, answer := range reply.Answers {
+		texts = append(texts, answer.Values...)
+		if answer.Text != "" {
+			texts = append(texts, answer.Text)
+		}
+	}
+	return texts
+}

@@ -158,8 +158,8 @@ func TestDurationGuardInterruptsLongTurn(t *testing.T) {
 	if failed.Result == nil || !strings.Contains(failed.Result.Error, "session duration budget exhausted") {
 		t.Fatalf("result = %+v, want the duration budget as the cause", failed.Result)
 	}
-	if failed.Result.Status != core.SessionFailed {
-		t.Errorf("status = %q, want %q: budget exhaustion is not a user cancel", failed.Result.Status, core.SessionFailed)
+	if failed.Result.Status != core.StatusFailed {
+		t.Errorf("status = %q, want %q: budget exhaustion is not a user cancel", failed.Result.Status, core.StatusFailed)
 	}
 }
 
@@ -185,7 +185,7 @@ func TestDurationGuardSleepsWhileParked(t *testing.T) {
 		t.Fatalf("reply after a long pause: %v", err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded {
+	if completed.Result.Status != core.StatusSucceeded {
 		t.Fatalf("status = %q, want success: the pause must not spend the duration budget", completed.Result.Status)
 	}
 	if len(model.Requests) != 2 {
@@ -260,7 +260,7 @@ func TestPerToolLimitDoesNotSpendGlobalToolBudget(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded {
+	if completed.Result.Status != core.StatusSucceeded {
 		t.Fatalf("status = %q error = %q, want success: the refused call must not spend the global budget",
 			completed.Result.Status, completed.Result.Error)
 	}

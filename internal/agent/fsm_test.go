@@ -88,7 +88,7 @@ func TestDoorCountsTransitionAndSetsStatus(t *testing.T) {
 	if err := service.transition(session, evStart); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if status := session.state.Status; status != string(core.StateRunning) {
+	if status := session.state.Status; status != core.StatusRunning {
 		t.Fatalf("status after start = %q, want running", status)
 	}
 	got := memory.Labeled("session_transition",
@@ -109,7 +109,7 @@ type pauseGate struct {
 }
 
 func (g *pauseGate) SaveState(ctx context.Context, state core.SessionState) error {
-	if state.Status == string(core.StateWaiting) && g.armed.Swap(false) {
+	if state.Status == core.StatusWaiting && g.armed.Swap(false) {
 		close(g.entered)
 		<-g.release
 		if g.failErr != nil {
@@ -209,7 +209,7 @@ func TestFailedPublicationWakesWaiters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if state.Status == string(core.StateWaiting) {
+	if state.Status == core.StatusWaiting {
 		t.Fatalf("session stayed parked after a failed pause: %+v", state.Status)
 	}
 }
@@ -285,7 +285,7 @@ func TestFailedPublicationStaysFailedUnderStop(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("session records = %d, want 1", len(records))
 	}
-	if records[0].Result.Status != core.SessionFailed {
+	if records[0].Result.Status != core.StatusFailed {
 		t.Fatalf("result status = %q, want failed", records[0].Result.Status)
 	}
 	if records[0].Result.Error == "" {
@@ -332,12 +332,12 @@ func TestUnreadablePauseDoesNotWipeHistory(t *testing.T) {
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-load-fail", Text: "start over"}); err != nil {
 		t.Fatalf("start over a parked session: %v", err)
 	}
-	stored, err := storage.testStore.LoadState(context.Background(), parked.ID)
+	stored, err := storage.LoadHistory(context.Background(), parked.ConversationID)
 	if err != nil {
-		t.Fatalf("load stored pause: %v", err)
+		t.Fatalf("load stored pause history: %v", err)
 	}
-	if !historyHasText(stored.History, "find a laptop") {
-		t.Fatalf("stored history was wiped by a settle of an unreadable pause: %+v", stored.History)
+	if !historyHasText(stored, "find a laptop") {
+		t.Fatalf("stored history was wiped by a settle of an unreadable pause: %+v", stored)
 	}
 }
 
@@ -413,7 +413,7 @@ func TestPauseWriteDeadlineStaysFailedUnderStop(t *testing.T) {
 		if len(records) != 1 {
 			t.Fatalf("iteration %d: session records = %d, want 1", i, len(records))
 		}
-		if records[0].Result.Status != core.SessionFailed {
+		if records[0].Result.Status != core.StatusFailed {
 			t.Fatalf("iteration %d: result status = %q, want failed", i, records[0].Result.Status)
 		}
 		if records[0].Result.Error == "" {

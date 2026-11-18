@@ -355,3 +355,62 @@ func (p *deadlineProbe) Execute(ctx context.Context, _ string, _ json.RawMessage
 	p.deadline.Store(ok)
 	return json.RawMessage(`{}`), nil
 }
+
+// Предел аргументов объявляет поставщик тула: без объявления ядро не ограничивает,
+// с объявлением превышение становится результатом-ошибкой, а не падением турна.
+func TestExecuteHonoursDeclaredArgumentLimit(t *testing.T) {
+	registry := NewRegistry()
+	provider := &stubProvider{}
+	definition := core.ToolDef{
+		Name:              "write_file",
+		Description:       "Write",
+		InputSchema:       json.RawMessage(`{"type":"object","properties":{"content":{"type":"string"}},"required":["content"],"additionalProperties":false}`),
+		TimeoutMillis:     30_000,
+		MaxArgumentsBytes: 32,
+	}
+	if err := registry.RegisterRemote(definition, provider); err != nil {
+		t.Fatal(err)
+	}
+	huge := core.ToolCall{ID: "w1", Name: "write_file", Arguments: json.RawMessage(`{"content":"` + strings.Repeat("a", 64) + `"}`)}
+	result, err := registry.Execute(context.Background(), huge)
+	if err == nil {
+		t.Fatal("arguments above the declared limit were executed")
+	}
+	if result.Error == "" || provider.calls != 0 {
+		t.Fatalf("result=%+v provider calls=%d, want a rejected call", result, provider.calls)
+	}
+	if !strings.Contains(result.Error, "32 bytes") {
+		t.Errorf("error = %q, want the declared limit in it", result.Error)
+	}
+
+	definition.MaxArgumentsBytes = 0
+	undeclared := NewRegistry()
+	if err := undeclared.RegisterRemote(definition, provider); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undeclared.Execute(context.Background(), huge); err != nil {
+		t.Fatalf("arguments were rejected without a declared limit: %v", err)
+	}
+}
+
+// Отклонённый вызов не занимает очередь сторожа частоты: проверки идут до него,
+// иначе крупный или невалидный вызов тратил бы токен, который нужен рабочему.
+func TestRejectedCallDoesNotSpendRateLimit(t *testing.T) {
+	registry := NewRegistry()
+	calls := registerLookup(t, registry, nil)
+	// burst=1 и почти нулевое пополнение: потраченный токен уже не вернётся
+	if err := registry.SetRateLimit("lookup", 0.000001, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := registry.Execute(ctx, core.ToolCall{ID: "bad", Name: "lookup", Arguments: json.RawMessage(`{"query":`)}); err == nil {
+		t.Fatal("invalid arguments were accepted")
+	}
+	if _, err := registry.Execute(ctx, core.ToolCall{ID: "good", Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)}); err != nil {
+		t.Fatalf("call after a rejected one was rate limited: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want only the accepted one", calls.Load())
+	}
+}

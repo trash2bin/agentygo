@@ -118,7 +118,7 @@ func TestParkedSessionFreesAdmissionSlot(t *testing.T) {
 	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
-	if completed := readKind(t, parked.Events, core.EventCompleted); completed.Result.Status != core.SessionSucceeded {
+	if completed := readKind(t, parked.Events, core.EventCompleted); completed.Result.Status != core.StatusSucceeded {
 		t.Fatalf("status = %q, want success", completed.Result.Status)
 	}
 	if occupied(service) != 0 {
@@ -188,7 +188,7 @@ func TestReplyAdmissionRejectionKeepsPause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load parked state: %v", err)
 	}
-	if stored.Status != string(core.StateWaiting) || stored.PendingInput == nil {
+	if stored.Status != core.StatusWaiting || stored.PendingInput == nil {
 		t.Fatalf("parked state = %+v, want the pause untouched by the refusal", stored)
 	}
 
@@ -417,7 +417,7 @@ func (panicPlans) ResolveBudget(context.Context, string) (core.Budget, error) {
 // Паника в подготовке после выделения слота обязана отпустить его так же, как отказ.
 func TestPanicDuringStartReleasesAdmissionSlot(t *testing.T) {
 	storage := testMemoryStore()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000}, nil)
+	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

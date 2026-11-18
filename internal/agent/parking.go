@@ -68,7 +68,7 @@ func (s *Service) abortPark(session *runtimeSession, publication chan struct{}) 
 func (s *Service) dropHistory(session *runtimeSession) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	session.state.History = nil
+	session.history = nil
 }
 
 // expiresAt возвращает момент истечения паузы, 0 при бессрочном хранении: срок живёт
@@ -92,14 +92,14 @@ func (session *runtimeSession) expiryReached() bool {
 
 // settleParked переводит запаркованную сессию в терминальный для неё статус:
 // истёкшая и замещённая больше не возобновляются, ожидаемый ввод сбрасывается.
-func (s *Service) settleParked(session *runtimeSession, status core.SessionStateStatus) {
+func (s *Service) settleParked(session *runtimeSession, status core.SessionStatus) {
 	event, ok := terminalEvent(status)
 	if !ok {
 		s.deps.Logger.Error("unknown parked outcome", "session_id", session.id, "status", status)
 		return
 	}
-	// состояние паузы авторитетно в store: runtime отпустил историю при парковке,
-	// поэтому обратно пишется только прочитанное
+	// состояние паузы авторитетно в store: счётчики и срок живут там, поэтому
+	// обратно пишется только прочитанное
 	state, loadErr := s.deps.Sessions.LoadState(context.Background(), session.id)
 	if loadErr != nil {
 		s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", loadErr)
@@ -111,7 +111,7 @@ func (s *Service) settleParked(session *runtimeSession, status core.SessionState
 	case err != nil:
 		s.deps.Logger.Error("settle parked session", "session_id", session.id, "error", err)
 	case loadErr != nil:
-		// без авторитетного состояния запись затёрла бы сохранённую историю пустой
+		// без авторитетного состояния в store ушло бы состояние без счётчиков и паузы
 		s.deps.Logger.Error("parked session status not saved", "session_id", session.id, "status", status)
 	default:
 		if err := s.persistDetached(session); err != nil {
@@ -137,11 +137,11 @@ func (session *runtimeSession) replaceState(state core.SessionState) {
 }
 
 // parkedEventKind задаёт вид события исхода паузы: фронт переключается по виду, а не по прозе.
-func parkedEventKind(status core.SessionStateStatus) core.EventKind {
+func parkedEventKind(status core.SessionStatus) core.EventKind {
 	switch status {
-	case core.StateSuperseded:
+	case core.StatusSuperseded:
 		return core.EventSuperseded
-	case core.StateExpired:
+	case core.StatusExpired:
 		return core.EventExpired
 	default:
 		return ""

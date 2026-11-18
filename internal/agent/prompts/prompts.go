@@ -50,6 +50,13 @@ func ToolCallLimit(name string) string {
 	return mustRender("tool_call_limit.tmpl", struct{ Name string }{name})
 }
 
+func ToolArgumentsTooLarge(name string, limit int) string {
+	return mustRender("tool_arguments_too_large.tmpl", struct {
+		Name  string
+		Limit int
+	}{name, limit})
+}
+
 func ToolBudgetReached() string {
 	return mustRender("tool_budget_reached.tmpl", nil)
 }

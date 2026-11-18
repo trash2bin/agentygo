@@ -77,7 +77,7 @@ type transitionKey struct {
 
 type transition struct {
 	to     sessionPhase
-	status string // статус store, пусто значит не меняется
+	status core.SessionStatus // пусто значит не меняется
 }
 
 // transitions: новое состояние сессии вносится строкой сюда, а не правкой точек
@@ -87,47 +87,47 @@ var transitions = buildTransitions()
 
 func buildTransitions() map[transitionKey]transition {
 	table := map[transitionKey]transition{
-		{phaseNone, evStart}:         {to: phaseActive, status: string(core.StateRunning)},
-		{phaseActive, evPark}:        {to: phasePausing, status: string(core.StateWaiting)},
+		{phaseNone, evStart}:         {to: phaseActive, status: core.StatusRunning},
+		{phaseActive, evPark}:        {to: phasePausing, status: core.StatusWaiting},
 		{phasePausing, evPublish}:    {to: phasePaused},
-		{phasePausing, evAbortPark}:  {to: phaseActive, status: string(core.StateRunning)},
+		{phasePausing, evAbortPark}:  {to: phaseActive, status: core.StatusRunning},
 		{phasePaused, evCapture}:     {to: phaseCaptured},
 		{phaseCaptured, evUncapture}: {to: phasePaused},
-		{phaseCaptured, evResume}:    {to: phaseActive, status: string(core.StateRunning)},
+		{phaseCaptured, evResume}:    {to: phaseActive, status: core.StatusRunning},
 		// отмена применяется к контексту владельца, пока он жив: паузы нет, но
 		// исполнение есть. В терминальной фазе отмена отпадает без следа.
 		{phaseActive, evCancelRequest}:   {to: phaseActive},
 		{phaseCaptured, evCancelRequest}: {to: phaseCaptured},
 		// исходы работы: успех и падение только у живого loop
-		{phaseActive, evSucceed}: {to: phaseDone, status: string(core.SessionSucceeded)},
-		{phaseActive, evFail}:    {to: phaseDone, status: string(core.SessionFailed)},
-		{phasePausing, evFail}:   {to: phaseDone, status: string(core.SessionFailed)},
+		{phaseActive, evSucceed}: {to: phaseDone, status: core.StatusSucceeded},
+		{phaseActive, evFail}:    {to: phaseDone, status: core.StatusFailed},
+		{phasePausing, evFail}:   {to: phaseDone, status: core.StatusFailed},
 		// отмена доходит до паузы и до захваченной паузы
-		{phaseActive, evCancel}:   {to: phaseDone, status: string(core.SessionCancelled)},
-		{phasePausing, evCancel}:  {to: phaseDone, status: string(core.SessionCancelled)},
-		{phasePaused, evCancel}:   {to: phaseDone, status: string(core.SessionCancelled)},
-		{phaseCaptured, evCancel}: {to: phaseDone, status: string(core.SessionCancelled)},
+		{phaseActive, evCancel}:   {to: phaseDone, status: core.StatusCancelled},
+		{phasePausing, evCancel}:  {to: phaseDone, status: core.StatusCancelled},
+		{phasePaused, evCancel}:   {to: phaseDone, status: core.StatusCancelled},
+		{phaseCaptured, evCancel}: {to: phaseDone, status: core.StatusCancelled},
 		// пауза, которую нельзя возобновить: замещение и истечение срока
-		{phasePaused, evSupersede}:   {to: phaseDone, status: string(core.StateSuperseded)},
-		{phaseCaptured, evSupersede}: {to: phaseDone, status: string(core.StateSuperseded)},
-		{phasePaused, evExpire}:      {to: phaseDone, status: string(core.StateExpired)},
-		{phaseCaptured, evExpire}:    {to: phaseDone, status: string(core.StateExpired)},
+		{phasePaused, evSupersede}:   {to: phaseDone, status: core.StatusSuperseded},
+		{phaseCaptured, evSupersede}: {to: phaseDone, status: core.StatusSuperseded},
+		{phasePaused, evExpire}:      {to: phaseDone, status: core.StatusExpired},
+		{phaseCaptured, evExpire}:    {to: phaseDone, status: core.StatusExpired},
 	}
 	return table
 }
 
 // terminalEvent: один терминальный статус, одно событие двери.
-func terminalEvent(status core.SessionStateStatus) (sessionEvent, bool) {
+func terminalEvent(status core.SessionStatus) (sessionEvent, bool) {
 	switch status {
-	case core.StateSuperseded:
+	case core.StatusSuperseded:
 		return evSupersede, true
-	case core.StateExpired:
+	case core.StatusExpired:
 		return evExpire, true
-	case core.StateCancelled:
+	case core.StatusCancelled:
 		return evCancel, true
-	case core.SessionStateStatus(core.SessionSucceeded):
+	case core.StatusSucceeded:
 		return evSucceed, true
-	case core.SessionStateStatus(core.SessionFailed):
+	case core.StatusFailed:
 		return evFail, true
 	}
 	return 0, false
@@ -136,9 +136,9 @@ func terminalEvent(status core.SessionStateStatus) (sessionEvent, bool) {
 // finalEvent: исход loop в событие двери.
 func finalEvent(status core.SessionStatus) sessionEvent {
 	switch status {
-	case core.SessionFailed:
+	case core.StatusFailed:
 		return evFail
-	case core.SessionCancelled:
+	case core.StatusCancelled:
 		return evCancel
 	}
 	return evSucceed
@@ -221,14 +221,14 @@ func detachedSession(state core.SessionState) *runtimeSession {
 	return &runtimeSession{id: state.ID, userID: state.UserID, state: state, phase: phaseOfStatus(state.Status)}
 }
 
-func phaseOfStatus(status string) sessionPhase {
-	switch core.SessionStateStatus(status) {
-	case core.StateRunning:
+func phaseOfStatus(status core.SessionStatus) sessionPhase {
+	switch status {
+	case core.StatusRunning:
 		return phaseActive
-	case core.StateWaiting:
+	case core.StatusWaiting:
 		return phasePaused
-	case core.StateSuperseded, core.StateExpired, core.StateCancelled,
-		core.SessionStateStatus(core.SessionSucceeded), core.SessionStateStatus(core.SessionFailed):
+	case core.StatusSuperseded, core.StatusExpired, core.StatusCancelled,
+		core.StatusSucceeded, core.StatusFailed:
 		return phaseDone
 	}
 	return phaseNone
