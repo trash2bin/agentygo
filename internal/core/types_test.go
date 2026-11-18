@@ -25,11 +25,11 @@ func TestInteractionEventRoundTripPreservesFields(t *testing.T) {
 	}
 }
 
-// waitingState — полное состояние паузы: ровно один висящий вызов, он же
+// waitingState полное состояние паузы: ровно один висящий вызов, он же
 // ожидаемый ввод, и один отработанный турн.
 func waitingState() SessionState {
 	return SessionState{
-		ID: "s1", UserID: "u1", Status: string(StateWaiting),
+		ID: "s1", UserID: "u1", ConversationID: "c1", Status: string(StateWaiting),
 		Budget: Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:  1,
 		History: []Message{
@@ -62,7 +62,7 @@ func TestSessionStateValidateRejectsInconsistentState(t *testing.T) {
 }
 
 // Дубликат идентификатора вызова в истории: результат закрывает ровно один
-// вызов, и новый вызов с тем же id остаётся открытым — пауза валидна.
+// вызов, и новый вызов с тем же id остаётся открытым: пауза валидна.
 func TestSessionStateValidateAcceptsDuplicateCallID(t *testing.T) {
 	state := waitingState()
 	state.History = append(state.History,

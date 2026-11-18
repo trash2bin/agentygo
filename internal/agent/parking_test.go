@@ -25,7 +25,7 @@ type jsonEntry struct {
 
 // stateEntries разворачивает сохранённое состояние в ключи JSON: контракт
 // проверяется по сериализации, то есть по тому, что реально увидит возобновление.
-// История и бюджет исключены — их ключи (tool_call, max_turns) не относятся к счётчикам.
+// История и бюджет исключены: их ключи (tool_call, max_turns) не относятся к счётчикам.
 func stateEntries(t *testing.T, state core.SessionState) []jsonEntry {
 	t.Helper()
 	raw, err := json.Marshal(state)
@@ -135,7 +135,7 @@ func TestParkingStateInStore(t *testing.T) {
 		{"tool call counter", "tool_call", isJSONNumber},
 		{"accumulated usage", "usage", isJSONObject},
 		{"active time", "active", isJSONNumber},
-		{"marketplace list", "marketplace", isJSONArray},
+		{"source list", "source", isJSONArray},
 	} {
 		if !hasJSONEntry(entries, want.keyPart, want.isType) {
 			t.Errorf("parked state has no %s (JSON key containing %q): resumption cannot restore budgets", want.description, want.keyPart)
@@ -241,10 +241,7 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 			len(model.Requests), model.Requests[len(model.Requests)-1].Turn)
 	}
 
-	history, err := storage.LoadHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("load resumed history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	closed := make(map[string]bool)
 	for _, message := range history {
 		for _, part := range message.Parts {
@@ -295,11 +292,11 @@ func TestReplyDeclinedClosesToolCall(t *testing.T) {
 	}
 }
 
-// Поток закрывает горутина финала, поэтому отправка после закрытия — ошибка, а не паника процесса.
+// Поток закрывает горутина финала, поэтому отправка после закрытия ошибка, а не паника процесса.
 func TestEventSendAfterStreamClosedFails(t *testing.T) {
 	service, _ := newParkedService(t, &llm.ScriptedClient{})
 	events := make(chan core.Event, 4)
-	session := &runtimeSession{id: "s-closed", ctx: context.Background(), cancel: func() {}, events: events}
+	session := &runtimeSession{id: "s-closed", ctx: context.Background(), cancel: func(error) {}, events: events}
 
 	if err := service.emit(session, core.Event{Kind: core.EventText, Text: "delivered"}); err != nil {
 		t.Fatalf("emit before the close = %v, want delivery", err)
@@ -439,10 +436,7 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventCompleted)
 
-	history, err := storage.LoadHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("load resumed history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	closed := make(map[string]bool)
 	rejectedText := prompts.AskUserSinglePending()
 	var rejected bool
@@ -471,20 +465,20 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 
 // Пауза не тратит активное время: бюджет длительности продолжается с накопленного.
 func TestParkingDoesNotSpendActiveTime(t *testing.T) {
-	session := &runtimeSession{activeMillis: 500}
+	session := &runtimeSession{budget: sessionBudget{activeMillis: 500}}
 	session.mu.Lock()
-	session.startActive()
+	session.budget.startActive()
 	session.mu.Unlock()
 	time.Sleep(20 * time.Millisecond)
 	session.mu.Lock()
-	session.stopActive()
+	session.budget.stopActive()
 	session.mu.Unlock()
-	before := session.activeDuration()
+	before := session.budget.activeTime()
 	if before < 500*time.Millisecond || before > 700*time.Millisecond {
 		t.Fatalf("active time after work = %v, want ~500ms", before)
 	}
 	time.Sleep(80 * time.Millisecond)
-	if after := session.activeDuration(); after != before {
+	if after := session.budget.activeTime(); after != before {
 		t.Fatalf("active time grew by %v while parked: the pause spends the duration budget", after-before)
 	}
 }
@@ -493,14 +487,18 @@ func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("never requested")}}}
 	service, _ := newParkedService(t, model)
 	session := &runtimeSession{
-		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func() {},
-		events:       make(chan core.Event, 8),
-		state:        core.SessionState{ID: "s-budget"},
-		budget:       core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
-		activeMillis: 1001,
-		toolCounts:   make(map[string]int),
+		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func(error) {},
+		events: make(chan core.Event, 8),
+		state:  core.SessionState{ID: "s-budget"},
+		budget: sessionBudget{
+			limit:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+			activeMillis: 1001,
+		},
+		toolCounts: make(map[string]int),
 	}
-	if _, err := service.runLoop(session); err == nil || !strings.Contains(err.Error(), "duration budget exhausted") {
+	var exhausted *BudgetExhausted
+	_, err := service.runLoop(session)
+	if !errors.As(err, &exhausted) || exhausted.Resource != ResourceDuration {
 		t.Fatalf("resumed session error = %v, want the accumulated active time to exhaust the budget", err)
 	}
 	if len(model.Requests) != 0 {
@@ -508,7 +506,7 @@ func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
 	}
 }
 
-// Парковка — пауза, а не сбой: в логе она видна отдельной записью и без уровня ошибки.
+// Парковка это пауза, а не сбой: в логе она видна отдельной записью и без уровня ошибки.
 func TestParkingIsLoggedAsPause(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
 	service, _ := newParkedService(t, model)

@@ -3,6 +3,7 @@
   "max_tool_parallelism": 4,
   "tool_rate_per_second": 5,
   "tool_rate_burst": 1,
+  "max_concurrent_sessions": 100,
   "event_send_timeout_ms": 1000,
   "parking_ttl_ms": 86400000,
   "parser_retries": 3,

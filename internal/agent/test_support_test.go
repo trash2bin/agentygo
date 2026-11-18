@@ -19,9 +19,13 @@ import (
 )
 
 type fakeProvider struct {
-	executes     int
+	executes     atomic.Int32
 	defs         []core.ToolDef
 	failDiscover int
+	mu           sync.Mutex
+	discovered   []string
+	// delay имитирует медленный внешний тул.
+	delay time.Duration
 }
 
 type testStore interface {
@@ -29,6 +33,7 @@ type testStore interface {
 	store.SessionStore
 	store.SessionSink
 	store.UsageSink
+	store.ConversationStore
 }
 
 type failWaitingStore struct {
@@ -81,7 +86,7 @@ func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, 
 		t.Fatal(err)
 	}
 	service, err := NewService(Dependencies{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, SessionSink: storage, UsageSink: storage,
+		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
 		Guard: guard, Meter: meter.NewMemory(), Loop: loop,
 	})
 	if err != nil {
@@ -187,7 +192,10 @@ func readKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.
 	}
 }
 
-func (p *fakeProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
+func (p *fakeProvider) Discover(_ context.Context, sources []string) ([]core.ToolDef, error) {
+	p.mu.Lock()
+	p.discovered = append([]string(nil), sources...)
+	p.mu.Unlock()
 	if p.failDiscover > 0 {
 		p.failDiscover--
 		return nil, errors.New("parser unavailable")
@@ -195,11 +203,23 @@ func (p *fakeProvider) Discover(context.Context, []string) ([]core.ToolDef, erro
 	if p.defs != nil {
 		return p.defs, nil
 	}
-	return []core.ToolDef{{Name: "search_market", Description: "Search", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)}}, nil
+	return []core.ToolDef{{
+		Name:          "search_market",
+		Description:   "Search",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
+	}}, nil
 }
 
-func (p *fakeProvider) Execute(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
-	p.executes++
+func (p *fakeProvider) Execute(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+	p.executes.Add(1)
+	if p.delay > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(p.delay):
+		}
+	}
 	return json.RawMessage(`{"listings":[{"price":42}]}`), nil
 }
 
@@ -234,9 +254,10 @@ type testToolProvider struct{}
 
 func (testToolProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
 	return []core.ToolDef{{
-		Name:        "search_market",
-		Description: "Search",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		Name:          "search_market",
+		Description:   "Search",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
 	}}, nil
 }
 
@@ -259,7 +280,7 @@ func newStoreService(t *testing.T, storage testStore, model llm.Client) *Service
 		t.Fatal(err)
 	}
 	service, err := NewService(Dependencies{
-		LLM: model, ToolProvider: testToolProvider{}, Sessions: storage, Plans: storage,
+		LLM: model, ToolProvider: testToolProvider{}, Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
@@ -327,7 +348,7 @@ func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvi
 		t.Fatal(err)
 	}
 	service, err := NewService(Dependencies{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage,
+		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: sink, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
@@ -348,7 +369,7 @@ func textChunks(count int) []llm.StreamEvent {
 	return chunks
 }
 
-// logSink — потокобезопасный приёмник логов: finalize пишет из горутины loop.
+// logSink потокобезопасный приёмник логов: finalize пишет из горутины loop.
 type logSink struct {
 	mu  sync.Mutex
 	out strings.Builder
@@ -460,11 +481,11 @@ func historyText(history []core.Message) string {
 	return text.String()
 }
 
-// storedParkedState — полное состояние паузы: ровно один висящий вызов,
+// storedParkedState полное состояние паузы: ровно один висящий вызов,
 // он же ожидаемый ввод, и один отработанный турн.
 func storedParkedState() core.SessionState {
 	return core.SessionState{
-		ID: "s1", UserID: "u1", Status: string(core.StateWaiting),
+		ID: "s1", UserID: "u1", ConversationID: "c1", Status: string(core.StateWaiting),
 		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:  1,
 		History: []core.Message{
@@ -474,4 +495,18 @@ func storedParkedState() core.SessionState {
 		PendingInput:  &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
 		PendingCallID: "ask-1",
 	}
+}
+
+// historyOf читает историю диалога сессии из store.
+func historyOf(t *testing.T, storage testStore, sessionID string) []core.Message {
+	t.Helper()
+	state, err := storage.LoadState(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("load session state %q: %v", sessionID, err)
+	}
+	history, err := storage.LoadHistory(context.Background(), state.ConversationID)
+	if err != nil {
+		t.Fatalf("load conversation history: %v", err)
+	}
+	return history
 }

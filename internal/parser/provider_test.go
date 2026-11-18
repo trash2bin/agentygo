@@ -52,3 +52,47 @@ func TestCachedProviderRetriesAndCachesDiscovery(t *testing.T) {
 		t.Fatalf("output=%s calls=%d err=%v", output, client.executeCalls, err)
 	}
 }
+
+// Провайдер объявляет тулам время худшего случая: ретраи и паузы знает только он,
+// объявленное клиентом значение не перетирается.
+func TestCachedProviderDeclaresToolTimeout(t *testing.T) {
+	client := &timeoutClient{}
+	toolCache, _ := cache.NewMemory(10)
+	provider, err := NewCachedProviderWithRetry(client, toolCache, time.Minute, 3, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	definitions, err := provider.Discover(ctx, []string{"m"})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	// худший случай: 3 попытки по 10с плюс паузы 100мс и 200мс
+	if definitions[0].TimeoutMillis != 30_300 {
+		t.Errorf("declared timeout = %d, want 30300", definitions[0].TimeoutMillis)
+	}
+	if definitions[1].TimeoutMillis != 5_000 {
+		t.Errorf("client-declared timeout = %d, want it preserved", definitions[1].TimeoutMillis)
+	}
+	if definitions[2].TimeoutMillis != -1 {
+		t.Errorf("unbounded declaration = %d, want it passed through", definitions[2].TimeoutMillis)
+	}
+	cached, err := provider.Discover(ctx, []string{"m"})
+	if err != nil || cached[0].TimeoutMillis != 30_300 || cached[2].TimeoutMillis != -1 {
+		t.Fatalf("cached definitions = %v, err=%v", cached, err)
+	}
+}
+
+type timeoutClient struct{}
+
+func (*timeoutClient) Discover(context.Context, []string) ([]core.ToolDef, error) {
+	return []core.ToolDef{
+		{Name: "search", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		{Name: "list", InputSchema: json.RawMessage(`{"type":"object"}`), TimeoutMillis: 5000},
+		{Name: "unbounded", InputSchema: json.RawMessage(`{"type":"object"}`), TimeoutMillis: -1},
+	}, nil
+}
+
+func (*timeoutClient) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}

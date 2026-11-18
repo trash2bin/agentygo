@@ -65,7 +65,7 @@ func (p *CachedProvider) Discover(ctx context.Context, markets []string) ([]core
 	} else if ok {
 		var definitions []core.ToolDef
 		if err := json.Unmarshal(value, &definitions); err == nil {
-			return definitions, nil
+			return p.withToolTimeout(definitions), nil
 		}
 	}
 	var definitions []core.ToolDef
@@ -81,7 +81,7 @@ func (p *CachedProvider) Discover(ctx context.Context, markets []string) ([]core
 			return nil, ctx.Err()
 		}
 		if attempt < p.retries {
-			if err := wait(ctx, time.Duration(attempt)*100*time.Millisecond); err != nil {
+			if err := wait(ctx, retryBackoff(attempt)); err != nil {
 				return nil, err
 			}
 		}
@@ -96,7 +96,33 @@ func (p *CachedProvider) Discover(ctx context.Context, markets []string) ([]core
 	if err := p.cache.Set(ctx, key, value, p.ttl); err != nil {
 		return nil, err
 	}
-	return definitions, nil
+	return p.withToolTimeout(definitions), nil
+}
+
+// withToolTimeout задаёт тулам время худшего случая: ретраи и паузы известны только
+// провайдеру. Ноль означает «время не объявлено», отрицательное «без ограничения»:
+// такие объявления клиента не перетираются.
+func (p *CachedProvider) withToolTimeout(definitions []core.ToolDef) []core.ToolDef {
+	budget := int(p.toolBudget().Milliseconds())
+	for i := range definitions {
+		if definitions[i].TimeoutMillis == 0 {
+			definitions[i].TimeoutMillis = budget
+		}
+	}
+	return definitions
+}
+
+// toolBudget считает худший случай одного вызова: все попытки по таймауту плюс паузы.
+func (p *CachedProvider) toolBudget() time.Duration {
+	total := time.Duration(p.retries) * p.timeout
+	for attempt := 1; attempt < p.retries; attempt++ {
+		total += retryBackoff(attempt)
+	}
+	return total
+}
+
+func retryBackoff(attempt int) time.Duration {
+	return time.Duration(attempt) * 100 * time.Millisecond
 }
 
 func (p *CachedProvider) Execute(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
@@ -113,7 +139,7 @@ func (p *CachedProvider) Execute(ctx context.Context, name string, arguments jso
 			return nil, ctx.Err()
 		}
 		if attempt < p.retries {
-			if err := wait(ctx, time.Duration(attempt)*100*time.Millisecond); err != nil {
+			if err := wait(ctx, retryBackoff(attempt)); err != nil {
 				return nil, err
 			}
 		}

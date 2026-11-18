@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,7 +91,7 @@ func startSlot(service *Service, userID string) (int, string) {
 	return len(service.sessions), service.byUser[userID]
 }
 
-// startTrace — следы запуска: записи состояния, записи результата и слот пользователя.
+// startTrace следы запуска: записи состояния, записи результата и слот пользователя.
 func startTrace(t *testing.T, service *Service, storage *countingStore, userID string) (int, int, int, string) {
 	t.Helper()
 	sessions, slot := startSlot(service, userID)
@@ -463,9 +464,9 @@ func TestStartAfterFailedDiscoverySucceeds(t *testing.T) {
 func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)
 	provider := &fakeProvider{defs: []core.ToolDef{
-		{Name: "search_market", Description: "Search", InputSchema: schema},
-		{Name: "broken_tool", Description: "Broken", InputSchema: json.RawMessage(`{"type":"object"`)},
-		{Name: "list_market", Description: "List", InputSchema: schema},
+		{Name: "search_market", Description: "Search", InputSchema: schema, TimeoutMillis: 30_000},
+		{Name: "broken_tool", Description: "Broken", InputSchema: json.RawMessage(`{"type":"object"`), TimeoutMillis: 30_000},
+		{Name: "list_market", Description: "List", InputSchema: schema, TimeoutMillis: 30_000},
 	}}
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
@@ -495,8 +496,8 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 		}
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 || provider.executes != 1 {
-		t.Fatalf("completion = %+v executes=%d", completed.Result, provider.executes)
+	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 || provider.executes.Load() != 1 {
+		t.Fatalf("completion = %+v executes=%d", completed.Result, provider.executes.Load())
 	}
 }
 
@@ -515,7 +516,7 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	if err := service.RegisterFront("cli", FrontCapabilities{Streaming: true}); err != nil {
 		t.Fatal(err)
 	}
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop", Marketplaces: []string{"demo"}})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop", Sources: []string{"demo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,8 +532,8 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	if completed.Result == nil || completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 3 || completed.Result.ToolCalls != 1 {
 		t.Fatalf("completion = %+v", completed)
 	}
-	if provider.executes != 1 || finalText.Text != "Found a laptop for $42." {
-		t.Fatalf("provider calls=%d final text=%q", provider.executes, finalText.Text)
+	if provider.executes.Load() != 1 || finalText.Text != "Found a laptop for $42." {
+		t.Fatalf("provider calls=%d final text=%q", provider.executes.Load(), finalText.Text)
 	}
 	if _, ok := service.session(session.ID); ok {
 		t.Fatal("completed session remains active")
@@ -582,7 +583,7 @@ func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)}}}
 	service := newTestService(t, model, provider, storage)
 	_ = service.RegisterFront("cli", FrontCapabilities{})
-	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u2", Text: "hello", Marketplaces: []string{"demo"}})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u2", Text: "hello", Sources: []string{"demo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +761,7 @@ func TestReadMethodsReadStoreWithoutRuntime(t *testing.T) {
 	if err := storage.SaveState(context.Background(), state); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
-	if err := storage.AppendHistory(context.Background(), state.ID, state.History); err != nil {
+	if err := storage.AppendHistory(context.Background(), state.ConversationID, state.History); err != nil {
 		t.Fatalf("append history: %v", err)
 	}
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
@@ -778,5 +779,194 @@ func TestReadMethodsReadStoreWithoutRuntime(t *testing.T) {
 	}
 	if len(history) != len(state.History) || !strings.Contains(historyText(history), "find a laptop") {
 		t.Errorf("history of the restarted session = %+v, want the stored one", history)
+	}
+}
+
+// Источники непрозрачны для ядра: провайдер тулов получает их как есть,
+// без нормализации и без проверки на известный домен.
+func TestStartPassesSourcesToProviderVerbatim(t *testing.T) {
+	provider := &fakeProvider{}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("done")}}}
+	service := newTestService(t, model, provider, testMemoryStore())
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"zeta-local", "market-2", "Unknown-Case"}
+	session, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-sources", Text: "go", Sources: want,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	collectUntilCompleted(t, session.Events)
+	if !slices.Equal(provider.discovered, want) {
+		t.Fatalf("provider discovered %v, want %v verbatim", provider.discovered, want)
+	}
+}
+
+// Диалог создаётся запуском и возвращается фронту: по этому идентификатору
+// продолжается история, пока сессии сменяются.
+func TestStartCreatesConversationAndReturnsID(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("hello")}}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-conv", Text: "hi"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if session.ConversationID == "" || session.ConversationID == session.ID {
+		t.Fatalf("conversation id = %q, session id = %q: they must be distinct and set", session.ConversationID, session.ID)
+	}
+	state, err := storage.LoadState(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if state.ConversationID != session.ConversationID {
+		t.Errorf("state conversation = %q, want %q", state.ConversationID, session.ConversationID)
+	}
+	conversation, err := storage.LoadConversation(context.Background(), session.ConversationID)
+	if err != nil || conversation.UserID != "u-conv" {
+		t.Fatalf("conversation = %+v err=%v, want the owner recorded", conversation, err)
+	}
+	collectUntilCompleted(t, session.Events)
+}
+
+// История переживает финализацию: чтение по идентификатору сессии отдаёт диалог.
+func TestHistorySurvivesSessionCompletion(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("the answer")}}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-hist", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	collectUntilCompleted(t, session.Events)
+	history, err := service.GetHistory(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("get history after completion: %v", err)
+	}
+	text := historyText(history)
+	if !strings.Contains(text, "find a laptop") || !strings.Contains(text, "the answer") {
+		t.Fatalf("history after completion = %q, want both the request and the answer", text)
+	}
+}
+
+// Продолжение диалога: новый запуск с тем же идентификатором получает историю
+// диалога, но свежие бюджет и счётчики.
+func TestStartContinuesConversationHistory(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("first answer")},
+		{Message: answerMessage("second answer")},
+	}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-cont", Text: "first question"})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	collectUntilCompleted(t, first.Events)
+
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-cont", Text: "second question", ConversationID: first.ConversationID,
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	completed := readKind(t, second.Events, core.EventCompleted)
+	if second.ConversationID != first.ConversationID {
+		t.Errorf("conversation changed: %q -> %q", first.ConversationID, second.ConversationID)
+	}
+	if completed.Result.Turns != 1 {
+		t.Errorf("second session turns = %d, want 1: counters belong to the session", completed.Result.Turns)
+	}
+	if len(model.Requests) != 2 {
+		t.Fatalf("provider requests = %d, want 2", len(model.Requests))
+	}
+	text := historyText(model.Requests[1].Messages)
+	for _, want := range []string{"first question", "first answer", "second question"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("continued context misses %q: %q", want, text)
+		}
+	}
+}
+
+// Продолжение диалога после прерванной паузы: висящий вызов закрывается
+// результатом с ошибкой, иначе провайдер отвергает запрос.
+func TestContinuationClosesInterruptedToolCall(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("done")},
+	}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-cont", Text: "first question"})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	readKind(t, first.Events, core.EventInteraction)
+
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-cont", Text: "second question", ConversationID: first.ConversationID,
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	if completed := readKind(t, second.Events, core.EventCompleted); completed.Result.Status != core.SessionSucceeded {
+		t.Fatalf("status = %q, want success", completed.Result.Status)
+	}
+	history := historyOf(t, storage, second.ID)
+	if open := core.OpenToolCalls(history); len(open) != 0 {
+		t.Fatalf("open tool calls in the conversation history: %v", open)
+	}
+	last := model.Requests[len(model.Requests)-1]
+	if dangling := core.DanglingCalls(last.Messages); len(dangling) != 0 {
+		t.Fatalf("open tool calls in the provider request: %v", dangling)
+	}
+	superseded, err := storage.LoadState(context.Background(), first.ID)
+	if err != nil {
+		t.Fatalf("load superseded state: %v", err)
+	}
+	if superseded.Status != string(core.StateSuperseded) {
+		t.Errorf("superseded status = %q, want %q", superseded.Status, core.StateSuperseded)
+	}
+}
+
+// Чужой диалог не продолжается: владение проверяется до подготовки запуска.
+func TestStartRejectsForeignConversation(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("ok")}}}
+	service := newTestService(t, model, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-owner", Text: "hi"})
+	if err != nil {
+		t.Fatalf("start owner: %v", err)
+	}
+	collectUntilCompleted(t, owner.Events)
+
+	_, err = service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-intruder", Text: "steal", ConversationID: owner.ConversationID,
+	})
+	if !errors.Is(err, ErrConversationOwned) {
+		t.Fatalf("foreign conversation start = %v, want %v", err, ErrConversationOwned)
+	}
+	_, err = service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-owner", Text: "hi", ConversationID: "missing-conversation",
+	})
+	if !errors.Is(err, ErrConversationNotFound) {
+		t.Fatalf("unknown conversation start = %v, want %v", err, ErrConversationNotFound)
 	}
 }

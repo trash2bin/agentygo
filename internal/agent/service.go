@@ -14,6 +14,7 @@ import (
 
 	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/llm"
+	"market-agent/internal/agent/prompts"
 	"market-agent/internal/agent/tools"
 	"market-agent/internal/core"
 	"market-agent/internal/meter"
@@ -21,16 +22,17 @@ import (
 )
 
 type Dependencies struct {
-	LLM          llm.Client
-	ToolProvider tools.ToolProvider
-	Sessions     store.SessionStore
-	Plans        store.PlanResolver
-	SessionSink  store.SessionSink
-	UsageSink    store.UsageSink
-	Guard        InputGuard
-	Meter        meter.Meter
-	Logger       *slog.Logger
-	Loop         LoopConfig
+	LLM           llm.Client
+	ToolProvider  tools.ToolProvider
+	Sessions      store.SessionStore
+	Plans         store.PlanResolver
+	SessionSink   store.SessionSink
+	UsageSink     store.UsageSink
+	Conversations store.ConversationStore
+	Guard         InputGuard
+	Meter         meter.Meter
+	Logger        *slog.Logger
+	Loop          LoopConfig
 }
 
 type LoopConfig struct {
@@ -42,8 +44,11 @@ type LoopConfig struct {
 	// EventSendTimeoutMillis ограничивает ожидание фронта при отправке события:
 	// по истечении событие отбрасывается, а нечитающий фронт не тормозит сессию.
 	EventSendTimeoutMillis int
-	// ParkingTTLMillis — сколько живёт запаркованное состояние; 0 = значение по умолчанию.
+	// ParkingTTLMillis сколько живёт запаркованное состояние; 0 = значение по умолчанию.
 	ParkingTTLMillis int64
+	// MaxConcurrentSessions задаёт ёмкость приёма: сколько сессий исполняется одновременно;
+	// 0 и меньше означает значение по умолчанию.
+	MaxConcurrentSessions int
 	// StateWriteTimeoutMillis ограничивает долговременную запись конца цикла: она идёт
 	// на отвязанном от сессии контексте, но не бесконечно.
 	StateWriteTimeoutMillis int
@@ -51,48 +56,57 @@ type LoopConfig struct {
 	WrapUpPrompt            string
 }
 
-// sessionEventBuffer — ёмкость канала событий сессии: фронт читает его асинхронно.
+// sessionEventBuffer ёмкость канала событий сессии: фронт читает его асинхронно.
 const sessionEventBuffer = 256
 
+const defaultConcurrentSessions = 100
+
+// Метрики приёма: занятость, выдачи и отказы по ёмкости.
+const (
+	metricSessionsActive    = "sessions_active"
+	metricSessionsAdmitted  = "sessions_admitted"
+	metricAdmissionRejected = "admission_rejected"
+)
+
 type Service struct {
-	deps     Dependencies
-	mu       sync.Mutex
-	fronts   map[string]FrontCapabilities
-	sessions map[string]*runtimeSession
-	byUser   map[string]string
+	deps      Dependencies
+	admission chan struct{}
+	mu        sync.Mutex
+	fronts    map[string]FrontCapabilities
+	sessions  map[string]*runtimeSession
+	byUser    map[string]string
 }
 
 type runtimeSession struct {
-	id           string
-	userID       string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	events       chan core.Event
-	frontStalled atomic.Bool // фронт перестал читать: события дропаются без таймаута
-	sendMu       sync.Mutex  // сериализует отправку события и закрытие потока
-	eventsClosed bool        // под sendMu; session.mu под ним не берётся
-	mu           sync.Mutex
-	phase        sessionPhase  // только через дверь fsm.go
-	publication  chan struct{} // исход фиксации паузы: на нём ждут входы
+	id             string
+	userID         string
+	conversationID string
+	ctx            context.Context
+	cancel         context.CancelCauseFunc
+	events         chan core.Event
+	frontStalled   atomic.Bool // фронт перестал читать: события дропаются без таймаута
+	sendMu         sync.Mutex  // сериализует отправку события и закрытие потока
+	eventsClosed   bool        // под sendMu; session.mu под ним не берётся
+	mu             sync.Mutex
+	phase          sessionPhase  // только через дверь fsm.go
+	publication    chan struct{} // исход фиксации паузы: на нём ждут входы
 	// pauseAnswered: пауза уже забрана ответом, поэтому повторный ответ получает
 	// отдельную ошибку. Фаза этого не помнит, обе сессии в phaseActive.
 	pauseAnswered bool
 	state         core.SessionState
-	budget        core.Budget
-	usage         core.Usage
-	turns         int
-	toolCalls     int
+	budget        sessionBudget
 	toolCounts    map[string]int
-	activeMillis  int64
-	activeSince   time.Time
 	toolSet       *tools.Registry
 	finalText     string
+	guard         *budgetGuard
+	slot          atomic.Bool // слот приёма занят этой сессией
 	finalize      sync.Once
 }
 
 func NewService(deps Dependencies) (*Service, error) {
 	if deps.LLM == nil || deps.ToolProvider == nil || deps.Sessions == nil ||
-		deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil || deps.Guard == nil {
+		deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil ||
+		deps.Conversations == nil || deps.Guard == nil {
 		return nil, errors.New("agent dependencies are incomplete")
 	}
 	if deps.Meter == nil {
@@ -125,11 +139,15 @@ func NewService(deps Dependencies) (*Service, error) {
 	if deps.Loop.StateWriteTimeoutMillis < 1 {
 		deps.Loop.StateWriteTimeoutMillis = 5000
 	}
+	if deps.Loop.MaxConcurrentSessions < 1 {
+		deps.Loop.MaxConcurrentSessions = defaultConcurrentSessions
+	}
 	return &Service{
-		deps:     deps,
-		fronts:   make(map[string]FrontCapabilities),
-		sessions: make(map[string]*runtimeSession),
-		byUser:   make(map[string]string),
+		deps:      deps,
+		admission: make(chan struct{}, deps.Loop.MaxConcurrentSessions),
+		fronts:    make(map[string]FrontCapabilities),
+		sessions:  make(map[string]*runtimeSession),
+		byUser:    make(map[string]string),
 	}, nil
 }
 
@@ -156,11 +174,28 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 	if err := s.checkStartable(request); err != nil {
 		return Session{}, err
 	}
-	runtime, err := newRuntimeSession(request.UserID)
+	conversation, err := s.resolveConversation(ctx, request)
 	if err != nil {
 		return Session{}, err
 	}
-	if err := s.prepareStart(ctx, runtime, request); err != nil {
+	runtime, err := newRuntimeSession(request.UserID, conversation.id)
+	if err != nil {
+		return Session{}, err
+	}
+	// слот берётся после проверок пользователя и диалога: отказ по владению не ждёт ёмкость
+	if err := s.admit(ctx, runtime); err != nil {
+		return Session{}, err
+	}
+	var superseded *runtimeSession
+	// слот уже взят: паника в подготовке обязана отпустить ёмкость так же, как отказ,
+	// иначе recover внешнего слоя оставил бы её занятой
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.discardStart(runtime, superseded)
+			panic(recovered)
+		}
+	}()
+	if err := s.prepareStart(ctx, runtime, request, conversation); err != nil {
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
@@ -168,7 +203,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
-	superseded, err := s.register(runtime)
+	superseded, err = s.register(runtime)
 	if err != nil {
 		s.discardStart(runtime, nil)
 		return Session{}, err
@@ -186,10 +221,84 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.settleParked(superseded, status)
 	}
 	runtime.mu.Lock()
-	runtime.startActive()
+	runtime.budget.startActive()
 	runtime.mu.Unlock()
+	s.startBudgetGuard(runtime)
 	go s.run(runtime, request.Text)
-	return Session{ID: runtime.id, Events: runtime.events}, nil
+	return Session{ID: runtime.id, ConversationID: runtime.conversationID, Events: runtime.events}, nil
+}
+
+// conversationPlan: новый диалог создаётся только при успешной подготовке,
+// поэтому отказ старта не оставляет пустых диалогов.
+type conversationPlan struct {
+	id     string
+	create bool
+}
+
+func (s *Service) resolveConversation(ctx context.Context, request StartRequest) (conversationPlan, error) {
+	if request.ConversationID == "" {
+		id, err := newSessionID()
+		if err != nil {
+			return conversationPlan{}, err
+		}
+		return conversationPlan{id: id, create: true}, nil
+	}
+	conversation, err := s.deps.Conversations.LoadConversation(ctx, request.ConversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return conversationPlan{}, ErrConversationNotFound
+		}
+		return conversationPlan{}, fmt.Errorf("load conversation: %w", err)
+	}
+	if conversation.UserID != request.UserID {
+		return conversationPlan{}, ErrConversationOwned
+	}
+	return conversationPlan{id: conversation.ID}, nil
+}
+
+// admit занимает слот приёма: ожидание ограничено контекстом запроса, отказ отличается
+// от занятости пользователя отдельной ошибкой. Парные записи «занят/освобождён» с id
+// сессии показывают, кто удерживает ёмкость при подозрении на утечку.
+func (s *Service) admit(ctx context.Context, session *runtimeSession) error {
+	start := time.Now()
+	select {
+	case s.admission <- struct{}{}:
+		s.takeSlot(session, 0)
+		return nil
+	default:
+	}
+	s.deps.Logger.Info("waiting for admission slot",
+		"session_id", session.id, "active", len(s.admission))
+	select {
+	case s.admission <- struct{}{}:
+		s.takeSlot(session, time.Since(start))
+		return nil
+	case <-ctx.Done():
+		s.deps.Meter.Add(metricAdmissionRejected, 1)
+		s.deps.Logger.Warn("admission rejected",
+			"session_id", session.id, "waited", time.Since(start), "error", ctx.Err())
+		return fmt.Errorf("%w: %w", ErrAdmissionFull, ctx.Err())
+	}
+}
+
+// takeSlot опирается на инвариант: слот занят, пока сессия исполняется. Парковка
+// отпускает его до публикации паузы, поэтому повторно он не берётся.
+func (s *Service) takeSlot(session *runtimeSession, waited time.Duration) {
+	session.slot.Store(true)
+	s.deps.Logger.Info("admission slot acquired",
+		"session_id", session.id, "waited", waited, "active", len(s.admission))
+	s.deps.Meter.Add(metricSessionsActive, 1)
+	s.deps.Meter.Add(metricSessionsAdmitted, 1)
+}
+
+// dropSlot идемпотентен: слот отпускают финализация, парковка и отказ запуска.
+func (s *Service) dropSlot(session *runtimeSession) {
+	if session.slot.Swap(false) {
+		<-s.admission
+		s.deps.Logger.Info("admission slot released",
+			"session_id", session.id, "active", len(s.admission))
+		s.deps.Meter.Add(metricSessionsActive, -1)
+	}
 }
 
 // слот не резервирует: гарантию даёт register.
@@ -206,27 +315,87 @@ func (s *Service) checkStartable(request StartRequest) error {
 }
 
 // отмена запроса прерывает обнаружение тулов, не дожидаясь ретраев провайдера.
-func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, request StartRequest) error {
+func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, request StartRequest, conversation conversationPlan) error {
 	budget, err := s.deps.Plans.ResolveBudget(ctx, session.userID)
 	if err != nil {
 		return fmt.Errorf("resolve user budget: %w", err)
 	}
-	if budget.MaxTurns < 1 || budget.Model == "" {
-		return errors.New("resolved budget is incomplete")
+	if err := validateBudget(budget); err != nil {
+		return err
+	}
+	history, err := s.openHistory(ctx, conversation)
+	if err != nil {
+		return err
+	}
+	history, err = s.closeDanglingCalls(ctx, session.conversationID, history)
+	if err != nil {
+		return err
 	}
 	s.deps.Logger.Info("session budget resolved",
-		"session_id", session.id, "user_id", session.userID,
+		"session_id", session.id, "user_id", session.userID, "conversation_id", session.conversationID,
 		"model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking,
 		"max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD,
 		"max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
-	session.budget = budget
+	session.budget = newSessionBudget(budget)
 	session.state = core.SessionState{
-		ID:           session.id,
-		UserID:       session.userID,
-		Budget:       budget,
-		Marketplaces: append([]string{}, request.Marketplaces...),
+		ID:             session.id,
+		UserID:         session.userID,
+		ConversationID: session.conversationID,
+		History:        history,
+		Budget:         budget,
+		Sources:        append([]string{}, request.Sources...),
 	}
-	return s.buildTools(ctx, session, request.Marketplaces)
+	if err := s.buildTools(ctx, session, request.Sources); err != nil {
+		return err
+	}
+	return s.createConversation(ctx, conversation, session.userID)
+}
+
+// closeDanglingCalls закрывает вызовы прерванного прогона: провайдер не принимает
+// assistant-сообщение с tool_calls без парных результатов. История только дописывается.
+func (s *Service) closeDanglingCalls(ctx context.Context, conversationID string, history []core.Message) ([]core.Message, error) {
+	dangling := core.DanglingCalls(history)
+	if len(dangling) == 0 {
+		return history, nil
+	}
+	closed := make([]core.Message, 0, len(dangling))
+	for _, call := range dangling {
+		closed = append(closed, core.Message{
+			Role: core.RoleTool,
+			Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{
+				CallID: call.ID, Name: call.Name, Error: prompts.ToolCallInterrupted(),
+			}}},
+		})
+	}
+	if err := s.deps.Sessions.AppendHistory(ctx, conversationID, closed); err != nil {
+		return nil, fmt.Errorf("close dangling tool calls: %w", err)
+	}
+	s.deps.Logger.Warn("closed dangling tool calls of an interrupted run",
+		"conversation_id", conversationID, "calls", len(closed))
+	return append(history, closed...), nil
+}
+
+func (s *Service) openHistory(ctx context.Context, conversation conversationPlan) ([]core.Message, error) {
+	if conversation.create {
+		return nil, nil
+	}
+	history, err := s.deps.Sessions.LoadHistory(ctx, conversation.id)
+	if err != nil {
+		return nil, fmt.Errorf("load conversation history: %w", err)
+	}
+	return history, nil
+}
+
+// createConversation идёт последним шагом подготовки: отказ запуска выше не оставляет
+// диалог без сессии.
+func (s *Service) createConversation(ctx context.Context, conversation conversationPlan, userID string) error {
+	if !conversation.create {
+		return nil
+	}
+	if err := s.deps.Conversations.CreateConversation(ctx, core.Conversation{ID: conversation.id, UserID: userID}); err != nil {
+		return fmt.Errorf("create conversation: %w", err)
+	}
+	return nil
 }
 
 // гонку старта с ответом на паузу выигрывает ровно один из них.
@@ -258,7 +427,9 @@ func (s *Service) register(session *runtimeSession) (*runtimeSession, error) {
 
 // сохранённая пауза не тронута: settleParked на этом пути не вызывается.
 func (s *Service) discardStart(session, superseded *runtimeSession) {
-	session.cancel()
+	session.cancel(nil)
+	session.stopGuard()
+	s.dropSlot(session)
 	s.mu.Lock()
 	delete(s.sessions, session.id)
 	if s.byUser[session.userID] == session.id {
@@ -277,27 +448,28 @@ func (s *Service) discardStart(session, superseded *runtimeSession) {
 
 // читателей у ещё не опубликованной сессии нет, поэтому подготовка пишет
 // в объект без блокировок.
-func newRuntimeSession(userID string) (*runtimeSession, error) {
+func newRuntimeSession(userID, conversationID string) (*runtimeSession, error) {
 	id, err := newSessionID()
 	if err != nil {
 		return nil, err
 	}
-	sessionCtx, cancel := context.WithCancel(context.Background())
+	sessionCtx, cancel := context.WithCancelCause(context.Background())
 	return &runtimeSession{
-		id:         id,
-		userID:     userID,
-		ctx:        sessionCtx,
-		cancel:     cancel,
-		events:     make(chan core.Event, sessionEventBuffer),
-		toolCounts: make(map[string]int),
-		state:      core.SessionState{ID: id, UserID: userID},
+		id:             id,
+		userID:         userID,
+		conversationID: conversationID,
+		ctx:            sessionCtx,
+		cancel:         cancel,
+		events:         make(chan core.Event, sessionEventBuffer),
+		toolCounts:     make(map[string]int),
+		state:          core.SessionState{ID: id, UserID: userID, ConversationID: conversationID},
 	}, nil
 }
 
 // buildTools собирает набор тулов сессии: control-тулы плюс тулы маркетплейсов
-// из сохранённого списка — возобновление собирает тот же набор, что и старт.
-func (s *Service) buildTools(ctx context.Context, session *runtimeSession, marketplaces []string) error {
-	definitions, err := s.deps.ToolProvider.Discover(ctx, marketplaces)
+// из сохранённого списка, возобновление собирает тот же набор, что и старт.
+func (s *Service) buildTools(ctx context.Context, session *runtimeSession, sources []string) error {
+	definitions, err := s.deps.ToolProvider.Discover(ctx, sources)
 	if err != nil {
 		return fmt.Errorf("discover marketplace tools: %w", err)
 	}
@@ -336,6 +508,8 @@ func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply)
 		s.stopParked(session)
 		return nil
 	}
+	// пауза захватывается до приёма: слот берёт только победитель гонки, второй ответ
+	// и ответ исполняющейся сессии ёмкость не трогают
 	if err := s.captureParked(session); err != nil {
 		if errors.Is(err, ErrSessionNotWaiting) {
 			s.rejectReply(session)
@@ -346,6 +520,10 @@ func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply)
 	pending := session.state.PendingInput
 	session.mu.Unlock()
 	if err := validateReply(pending, reply); err != nil {
+		s.tryTransition(session, evUncapture)
+		return err
+	}
+	if err := s.admit(ctx, session); err != nil {
 		s.tryTransition(session, evUncapture)
 		return err
 	}
@@ -386,13 +564,14 @@ func (s *Service) GetState(ctx context.Context, sessionID string) (core.SessionS
 	return state, nil
 }
 
-// GetHistory — история из стора; отсутствие сессии проверяется отдельно:
-// история несуществующей сессии неотличима от пустой.
+// GetHistory читает историю диалога, к которому относится сессия; отсутствие сессии
+// проверяется отдельно: история несуществующей сессии неотличима от пустой.
 func (s *Service) GetHistory(ctx context.Context, sessionID string) ([]core.Message, error) {
-	if _, err := s.GetState(ctx, sessionID); err != nil {
+	state, err := s.GetState(ctx, sessionID)
+	if err != nil {
 		return nil, err
 	}
-	history, err := s.deps.Sessions.LoadHistory(ctx, sessionID)
+	history, err := s.deps.Sessions.LoadHistory(ctx, state.ConversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +593,7 @@ func (s *Service) userSession(userID string) (*runtimeSession, bool) {
 }
 
 func (s *Service) release(session *runtimeSession) {
-	session.cancel()
+	session.cancel(nil)
 	s.mu.Lock()
 	delete(s.sessions, session.id)
 	if s.byUser[session.userID] == session.id {
@@ -438,6 +617,9 @@ var (
 	ErrReplyAlreadySubmitted = errors.New("reply already submitted")
 	ErrSessionDetached       = errors.New("session is parked without an attached front: no event stream is available")
 	ErrSessionExpired        = errors.New("parked session expired")
+	ErrConversationNotFound  = errors.New("conversation not found")
+	ErrConversationOwned     = store.ErrConversationOwned
+	ErrAdmissionFull         = errors.New("session admission capacity is exhausted")
 )
 
 var _ Agent = (*Service)(nil)

@@ -36,6 +36,22 @@ func TestLoadDefaultBudgetRejectsIncompleteConfig(t *testing.T) {
 	}
 }
 
+// Неположительные ресурсы означают «без лимита»: конфиг принимает их как есть.
+func TestLoadDefaultBudgetAcceptsUnlimitedResources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.json")
+	body := `{"max_turns":3,"model":"fake","pool":"free","max_cost_usd":0,"max_duration_ms":60000,"max_tool_calls":0}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	budget, err := LoadDefaultBudget(path)
+	if err != nil {
+		t.Fatalf("unlimited resources were rejected: %v", err)
+	}
+	if budget.MaxTurns != 3 || budget.MaxDurationMillis != 60000 || budget.MaxToolCalls != 0 {
+		t.Fatalf("budget = %+v, want the unlimited sentinels preserved", budget)
+	}
+}
+
 func TestLoadDefaultBudgetPreservesFallbackOrder(t *testing.T) {
 	budget, err := LoadDefaultBudget("../../configs/default-plan.json")
 	if err != nil {
@@ -51,9 +67,10 @@ func TestLoadDefaultBudgetPreservesFallbackOrder(t *testing.T) {
 
 func resumeState() core.SessionState {
 	return core.SessionState{
-		ID:     "s1",
-		UserID: "u1",
-		Status: string(core.StateWaiting),
+		ID:             "s1",
+		UserID:         "u1",
+		ConversationID: "c1",
+		Status:         string(core.StateWaiting),
 		History: []core.Message{
 			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find"}}},
 			{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "tool_call", ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user"}}}},
@@ -64,7 +81,7 @@ func resumeState() core.SessionState {
 		ToolCounts:    map[string]int{"search_market": 3},
 		Usage:         core.Usage{InputTokens: 7, OutputTokens: 5, CostUSD: 0.25},
 		ActiveMillis:  1234,
-		Marketplaces:  []string{"demo"},
+		Sources:       []string{"demo"},
 		PendingInput:  &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
 		PendingCallID: "ask-1",
 		UpdatedAtUnix: 42,
@@ -90,20 +107,20 @@ func TestStateRoundTripKeepsResumeFields(t *testing.T) {
 	if got.Usage != want.Usage {
 		t.Fatalf("usage lost: %+v", got.Usage)
 	}
-	if len(got.Marketplaces) != 1 || got.Marketplaces[0] != "demo" {
-		t.Fatalf("marketplaces lost: %+v", got.Marketplaces)
+	if len(got.Sources) != 1 || got.Sources[0] != "demo" {
+		t.Fatalf("sources lost: %+v", got.Sources)
 	}
 	if got.PendingCallID != want.PendingCallID || got.PendingInput == nil {
 		t.Fatalf("pending call lost: %+v", got)
 	}
 
 	got.ToolCounts["search_market"] = 99
-	got.Marketplaces[0] = "changed"
+	got.Sources[0] = "changed"
 	again, err := storage.LoadState(context.Background(), want.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.ToolCounts["search_market"] != 3 || again.Marketplaces[0] != "demo" {
+	if again.ToolCounts["search_market"] != 3 || again.Sources[0] != "demo" {
 		t.Fatalf("stored state was mutated through the returned copy: %+v", again)
 	}
 }

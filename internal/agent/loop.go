@@ -18,7 +18,8 @@ import (
 
 func (s *Service) run(session *runtimeSession, initialText string) {
 	s.execute(session, func() error {
-		if s.deps.Loop.SystemPrompt != "" {
+		// системное сообщение открывает только новый диалог: продолженная история уже его содержит
+		if len(session.state.History) == 0 && s.deps.Loop.SystemPrompt != "" {
 			if err := s.appendMessage(session, core.Message{
 				Role:  core.RoleSystem,
 				Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}},
@@ -50,8 +51,8 @@ func (session *runtimeSession) finalAnswer() string {
 	return session.finalText
 }
 
-// execute — общая обёртка работы loop для старта и возобновления: паника и ошибка
-// финализируют сессию, парковка — нет.
+// execute общая обёртка работы loop для старта и возобновления: паника и ошибка
+// финализируют сессию, парковка не финализирует.
 func (s *Service) execute(session *runtimeSession, body func() error) {
 	status := core.SessionFailed
 	var runErr error
@@ -67,6 +68,10 @@ func (s *Service) execute(session *runtimeSession, body func() error) {
 		s.finalize(session, status, runErr)
 	}()
 	runErr = body()
+	// бюджет объясняет прерванный прогон, но не переписывает успешный исход
+	if cause := budgetCause(session); cause != nil && runErr != nil {
+		runErr = cause
+	}
 	switch {
 	case runErr == nil:
 		status = core.SessionSucceeded
@@ -75,10 +80,22 @@ func (s *Service) execute(session *runtimeSession, body func() error) {
 	}
 }
 
+func budgetCause(session *runtimeSession) error {
+	cause := context.Cause(session.ctx)
+	var exhausted *BudgetExhausted
+	if errors.As(cause, &exhausted) {
+		return exhausted
+	}
+	return nil
+}
+
 // sessionCancelled: отмена засчитывается, только если провалилась операция самого
 // контекста сессии. Внутренний таймаут (свой deadline у записи состояния, у вызова
 // LLM или тула) остаётся сбоем, иначе причина теряется за словом canceled.
 func sessionCancelled(session *runtimeSession, runErr error) bool {
+	if budgetCause(session) != nil {
+		return false
+	}
 	cause := context.Cause(session.ctx)
 	return cause != nil && errors.Is(runErr, cause)
 }
@@ -88,16 +105,14 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		if err := session.ctx.Err(); err != nil {
 			return "", err
 		}
-		if session.budget.MaxDurationMillis > 0 && session.activeDuration() > time.Duration(session.budget.MaxDurationMillis)*time.Millisecond {
-			return "", errors.New("session duration budget exhausted")
+		// бюджет проверяется только в начале турна: стоимость сверх лимита останавливает следующий турн,
+		// а не обрезает текущий ответ; лимит ведётся для учёта, а не для обрезки
+		if err := session.budget.exhausted(); err != nil {
+			return "", err
 		}
-		if session.budget.MaxCostUSD > 0 && session.usage.CostUSD >= session.budget.MaxCostUSD {
-			return "", errors.New("session cost budget exhausted")
-		}
-		session.turns++
-		turn := session.turns
-		finalCall := turn > session.budget.MaxTurns+s.deps.Loop.ExtraTurns
-		if turn == session.budget.MaxTurns {
+		turn := session.budget.startTurn()
+		finalCall := turn > session.budget.turnLimit()+s.deps.Loop.ExtraTurns
+		if turn == session.budget.turnLimit() {
 			if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Turn limit is almost exhausted."}); err != nil {
 				return "", err
 			}
@@ -117,12 +132,12 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 		request := llm.Request{
 			SessionID:      session.id,
 			Turn:           turn,
-			Model:          session.budget.Model,
-			ModelFallbacks: append([]string(nil), session.budget.ModelFallbacks...),
-			Pool:           session.budget.Pool,
+			Model:          session.budget.limit.Model,
+			ModelFallbacks: append([]string(nil), session.budget.limit.ModelFallbacks...),
+			Pool:           session.budget.limit.Pool,
 			Messages:       cloneHistory(session.state.History),
 			Tools:          definitions,
-			Thinking:       session.budget.Thinking,
+			Thinking:       session.budget.limit.Thinking,
 			Final:          finalCall,
 		}
 		response, err := s.deps.LLM.Stream(session.ctx, request, func(chunk llm.StreamEvent) error {
@@ -133,7 +148,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 				ToolName:   toolName(chunk.ToolCall),
 			})
 		})
-		addUsage(&session.usage, response.Usage)
+		session.budget.addUsage(response.Usage)
 		if err != nil {
 			return "", err
 		}
@@ -186,9 +201,9 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 			}
 		}
 		if parkIndex >= 0 {
-			// порядок обязательный: результаты турна в историю, затем park() —
-			// запись состояния, освобождение истории и публикация паузы одним
-			// заходом, и только потом опросник фронту: быстрый ответ возобновляет
+			// порядок обязательный: результаты турна в историю, затем park() одним
+			// заходом (запись состояния, освобождение истории, публикация паузы),
+			// и только потом опросник фронту: быстрый ответ возобновляет
 			// сессию по состоянию, дописанному до публикации.
 			if err := s.appendToolResults(session, results, parkIndex); err != nil {
 				return "", err
@@ -245,19 +260,19 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolUnknown(call.Name)}
 			continue
 		}
-		limit := session.budget.MaxTurns
+		limit := session.budget.turnLimit()
 		if definition.CallLimit != nil {
 			limit = *definition.CallLimit
 		}
-		if session.budget.MaxToolCalls >= 0 && session.toolCalls+1 > session.budget.MaxToolCalls {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolBudgetReached()}
-			continue
-		}
+		// лимит конкретного тула проверяется до списания: отклонённый вызов не расходует общий лимит вызовов
 		if limit > 0 && session.toolCounts[call.Name]+1 > limit {
 			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolCallLimit(call.Name)}
 			continue
 		}
-		session.toolCalls++
+		if err := session.budget.chargeToolCall(); err != nil {
+			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolBudgetReached()}
+			continue
+		}
 		session.toolCounts[call.Name]++
 		eligible = append(eligible, call)
 		indices = append(indices, i)
@@ -307,7 +322,7 @@ func (s *Service) appendMessage(session *runtimeSession, message core.Message) e
 			call.Arguments = json.RawMessage("{}")
 		}
 	}
-	if err := s.deps.Sessions.AppendHistory(session.ctx, session.id, []core.Message{message}); err != nil {
+	if err := s.deps.Sessions.AppendHistory(session.ctx, session.conversationID, []core.Message{message}); err != nil {
 		return err
 	}
 	session.mu.Lock()
@@ -326,19 +341,19 @@ func (s *Service) stateSnapshot(session *runtimeSession) core.SessionState {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.state.UpdatedAtUnix = time.Now().Unix()
-	session.state.Turns = session.turns
-	session.state.ToolCalls = session.toolCalls
+	session.state.Turns = session.budget.turns
+	session.state.ToolCalls = session.budget.toolCalls
 	session.state.ToolCounts = copyCounts(session.toolCounts)
-	session.state.Usage = session.usage
-	session.state.ActiveMillis = session.activeTime().Milliseconds()
+	session.state.Usage = session.budget.usage
+	session.state.ActiveMillis = session.budget.activeTime().Milliseconds()
 	return session.state
 }
 
-// errEventStreamClosed — поток сессии уже закрыт финалом или снятием паузы.
+// errEventStreamClosed поток сессии уже закрыт финалом или снятием паузы.
 var errEventStreamClosed = errors.New("session event stream is closed")
 
 // emit держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
-// Недоставка — не ошибка: работа сессии не зависит от того, читает ли фронт.
+// Недоставка не ошибка: работа сессии не зависит от того, читает ли фронт.
 func (s *Service) emit(session *runtimeSession, event core.Event) error {
 	event.SessionID = session.id
 	session.sendMu.Lock()
@@ -363,7 +378,7 @@ func (s *Service) emit(session *runtimeSession, event core.Event) error {
 	}
 }
 
-// dropUnlessRead — короткий путь для уже вставшего фронта: без ожидания таймаута
+// dropUnlessRead короткий путь для уже вставшего фронта: без ожидания таймаута
 // на каждом событии.
 func (s *Service) dropUnlessRead(session *runtimeSession, event core.Event) error {
 	if err := session.ctx.Err(); err != nil {
@@ -378,7 +393,7 @@ func (s *Service) dropUnlessRead(session *runtimeSession, event core.Event) erro
 	return nil
 }
 
-// dropEvent — единственная точка записи метрики events_dropped: ненулевое значение
+// dropEvent единственная точка записи метрики events_dropped: ненулевое значение
 // в проде означает баг транспорта, а не норму (релей читает канал всегда).
 func (s *Service) dropEvent(session *runtimeSession, event core.Event) {
 	s.deps.Meter.Add("events_dropped", 1)
@@ -387,22 +402,23 @@ func (s *Service) dropEvent(session *runtimeSession, event core.Event) {
 
 func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, runErr error) {
 	session.finalize.Do(func() {
+		session.stopGuard()
 		result := core.SessionResult{
 			Status:           status,
-			Turns:            session.turns,
-			CostUSD:          session.usage.CostUSD,
-			ToolCalls:        session.toolCalls,
-			InputTokens:      session.usage.InputTokens,
-			OutputTokens:     session.usage.OutputTokens,
-			ReasoningTokens:  session.usage.ReasoningTokens,
-			CacheReadTokens:  session.usage.CacheReadTokens,
-			CacheWriteTokens: session.usage.CacheWriteTokens,
+			Turns:            session.budget.turns,
+			CostUSD:          session.budget.usage.CostUSD,
+			ToolCalls:        session.budget.toolCalls,
+			InputTokens:      session.budget.usage.InputTokens,
+			OutputTokens:     session.budget.usage.OutputTokens,
+			ReasoningTokens:  session.budget.usage.ReasoningTokens,
+			CacheReadTokens:  session.budget.usage.CacheReadTokens,
+			CacheWriteTokens: session.budget.usage.CacheWriteTokens,
 		}
 		// сюда идёт только сбой, завершивший сессию: отказы отдельных вызовов
 		// остаются в истории сообщений результатами тулов
 		result.Error = failureCause(status, runErr)
 		session.mu.Lock()
-		session.stopActive()
+		session.budget.stopActive()
 		session.mu.Unlock()
 		session.clearPending()
 		if err := s.transition(session, finalEvent(status)); err != nil {
@@ -428,6 +444,7 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 		case core.SessionCancelled:
 			finalEvent.Kind = core.EventCancelled
 		}
+		s.dropSlot(session)
 		s.release(session)
 		if text := session.finalAnswer(); status == core.SessionSucceeded && text != "" {
 			finalText := core.Event{SessionID: session.id, Kind: core.EventFinalText, Text: text}
@@ -443,7 +460,7 @@ func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, r
 }
 
 // sendTerminal доставляет события финала с тем же ограничением по времени,
-// что и обычный emit: фронт мог перестать читать канал. Недоставка — факт для лога,
+// что и обычный emit: фронт мог перестать читать канал. Недоставка факт для лога,
 // исход работы к этому моменту уже записан.
 // failureCause: у отменённой сессии причина это сама отмена, сообщать нечего.
 func failureCause(status core.SessionStatus, runErr error) string {
@@ -502,17 +519,6 @@ func cloneHistory(messages []core.Message) []core.Message {
 	cloned := make([]core.Message, len(messages))
 	copy(cloned, messages)
 	return cloned
-}
-
-func addUsage(total *core.Usage, current core.Usage) {
-	total.InputTokens += current.InputTokens
-	total.OutputTokens += current.OutputTokens
-	total.ReasoningTokens += current.ReasoningTokens
-	total.CacheReadTokens += current.CacheReadTokens
-	total.CacheWriteTokens += current.CacheWriteTokens
-	total.CostUSD += current.CostUSD
-	total.WaitTimeMillis += current.WaitTimeMillis
-	total.ResponseTimeMillis += current.ResponseTimeMillis
 }
 
 func toolCallID(call *core.ToolCall) string {

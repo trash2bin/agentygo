@@ -236,10 +236,7 @@ func TestResultCarriesAppErrorWithoutHistory(t *testing.T) {
 	if records[0].Result.Error != failure {
 		t.Fatalf("result error = %q, want %q", records[0].Result.Error, failure)
 	}
-	history, err := storage.LoadHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("load history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	if historyHasText(history, failure) {
 		t.Fatalf("application error leaked into the dialogue history: %+v", history)
 	}
@@ -433,12 +430,12 @@ type gatedProvider struct {
 	release chan struct{}
 }
 
-func (p *gatedProvider) Discover(ctx context.Context, marketplaces []string) ([]core.ToolDef, error) {
+func (p *gatedProvider) Discover(ctx context.Context, sources []string) ([]core.ToolDef, error) {
 	if p.armed.Swap(false) {
 		close(p.entered)
 		<-p.release
 	}
-	return testToolProvider{}.Discover(ctx, marketplaces)
+	return testToolProvider{}.Discover(ctx, sources)
 }
 
 func (p *gatedProvider) Execute(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
@@ -536,7 +533,7 @@ func TestFinalTextSurvivesFastResume(t *testing.T) {
 	if event := readTerminal(t, session.Events); event.Kind != core.EventCompleted {
 		t.Fatalf("terminal event = %q, want completed", event.Kind)
 	}
-	// синхронизация с выходом парк-горутины: её последняя возможная запись —
+	// синхронизация с выходом парк-горутины: её последняя возможная запись это
 	// пустой итоговый текст; тест дожидается либо самой записи, либо таймаута,
 	// когда записи нет (корректный код её не делает), и только потом сверяет итог
 	awaitCondition(500*time.Millisecond, func() bool { return runtime.finalAnswer() == "" })

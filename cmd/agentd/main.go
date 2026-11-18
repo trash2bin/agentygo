@@ -39,6 +39,7 @@ type runtimeConfig struct {
 	MaxToolParallelism int     `json:"max_tool_parallelism"`
 	ToolRatePerSecond  float64 `json:"tool_rate_per_second"`
 	ToolRateBurst      int     `json:"tool_rate_burst"`
+	MaxConcurrent      int     `json:"max_concurrent_sessions"`
 	EventSendTimeoutMS int     `json:"event_send_timeout_ms"`
 	ParkingTTLMS       int64   `json:"parking_ttl_ms"`
 	ParserRetries      int     `json:"parser_retries"`
@@ -52,11 +53,11 @@ type cliSession struct {
 }
 
 type application struct {
-	api          *agent.Service
-	userID       string
-	marketplaces []string
-	outputMu     sync.Mutex
-	active       atomic.Pointer[cliSession]
+	api      *agent.Service
+	userID   string
+	sources  []string
+	outputMu sync.Mutex
+	active   atomic.Pointer[cliSession]
 }
 
 func main() {
@@ -143,7 +144,7 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	memoryStore := store.NewMemory(budget)
 	var modelClient llm.Client
 	if demo {
-		// демо сквозное: один скрипт на всех провайдеров и без rate limit —
+		// демо сквозное: один скрипт на всех провайдеров и без rate limit,
 		// фолбэк не переигрывает сценарий с начала и не упирается в лимит
 		scripted := demoLLM()
 		for name, provider := range registry.Providers {
@@ -189,20 +190,22 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	systemPrompt := prompts.System()
 	wrapUpPrompt := prompts.WrapUp()
 	service, err := agent.NewService(agent.Dependencies{
-		LLM:          modelClient,
-		ToolProvider: parserProvider,
-		Sessions:     memoryStore,
-		Plans:        memoryStore,
-		SessionSink:  memoryStore,
-		UsageSink:    memoryStore,
-		Guard:        guard,
-		Meter:        metrics,
-		Logger:       logger,
+		LLM:           modelClient,
+		ToolProvider:  parserProvider,
+		Sessions:      memoryStore,
+		Plans:         memoryStore,
+		SessionSink:   memoryStore,
+		UsageSink:     memoryStore,
+		Conversations: memoryStore,
+		Guard:         guard,
+		Meter:         metrics,
+		Logger:        logger,
 		Loop: agent.LoopConfig{
 			ExtraTurns:             runtime.ExtraTurns,
 			MaxToolParallelism:     runtime.MaxToolParallelism,
 			ToolRatePerSecond:      runtime.ToolRatePerSecond,
 			ToolRateBurst:          runtime.ToolRateBurst,
+			MaxConcurrentSessions:  runtime.MaxConcurrent,
 			EventSendTimeoutMillis: runtime.EventSendTimeoutMS,
 			ParkingTTLMillis:       runtime.ParkingTTLMS,
 			SystemPrompt:           systemPrompt,
@@ -219,7 +222,7 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	if userID == "" {
 		userID = "dev-cli"
 	}
-	return &application{api: service, userID: userID, marketplaces: envList("MARKETPLACES", []string{"demo-market"})}, nil
+	return &application{api: service, userID: userID, sources: envList("AGENT_SOURCES", []string{"demo-market"})}, nil
 }
 
 const maxLineBytes = 1 << 20
@@ -279,10 +282,10 @@ func (a *application) run(input io.Reader, output io.Writer) error {
 				continue
 			}
 			session, err := a.api.Start(context.Background(), agent.StartRequest{
-				FrontID:      "cli",
-				UserID:       a.userID,
-				Text:         line,
-				Marketplaces: a.marketplaces,
+				FrontID: "cli",
+				UserID:  a.userID,
+				Text:    line,
+				Sources: a.sources,
 			})
 			if err != nil {
 				print("Could not start session: %v\n> ", err)
@@ -342,7 +345,7 @@ func discardRestOfLine(r *bufio.Reader) error {
 	}
 }
 
-// completedFormat — формат итоговой строки турна: разложен рядом с константами, потому что целиком не влезает в строку.
+// completedFormat формат итоговой строки турна: разложен рядом с константами, потому что целиком не влезает в строку.
 const completedFormat = "\n[completed] status=%s turns=%d cost=$%.6f tools=%d input_tokens=%d" +
 	" output_tokens=%d reasoning_tokens=%d cache_read_tokens=%d cache_write_tokens=%d\n"
 
@@ -410,17 +413,30 @@ func demoLLM() llm.Client {
 			Events:    [][]llm.StreamEvent{{{Kind: core.EventText, Text: text}}},
 		}
 	}
+	ask := func(id string) llm.Response {
+		return llm.Response{Message: toolCallMessage(id, "ask_user", `{"title":"Clarification","questions":[`+
+			`{"id":"category","kind":"text","title":"Which product are you looking for?","required":true}]}`)}
+	}
+	search := func(id, query string) llm.Response {
+		return llm.Response{Message: toolCallMessage(id, "search_market", `{"query":"`+query+`"}`)}
+	}
+	const firstText = "The demo catalog returned a sample listing for 42 USD."
+	const secondText = "The demo catalog returned another sample listing for 42 USD."
+	// сценарий на два прогона одного диалога: повторный запуск продолжает историю
 	return &llm.ScriptedClient{
 		Responses: []llm.Response{
-			{Message: toolCallMessage("ask-1", "ask_user", `{"title":"Clarification","questions":[`+
-				`{"id":"category","kind":"text","title":"Which product are you looking for?","required":true}]}`)},
-			{Message: toolCallMessage("search-1", "search_market", `{"query":"demo product"}`)},
-			{Message: textMessage("The demo catalog returned a sample listing for 42 USD.")},
+			ask("ask-1"), search("search-1", "demo product"),
+			{Message: textMessage(firstText)},
+			ask("ask-2"), search("search-2", "second demo product"),
+			{Message: textMessage(secondText)},
 		},
 		Events: [][]llm.StreamEvent{
 			{},
 			{},
-			{{Kind: core.EventText, Text: "The demo catalog returned a sample listing for 42 USD."}},
+			{{Kind: core.EventText, Text: firstText}},
+			{},
+			{},
+			{{Kind: core.EventText, Text: secondText}},
 		},
 	}
 }

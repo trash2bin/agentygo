@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"market-agent/internal/agent/control"
 	"market-agent/internal/agent/prompts"
@@ -31,9 +30,9 @@ func (s *Service) captureParked(session *runtimeSession) error {
 	return nil
 }
 
-// replyDetached — Reply на сессию без живого канала (рестарт процесса или иной инстанс).
+// replyDetached это Reply на сессию без живого канала (рестарт процесса или иной инстанс).
 // Срок жизни проверяется по сохранённому состоянию, поэтому пауза не висит вечно:
-// отмена фиксирует терминальный статус, истечение — истечение, живая пауза — ErrSessionDetached.
+// отмена и истечение фиксируют терминальный статус, живая пауза даёт ErrSessionDetached.
 func (s *Service) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
@@ -46,8 +45,8 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 	return ErrSessionDetached
 }
 
-// detachedState — состояние паузы, за которой нет runtime: единственный
-// источник срока жизни в этом случае — store.
+// detachedState читает состояние паузы, за которой нет runtime: единственный
+// источник срока жизни в этом случае это store.
 func (s *Service) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
 	if err != nil || state.Status != string(core.StateWaiting) {
@@ -92,12 +91,13 @@ func (s *Service) resume(session *runtimeSession, reply core.Reply) {
 		if err := s.transition(session, evResume); err != nil {
 			return err
 		}
-		if err := s.buildTools(session.ctx, session, state.Marketplaces); err != nil {
+		if err := s.buildTools(session.ctx, session, state.Sources); err != nil {
 			return err
 		}
 		if err := s.closePendingInput(session, state, reply); err != nil {
 			return err
 		}
+		s.startBudgetGuard(session)
 		text, err := s.runLoop(session)
 		if !errors.Is(err, control.ErrParked) {
 			session.setFinalText(text)
@@ -113,17 +113,12 @@ func (s *Service) adopt(session *runtimeSession, state core.SessionState) {
 	state.PendingInput = nil
 	state.PendingCallID = ""
 	session.state = state
-	session.budget = state.Budget
-	session.turns = state.Turns
-	session.toolCalls = state.ToolCalls
+	session.budget = budgetFromState(state)
 	session.toolCounts = copyCounts(state.ToolCounts)
 	if session.toolCounts == nil {
 		session.toolCounts = make(map[string]int)
 	}
-	session.usage = state.Usage
-	session.activeMillis = state.ActiveMillis
-	session.activeSince = time.Time{}
-	session.startActive()
+	session.budget.startActive()
 	session.mu.Unlock()
 }
 
@@ -152,7 +147,7 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 	return nil
 }
 
-// stopParked — единственная точка отмены: пауза забирается тем же атомарным
+// stopParked единственная точка отмены: пауза забирается тем же атомарным
 // захватом, что и возобновление. Проигранный захват означает, что паузу уже взял
 // в работу loop, поэтому отмена идёт в его контекст, а не в пустоту.
 func (s *Service) stopParked(session *runtimeSession) {
@@ -170,6 +165,6 @@ func (s *Service) stopParked(session *runtimeSession) {
 	// паузы уже нет: отмена уходит в контекст владельца, если он ещё исполняет,
 	// и отпадает без следа в терминальной фазе
 	if s.tryTransition(session, evCancelRequest) {
-		session.cancel()
+		session.cancel(nil)
 	}
 }

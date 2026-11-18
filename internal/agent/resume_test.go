@@ -19,7 +19,7 @@ import (
 )
 
 // resumeClient: первый турн отвечает опросом, второй висит до отмены
-// контекста — отмена должна доходить до идущего loop.
+// контекста, отмена должна доходить до идущего loop.
 type resumeClient struct {
 	mu       sync.Mutex
 	first    core.Message
@@ -230,10 +230,7 @@ func TestHistoryShapeAfterResume(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventCompleted)
 
-	history, err := storage.LoadHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("load resumed history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	assertHistoryShape(t, history)
 	var parkedResult, searchResult bool
 	for _, message := range history {
@@ -271,7 +268,7 @@ func (s *parkedStore) SaveState(ctx context.Context, state core.SessionState) er
 	return s.Memory.SaveState(ctx, state)
 }
 
-// firstParked — состояние, с которого начнётся возобновление.
+// firstParked состояние, с которого начнётся возобновление.
 func (s *parkedStore) firstParked(t *testing.T) core.SessionState {
 	t.Helper()
 	s.mu.Lock()
@@ -319,10 +316,7 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventCompleted)
 
-	history, err := storage.LoadHistory(context.Background(), session.ID)
-	if err != nil {
-		t.Fatalf("load resumed history: %v", err)
-	}
+	history := historyOf(t, storage, session.ID)
 	assertHistoryShape(t, history)
 	for _, callID := range []string{"t-1", "ask-1"} {
 		if count := resultCount(history, callID); count != 1 {
@@ -392,10 +386,7 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := historyOf(t, storage, completed.SessionID)
 	// свободный текст закрывает опросник отказом и уходит отдельным сообщением пользователя:
 	// в результатах вызова он не дублируется.
 	var replyResults, userTexts int

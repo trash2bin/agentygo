@@ -5,6 +5,7 @@ import (
 	"embed"
 	"strings"
 	"text/template"
+	"time"
 )
 
 //go:embed *.tmpl
@@ -34,6 +35,17 @@ func ToolUnknown(name string) string {
 	return mustRender("tool_unknown.tmpl", struct{ Name string }{name})
 }
 
+func ToolCallInterrupted() string {
+	return mustRender("tool_call_interrupted.tmpl", nil)
+}
+
+func ToolTimeout(name string, timeout time.Duration) string {
+	return mustRender("tool_timeout.tmpl", struct {
+		Name    string
+		Timeout string
+	}{name, timeout.String()})
+}
+
 func ToolCallLimit(name string) string {
 	return mustRender("tool_call_limit.tmpl", struct{ Name string }{name})
 }
@@ -50,7 +62,7 @@ func ToolArgsInvalidJson(snippet string) string {
 	return mustRender("tool_args_invalid_json.tmpl", struct{ Snippet string }{snippet})
 }
 
-// mustRender паникует: шаблоны вшиты в бинарь, ошибка разбора — баг в коде,
+// mustRender паникует: шаблоны вшиты в бинарь, ошибка разбора это баг в коде,
 // а не состояние, которое можно обработать на месте вызова.
 func mustRender(name string, values any) string {
 	parsed, err := template.ParseFS(sources, name)

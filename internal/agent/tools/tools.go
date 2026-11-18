@@ -62,13 +62,17 @@ func SchemaOf[In any]() (json.RawMessage, error) {
 	return raw, nil
 }
 
-// Typed — описание типизированного тула: схема генерируется из In, Out уходит в tool_result.
+// Typed описание типизированного тула: схема генерируется из In, Out уходит в tool_result.
 type Typed[In, Out any] struct {
 	Name        string
 	Description string
-	// Control — метка control-тула: исполнение вне квот/лимитов и учёта usage.
+	// Control метка control-тула: исполнение вне квот/лимитов и учёта usage.
 	Control bool
-	Handler func(ctx context.Context, callID string, in In) (Out, error)
+	// TimeoutMillis сколько тул может исполняться: > 0 предел, < 0 без ограничения
+	// (предел задаёт сторож длительности сессии), 0 не объявлено и тул не регистрируется.
+	// Для control-тула не применяется.
+	TimeoutMillis int
+	Handler       func(ctx context.Context, callID string, in In) (Out, error)
 }
 
 // Register добавляет typed-тулз: схема компилируется один раз при регистрации,
@@ -86,9 +90,11 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 		return fmt.Errorf("tool %q has invalid JSON Schema: %w", tool.Name, err)
 	}
 	return r.register(registeredTool{
-		definition: core.ToolDef{Name: tool.Name, Description: tool.Description, InputSchema: raw},
-		schema:     compiled,
-		control:    tool.Control,
+		definition: core.ToolDef{
+			Name: tool.Name, Description: tool.Description, InputSchema: raw, TimeoutMillis: tool.TimeoutMillis,
+		},
+		schema:  compiled,
+		control: tool.Control,
 		execute: func(ctx context.Context, call core.ToolCall) (json.RawMessage, error) {
 			var in In
 			if err := json.Unmarshal(call.Arguments, &in); err != nil {
@@ -132,6 +138,9 @@ func (r *Registry) register(item registeredTool) error {
 	if !item.control && definition.Name == "ask_user" {
 		return fmt.Errorf("tool name %q is reserved", definition.Name)
 	}
+	if !item.control && definition.TimeoutMillis == 0 {
+		return fmt.Errorf("tool %q must declare timeout_millis", definition.Name)
+	}
 	if len(definition.InputSchema) > maxSchemaBytes {
 		return fmt.Errorf("tool %q schema exceeds %d bytes", definition.Name, maxSchemaBytes)
 	}
@@ -166,7 +175,7 @@ func (r *Registry) Definition(name string) (core.ToolDef, bool) {
 	return item.definition, true
 }
 
-// IsControl — true, если name зарегистрирован как control-тул.
+// IsControl true, если name зарегистрирован как control-тул.
 func (r *Registry) IsControl(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -191,13 +200,29 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	if err := validateArguments(tool.schema, call.Arguments); err != nil {
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
-	output, err := tool.execute(ctx, call)
+	output, err := r.run(ctx, tool, call)
 	result := core.ToolResult{CallID: call.ID, Name: call.Name, Output: output}
 	if err != nil {
 		result.Error = err.Error()
 		return result, err
 	}
 	return result, nil
+}
+
+// run ограничивает исполнение тула объявленным им временем; control-тул не ограничен:
+// его долгое исполнение это ожидание пользователя, а не работа.
+func (r *Registry) run(ctx context.Context, tool registeredTool, call core.ToolCall) (json.RawMessage, error) {
+	if tool.control || tool.definition.TimeoutMillis < 1 {
+		return tool.execute(ctx, call)
+	}
+	timeout := time.Duration(tool.definition.TimeoutMillis) * time.Millisecond
+	limited, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	output, err := tool.execute(limited, call)
+	if errors.Is(limited.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, errors.New(prompts.ToolTimeout(call.Name, timeout))
+	}
+	return output, err
 }
 
 func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) error {
@@ -221,7 +246,7 @@ func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) e
 }
 
 // validateArguments отдаёт модели полный verbose-лог v6: дерево причин с путём поля,
-// локейшном ключевого слова схемы и формулировкой правила — без сокращений и локализации.
+// локейшном ключевого слова схемы и формулировкой правила, без сокращений и локализации.
 func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) error {
 	var input any
 	if err := json.Unmarshal(arguments, &input); err != nil {

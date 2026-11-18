@@ -3,6 +3,7 @@ package prompts
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Exact equality is intentional: model-facing texts must not gain trailing
@@ -59,6 +60,16 @@ func TestPromptTexts(t *testing.T) {
 			want: "the user declined to answer the questionnaire",
 		},
 		{
+			name: "ToolTimeout",
+			got:  ToolTimeout("search_offers", 30*time.Second),
+			want: `tool "search_offers" did not finish within 30s and was interrupted` + "\n",
+		},
+		{
+			name: "ToolCallInterrupted",
+			got:  ToolCallInterrupted(),
+			want: "the previous session ended before this call returned a result\n",
+		},
+		{
 			name: "AskUserSinglePending",
 			got:  AskUserSinglePending(),
 			want: "another questionnaire is already waiting for the user, so this call was rejected",
@@ -73,7 +84,7 @@ func TestPromptTexts(t *testing.T) {
 	}
 }
 
-// Модель читает эти тексты как есть: кириллица и пустой вывод — регрессия контракта.
+// Модель читает эти тексты как есть: кириллица или пустой вывод регрессия контракта.
 func TestModelTextsHaveNoCyrillic(t *testing.T) {
 	accessors := map[string]string{
 		"System":               System(),
@@ -86,6 +97,8 @@ func TestModelTextsHaveNoCyrillic(t *testing.T) {
 		"ToolCallLimit":        ToolCallLimit("name"),
 		"ToolUnavailableFinal": ToolUnavailableFinal(),
 		"ToolArgsInvalidJson":  ToolArgsInvalidJson("snippet"),
+		"ToolTimeout":          ToolTimeout("name", 30*time.Second),
+		"ToolCallInterrupted":  ToolCallInterrupted(),
 	}
 	for name, text := range accessors {
 		t.Run(name, func(t *testing.T) {

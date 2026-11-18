@@ -25,7 +25,8 @@ func registerLookup(t *testing.T, r *Registry, handler func(context.Context, str
 	t.Helper()
 	var calls atomic.Int32
 	err := Register(r, Typed[lookupInput, lookupOutput]{
-		Name: "lookup",
+		Name:          "lookup",
+		TimeoutMillis: 30_000,
 		Handler: func(ctx context.Context, callID string, in lookupInput) (lookupOutput, error) {
 			calls.Add(1)
 			if handler != nil {
@@ -89,8 +90,9 @@ func TestRegistryRejectsReservedAndDuplicateNames(t *testing.T) {
 		t.Fatalf("control registration: %v", err)
 	}
 	duplicate := Typed[lookupInput, lookupOutput]{
-		Name:    "lookup",
-		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+		Name:          "lookup",
+		TimeoutMillis: 30_000,
+		Handler:       func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
 	}
 	if err := Register(registry, duplicate); err != nil {
 		t.Fatal(err)
@@ -104,9 +106,10 @@ func TestRegisterRemoteKeepsProviderPath(t *testing.T) {
 	registry := NewRegistry()
 	provider := &stubProvider{}
 	definition := core.ToolDef{
-		Name:        "search_market",
-		Description: "Search",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		Name:          "search_market",
+		Description:   "Search",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
 	}
 	if err := registry.RegisterRemote(definition, provider); err != nil {
 		t.Fatal(err)
@@ -148,14 +151,16 @@ type panicInput struct {
 func TestExecuteAllWithHookIsolatesToolPanic(t *testing.T) {
 	registry := NewRegistry()
 	if err := Register(registry, Typed[lookupInput, lookupOutput]{
-		Name:    "lookup",
-		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{Echo: "ok"}, nil },
+		Name:          "lookup",
+		TimeoutMillis: 30_000,
+		Handler:       func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{Echo: "ok"}, nil },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Register(registry, Typed[panicInput, lookupOutput]{
-		Name:    "explode",
-		Handler: func(context.Context, string, panicInput) (lookupOutput, error) { panic("kaboom") },
+		Name:          "explode",
+		TimeoutMillis: 30_000,
+		Handler:       func(context.Context, string, panicInput) (lookupOutput, error) { panic("kaboom") },
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -215,4 +220,138 @@ func TestExecuteAllWithHookUnknownToolReportsFailure(t *testing.T) {
 	if results[0].Error != "" {
 		t.Fatalf("healthy tool result = %+v, want collected output", results[0])
 	}
+}
+
+type slowProvider struct {
+	delay time.Duration
+	calls atomic.Int32
+}
+
+func (*slowProvider) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
+
+func (p *slowProvider) Execute(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+	p.calls.Add(1)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(p.delay):
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+}
+
+func slowDefinition(timeoutMillis int) core.ToolDef {
+	return core.ToolDef{
+		Name:          "search_market",
+		Description:   "Search",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis: timeoutMillis,
+	}
+}
+
+// Таймаут объявляет сам тул: он ограничивает вызов и даёт модели ошибку вместо падения.
+func TestExecuteToolTimeoutIsDeclaredByTool(t *testing.T) {
+	call := core.ToolCall{ID: "c1", Name: "search_market", Arguments: json.RawMessage(`{"query":"laptop"}`)}
+	t.Run("declared timeout interrupts the call", func(t *testing.T) {
+		registry := NewRegistry()
+		if err := registry.RegisterRemote(slowDefinition(20), &slowProvider{delay: time.Second}); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		result, err := registry.Execute(context.Background(), call)
+		if err == nil {
+			t.Fatal("slow call was accepted")
+		}
+		if !strings.Contains(result.Error, "did not finish within") {
+			t.Errorf("result error = %q, want the timeout message for the model", result.Error)
+		}
+		if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+			t.Errorf("elapsed = %s, want the call interrupted by its own timeout", elapsed)
+		}
+	})
+	t.Run("call within the declared timeout passes", func(t *testing.T) {
+		registry := NewRegistry()
+		if err := registry.RegisterRemote(slowDefinition(500), &slowProvider{delay: 20 * time.Millisecond}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := registry.Execute(context.Background(), call); err != nil {
+			t.Fatalf("call within its own timeout: %v", err)
+		}
+	})
+	t.Run("negative timeout runs without a deadline", func(t *testing.T) {
+		registry := NewRegistry()
+		probe := &deadlineProbe{}
+		if err := registry.RegisterRemote(slowDefinition(-1), probe); err != nil {
+			t.Fatalf("negative timeout refused: %v", err)
+		}
+		if _, err := registry.Execute(context.Background(), call); err != nil {
+			t.Fatalf("call: %v", err)
+		}
+		if probe.deadline.Load() {
+			t.Error("call got a deadline, want none for a negative timeout")
+		}
+		limited := NewRegistry()
+		positive := &deadlineProbe{}
+		if err := limited.RegisterRemote(slowDefinition(20), positive); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := limited.Execute(context.Background(), call); err != nil {
+			t.Fatalf("call: %v", err)
+		}
+		if !positive.deadline.Load() {
+			t.Error("call has no deadline, want one for a positive timeout")
+		}
+	})
+	t.Run("tool without declared timeout is refused", func(t *testing.T) {
+		registry := NewRegistry()
+		err := registry.RegisterRemote(slowDefinition(0), &slowProvider{})
+		if err == nil || !strings.Contains(err.Error(), "must declare timeout_millis") {
+			t.Fatalf("registration = %v, want a refusal naming the missing timeout", err)
+		}
+	})
+	t.Run("local tool without declared timeout is refused", func(t *testing.T) {
+		registry := NewRegistry()
+		err := Register(registry, Typed[lookupInput, lookupOutput]{
+			Name:    "lookup",
+			Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+		})
+		if err == nil || !strings.Contains(err.Error(), "must declare timeout_millis") {
+			t.Fatalf("registration = %v, want a refusal naming the missing timeout", err)
+		}
+	})
+}
+
+// Control-тул не ограничен таймаутом: его долгое исполнение это ожидание пользователя.
+func TestExecuteControlToolIgnoresToolTimeout(t *testing.T) {
+	registry := NewRegistry()
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{
+		Name:    "ask_user",
+		Control: true,
+		Handler: func(ctx context.Context, _ string, in lookupInput) (lookupOutput, error) {
+			select {
+			case <-ctx.Done():
+				return lookupOutput{}, ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+			return lookupOutput{Echo: in.Query}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := registry.Execute(context.Background(), core.ToolCall{Name: "ask_user", Arguments: json.RawMessage(`{"query":"hi"}`)})
+	if err != nil {
+		t.Fatalf("control call: %v", err)
+	}
+	if result.Error != "" {
+		t.Fatalf("control call error = %q, want it unconstrained by the tool timeout", result.Error)
+	}
+}
+
+type deadlineProbe struct{ deadline atomic.Bool }
+
+func (*deadlineProbe) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
+
+func (p *deadlineProbe) Execute(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+	_, ok := ctx.Deadline()
+	p.deadline.Store(ok)
+	return json.RawMessage(`{}`), nil
 }

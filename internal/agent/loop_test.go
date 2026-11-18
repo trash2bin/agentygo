@@ -36,7 +36,7 @@ func TestStalledFrontDoesNotSlowEmit(t *testing.T) {
 	timeout := time.Duration(timeoutMillis) * time.Millisecond
 	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
 	service.deps.Loop.EventSendTimeoutMillis = timeoutMillis
-	session := &runtimeSession{id: "s-stalled", ctx: context.Background(), cancel: func() {}, events: make(chan core.Event, 1)}
+	session := &runtimeSession{id: "s-stalled", ctx: context.Background(), cancel: func(error) {}, events: make(chan core.Event, 1)}
 
 	if err := service.emit(session, core.Event{Kind: core.EventText, Text: "buffered"}); err != nil {
 		t.Fatalf("emit into a free buffer = %v", err)
@@ -130,7 +130,7 @@ const usageTotalsRegistry = `{
 	"providers": {"p1": {"name":"p1","pool":"free","retries":2,"timeout_ms":1000}}
 }`
 
-// usageScriptClient отдаёт usage вместе с ошибкой — как адаптер, у которого провайдер
+// usageScriptClient отдаёт usage вместе с ошибкой, как адаптер, у которого провайдер
 // уже начислил токены, но стрим завершился сбоем.
 type usageScriptClient struct {
 	mu        sync.Mutex
@@ -292,10 +292,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 	if completed.Result.Status != core.SessionSucceeded || completed.Result.Turns != 2 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := historyOf(t, storage, completed.SessionID)
 	var rejected bool
 	for _, message := range history {
 		for _, part := range message.Parts {
@@ -332,10 +329,7 @@ func TestWrapUpPromptAppendedOnce(t *testing.T) {
 	if len(model.Requests) != 4 {
 		t.Fatalf("requests = %d, want 4", len(model.Requests))
 	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := historyOf(t, storage, completed.SessionID)
 	count := 0
 	for _, message := range history {
 		if message.Role == core.RoleSystem && strings.Contains(messageText(message), "finish without tools") {
@@ -365,13 +359,10 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 	if completed.Result.Status != core.SessionSucceeded || completed.Result.ToolCalls != 1 {
 		t.Fatalf("completion = %+v", completed.Result)
 	}
-	if provider.executes != 1 {
-		t.Fatalf("provider executes = %d, want 1", provider.executes)
+	if provider.executes.Load() != 1 {
+		t.Fatalf("provider executes = %d, want 1", provider.executes.Load())
 	}
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := historyOf(t, storage, completed.SessionID)
 	var unknownRejected bool
 	unknownText := prompts.ToolUnknown("ghost_tool")
 	for _, message := range history {
@@ -414,8 +405,8 @@ func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
 	if !final.Final || len(final.Tools) != 0 {
 		t.Fatalf("final request = %+v", final)
 	}
-	if provider.executes != 1 {
-		t.Fatalf("provider executes = %d, want 1", provider.executes)
+	if provider.executes.Load() != 1 {
+		t.Fatalf("provider executes = %d, want 1", provider.executes.Load())
 	}
 }
 
@@ -452,7 +443,7 @@ func TestFinalTextEvent(t *testing.T) {
 func TestFailedSessionWithoutRunErrorUsesGenericReason(t *testing.T) {
 	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
 	events := make(chan core.Event, 4)
-	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func() {}, events: events, state: core.SessionState{ID: "s1"}}
+	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func(error) {}, events: events, state: core.SessionState{ID: "s1"}}
 	service.finalize(runtime, core.SessionFailed, nil)
 	event := <-events
 	if event.Kind != core.EventFailed || event.Error != "Could not complete the request." {
@@ -563,10 +554,7 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)
-	history, err := storage.LoadHistory(context.Background(), completed.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	history := historyOf(t, storage, completed.SessionID)
 	assertToolCallsHaveResults(t, history)
 	last := history[len(history)-1]
 	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.ToolUnavailableFinal() {
@@ -623,7 +611,7 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 				t.Fatal("session missing")
 			}
 			if tc.cancel {
-				runtime.cancel()
+				runtime.cancel(nil)
 			}
 			close(client.proceed)
 			terminal := readTerminal(t, session.Events)
@@ -706,8 +694,8 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 	if records := storage.SessionRecords(); records[0].Result.Status != core.SessionSucceeded {
 		t.Fatalf("session result = %+v, want %q: an unread stream must not abort the turn", records[0].Result, core.SessionSucceeded)
 	}
-	if provider.executes != 2 {
-		t.Errorf("tool executions = %d, want 2: every call of the turn must run", provider.executes)
+	if provider.executes.Load() != 2 {
+		t.Errorf("tool executions = %d, want 2: every call of the turn must run", provider.executes.Load())
 	}
 
 	state, err := service.GetState(context.Background(), session.ID)
@@ -732,7 +720,7 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 	}
 }
 
-// Недоставленный финал — запись в лог, а не переписанный исход работы.
+// Недоставленный финал пишется в лог, исход работы не переписывается.
 
 func TestFinalEventNotDeliveredKeepsOutcome(t *testing.T) {
 	model := &llm.ScriptedClient{
@@ -775,4 +763,82 @@ func TestFinalEventNotDeliveredKeepsOutcome(t *testing.T) {
 	if !strings.Contains(logs, "kind="+string(core.EventCompleted)) {
 		t.Errorf("log entry does not carry the event kind:\n%s", logs)
 	}
+}
+
+// Каждый следующий запрос провайдера начинается с предыдущего контекста,
+// включая турн после возобновления из паузы.
+func TestProviderContextIsAppendOnlyAcrossTurnsAndResume(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "t-1", `{"query":"laptop"}`)},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("done")},
+	}}
+	service, _ := newParkedService(t, model)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-append", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventCompleted)
+
+	if len(model.Requests) < 3 {
+		t.Fatalf("provider requests = %d, want 3", len(model.Requests))
+	}
+	for i := 1; i < len(model.Requests); i++ {
+		previous, current := model.Requests[i-1].Messages, model.Requests[i].Messages
+		if len(current) < len(previous) {
+			t.Fatalf("request %d shrank: %d < %d messages", i, len(current), len(previous))
+		}
+		if !sameMessages(current[:len(previous)], previous) {
+			t.Fatalf("request %d rewrote the context sent by request %d", i, i-1)
+		}
+	}
+}
+
+// Системное сообщение открывает диалог один раз, продолжение не дописывает его
+// в середину контекста.
+func TestSystemPromptAppearsOncePerConversation(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("first")},
+		{Message: answerMessage("second")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{
+		ExtraTurns: 0, MaxToolParallelism: 1, SystemPrompt: "SYS",
+	})
+	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-sys", Text: "one"})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	collectUntilCompleted(t, first.Events)
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-sys", Text: "two", ConversationID: first.ConversationID,
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	collectUntilCompleted(t, second.Events)
+
+	last := model.Requests[len(model.Requests)-1].Messages
+	system := 0
+	for _, message := range last {
+		if message.Role == core.RoleSystem {
+			system++
+		}
+	}
+	if system != 1 {
+		t.Fatalf("system messages in continued context = %d, want 1: %+v", system, last)
+	}
+}
+
+func sameMessages(left, right []core.Message) bool {
+	leftJSON, leftErr := json.Marshal(left)
+	rightJSON, rightErr := json.Marshal(right)
+	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
 }

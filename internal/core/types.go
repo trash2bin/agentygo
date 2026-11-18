@@ -58,6 +58,9 @@ type ToolDef struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	CallLimit   *int            `json:"call_limit,omitempty"`
+	// TimeoutMillis переопределяет таймаут исполнения: > 0 предел, < 0 без ограничения,
+	// 0 время не объявлено (тул не регистрируется, поставщик может подставить своё).
+	TimeoutMillis int `json:"timeout_millis,omitempty"`
 }
 
 type Usage struct {
@@ -78,7 +81,7 @@ type EventKind string
 const (
 	EventText     EventKind = "text"
 	EventThinking EventKind = "thinking"
-	// EventToolArgsDelta — фрагмент аргументов: Text несёт фрагмент, ToolCallID/ToolName — вызов.
+	// EventToolArgsDelta фрагмент аргументов: Text несёт фрагмент, ToolCallID/ToolName называет вызов.
 	EventToolArgsDelta EventKind = "tool_args_delta"
 	EventStatus        EventKind = "status"
 	EventToolStarted   EventKind = "tool_started"
@@ -189,36 +192,46 @@ type Budget struct {
 	Pool              string        `json:"pool"`
 }
 
+// Conversation единица хранения истории: переживает сессии, принадлежит пользователю.
+type Conversation struct {
+	ID            string `json:"id"`
+	UserID        string `json:"user_id"`
+	CreatedAtUnix int64  `json:"created_at_unix"`
+}
+
 type SessionState struct {
-	ID         string         `json:"id"`
-	UserID     string         `json:"user_id"`
-	Status     string         `json:"status"`
-	History    []Message      `json:"history"`
-	Budget     Budget         `json:"budget"`
-	Turns      int            `json:"turns"`
-	ToolCalls  int            `json:"tool_calls"`
-	ToolCounts map[string]int `json:"tool_counts,omitempty"`
-	Usage      Usage          `json:"usage"`
-	// ActiveMillis — накопленное активное время loop; пауза его не расходует.
+	ID             string         `json:"id"`
+	UserID         string         `json:"user_id"`
+	ConversationID string         `json:"conversation_id"`
+	Status         string         `json:"status"`
+	History        []Message      `json:"history"`
+	Budget         Budget         `json:"budget"`
+	Turns          int            `json:"turns"`
+	ToolCalls      int            `json:"tool_calls"`
+	ToolCounts     map[string]int `json:"tool_counts,omitempty"`
+	Usage          Usage          `json:"usage"`
+	// ActiveMillis накопленное активное время loop; пауза его не расходует.
 	ActiveMillis int64        `json:"active_millis"`
-	Marketplaces []string     `json:"marketplaces"`
+	Sources      []string     `json:"sources"`
 	PendingInput *Interaction `json:"pending_input,omitempty"`
-	// PendingCallID — идентификатор висящего tool_call, который закроется результатом при возобновлении.
+	// PendingCallID идентификатор висящего tool_call, который закроется результатом при возобновлении.
 	PendingCallID string `json:"pending_call_id,omitempty"`
-	// ExpiresAtUnixMillis — момент, после которого пауза не возобновляется; 0 — бессрочно.
+	// ExpiresAtUnixMillis момент, после которого пауза не возобновляется; 0 бессрочно.
 	ExpiresAtUnixMillis int64 `json:"expires_at_unix_ms,omitempty"`
 	UpdatedAtUnix       int64 `json:"updated_at_unix"`
 }
 
 // Validate отсекает состояние, которого не хватает для продолжения: нули вместо
 // счётчиков вернули бы сессию в работу с обнулёнными бюджетами. Состояние паузы
-// обязано содержать ровно один висящий вызов — тот, который закроет возобновление.
+// обязано содержать ровно один висящий вызов, тот, который закроет возобновление.
 func (state SessionState) Validate() error {
 	switch {
 	case state.ID == "":
 		return errors.New("session state has no id")
 	case state.UserID == "":
 		return errors.New("session state has no user id")
+	case state.ConversationID == "":
+		return errors.New("session state has no conversation id")
 	case state.Status == "":
 		return errors.New("session state has no status")
 	case state.Budget.Model == "" || state.Budget.MaxTurns < 1:
@@ -246,22 +259,32 @@ func (state SessionState) Validate() error {
 	return nil
 }
 
-// OpenToolCalls возвращает вызовы истории без парного результата: каждый
+// DanglingCalls возвращает вызовы истории без парного результата: каждый
 // результат закрывает ровно один вызов с тем же идентификатором (FIFO),
 // поэтому дубликат id в истории не закрывает вызовы пачкой.
-func OpenToolCalls(history []Message) []string {
-	var open []string
+func DanglingCalls(history []Message) []ToolCall {
+	var open []ToolCall
 	for _, message := range history {
 		for _, part := range message.Parts {
 			if part.ToolCall != nil {
-				open = append(open, part.ToolCall.ID)
+				open = append(open, *part.ToolCall)
 			}
 			if part.ToolResult != nil {
-				if index := slices.Index(open, part.ToolResult.CallID); index >= 0 {
+				if index := slices.IndexFunc(open, func(call ToolCall) bool { return call.ID == part.ToolResult.CallID }); index >= 0 {
 					open = append(open[:index], open[index+1:]...)
 				}
 			}
 		}
+	}
+	return open
+}
+
+// OpenToolCalls возвращает идентификаторы висящих вызовов для проверок состояния.
+func OpenToolCalls(history []Message) []string {
+	dangling := DanglingCalls(history)
+	open := make([]string, 0, len(dangling))
+	for _, call := range dangling {
+		open = append(open, call.ID)
 	}
 	return open
 }

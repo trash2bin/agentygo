@@ -61,9 +61,16 @@ type PlanResolver interface {
 	ResolveBudget(context.Context, string) (core.Budget, error)
 }
 
+// ConversationStore адресует историю: диалог переживает сессии.
+type ConversationStore interface {
+	CreateConversation(context.Context, core.Conversation) error
+	LoadConversation(context.Context, string) (core.Conversation, error)
+}
+
 type Memory struct {
 	mu            sync.RWMutex
 	budgets       map[string]core.Budget
+	conversations map[string]core.Conversation
 	states        map[string]core.SessionState
 	history       map[string][]core.Message
 	usage         []UsageRecord
@@ -75,10 +82,42 @@ type Memory struct {
 func NewMemory(defaultBudget core.Budget) *Memory {
 	return &Memory{
 		budgets:       make(map[string]core.Budget),
+		conversations: make(map[string]core.Conversation),
 		states:        make(map[string]core.SessionState),
 		history:       make(map[string][]core.Message),
 		DefaultBudget: cloneBudget(defaultBudget),
 	}
+}
+
+// CreateConversation идемпотентен для того же владельца: повторный создатель
+// диалога не получает ошибку, а чужой идентификатор не захватывает.
+func (m *Memory) CreateConversation(_ context.Context, conversation core.Conversation) error {
+	if conversation.ID == "" || conversation.UserID == "" {
+		return errors.New("conversation id and user id are required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.conversations[conversation.ID]
+	if ok && existing.UserID != conversation.UserID {
+		return ErrConversationOwned
+	}
+	if !ok {
+		if conversation.CreatedAtUnix == 0 {
+			conversation.CreatedAtUnix = time.Now().Unix()
+		}
+		m.conversations[conversation.ID] = conversation
+	}
+	return nil
+}
+
+func (m *Memory) LoadConversation(_ context.Context, conversationID string) (core.Conversation, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	conversation, ok := m.conversations[conversationID]
+	if !ok {
+		return core.Conversation{}, ErrNotFound
+	}
+	return conversation, nil
 }
 
 func (m *Memory) SetBudget(userID string, budget core.Budget) {
@@ -122,17 +161,17 @@ func (m *Memory) LoadState(_ context.Context, sessionID string) (core.SessionSta
 	return state, nil
 }
 
-func (m *Memory) AppendHistory(_ context.Context, sessionID string, messages []core.Message) error {
+func (m *Memory) AppendHistory(_ context.Context, conversationID string, messages []core.Message) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.history[sessionID] = append(m.history[sessionID], cloneMessages(messages)...)
+	m.history[conversationID] = append(m.history[conversationID], cloneMessages(messages)...)
 	return nil
 }
 
-func (m *Memory) LoadHistory(_ context.Context, sessionID string) ([]core.Message, error) {
+func (m *Memory) LoadHistory(_ context.Context, conversationID string) ([]core.Message, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return cloneMessages(m.history[sessionID]), nil
+	return cloneMessages(m.history[conversationID]), nil
 }
 
 func (m *Memory) AppendUsage(_ context.Context, record UsageRecord) error {
@@ -185,6 +224,8 @@ func (m *Memory) SessionRecords() []SessionRecord {
 
 var ErrNotFound = errors.New("store record not found")
 
+var ErrConversationOwned = errors.New("conversation belongs to another user")
+
 var (
 	_ UsageSink    = (*Memory)(nil)
 	_ SessionSink  = (*Memory)(nil)
@@ -201,7 +242,9 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return core.Budget{}, err
 	}
-	if budget.MaxTurns < 1 || budget.MaxToolCalls < 0 || budget.MaxCostUSD < 0 || budget.MaxDurationMillis < 1 ||
+	// неположительные стоимость и вызовы означают «без лимита»; обязательны турны,
+	// время и модель, пул только free или paid
+	if budget.MaxTurns < 1 || budget.MaxDurationMillis < 1 ||
 		budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
 		return core.Budget{}, errors.New("default budget is incomplete")
 	}
@@ -211,7 +254,7 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 func cloneState(state core.SessionState) core.SessionState {
 	state.History = cloneMessages(state.History)
 	state.Budget = cloneBudget(state.Budget)
-	state.Marketplaces = append([]string{}, state.Marketplaces...)
+	state.Sources = append([]string{}, state.Sources...)
 	if state.ToolCounts != nil {
 		counts := make(map[string]int, len(state.ToolCounts))
 		maps.Copy(counts, state.ToolCounts)

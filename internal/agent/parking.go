@@ -11,15 +11,21 @@ import (
 	"market-agent/internal/core"
 )
 
-// afterParkPublish — тестовый шов сразу после публикации паузы; в бою не установлен.
+// afterParkPublish это тестовый шов сразу после публикации паузы; в бою не установлен.
 var afterParkPublish atomic.Pointer[func(*runtimeSession)]
 
 func (s *Service) park(session *runtimeSession) error {
+	// сторож снимается до проверки контекста: его отмена уже после публикации
+	// паузы оставила бы в store ожидание с отменённым контекстом
+	session.stopGuard()
 	if err := session.ctx.Err(); err != nil {
 		return err
 	}
+	// пауза не держит ёмкость приёма: слот отпускается до публикации,
+	// чтобы ответ не взял его у ещё не отпустившей сессии
+	s.dropSlot(session)
 	session.mu.Lock()
-	session.stopActive()
+	session.budget.stopActive()
 	session.state.ExpiresAtUnixMillis = expiresAt(s.deps.Loop.ParkingTTLMillis)
 	session.mu.Unlock()
 	if err := s.transition(session, evPark); err != nil {
@@ -31,7 +37,7 @@ func (s *Service) park(session *runtimeSession) error {
 		s.abortPark(session, publication)
 		return err
 	}
-	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.turns)
+	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.budget.turns)
 	// инвариант: после публикации паузы парк-горутина не трогает состояние,
 	// всё сохранённое к этому моменту окончательно.
 	s.dropHistory(session)
@@ -65,7 +71,7 @@ func (s *Service) dropHistory(session *runtimeSession) {
 	session.state.History = nil
 }
 
-// expiresAt — момент истечения паузы, 0 при бессрочном хранении: срок живёт
+// expiresAt возвращает момент истечения паузы, 0 при бессрочном хранении: срок живёт
 // в состоянии, а не в памяти, поэтому переживает рестарт процесса.
 func expiresAt(ttlMillis int64) int64 {
 	if ttlMillis <= 0 {
@@ -130,7 +136,7 @@ func (session *runtimeSession) replaceState(state core.SessionState) {
 	session.state = state
 }
 
-// parkedEventKind — вид события исхода паузы: фронт переключается по виду, а не по прозе.
+// parkedEventKind задаёт вид события исхода паузы: фронт переключается по виду, а не по прозе.
 func parkedEventKind(status core.SessionStateStatus) core.EventKind {
 	switch status {
 	case core.StateSuperseded:
@@ -150,35 +156,6 @@ func (s *Service) closeEvents(session *runtimeSession) {
 	}
 	session.eventsClosed = true
 	close(session.events)
-}
-
-// startActive/stopActive — только под session.mu: пауза не накапливает активное время.
-func (session *runtimeSession) startActive() {
-	if session.activeSince.IsZero() {
-		session.activeSince = time.Now()
-	}
-}
-
-func (session *runtimeSession) stopActive() {
-	if !session.activeSince.IsZero() {
-		session.activeMillis += time.Since(session.activeSince).Milliseconds()
-		session.activeSince = time.Time{}
-	}
-}
-
-// activeDuration — накопленное активное время плюс текущий отрезок работы.
-func (session *runtimeSession) activeDuration() time.Duration {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	return session.activeTime()
-}
-
-func (session *runtimeSession) activeTime() time.Duration {
-	total := time.Duration(session.activeMillis) * time.Millisecond
-	if !session.activeSince.IsZero() {
-		total += time.Since(session.activeSince)
-	}
-	return total
 }
 
 func copyCounts(counts map[string]int) map[string]int {
