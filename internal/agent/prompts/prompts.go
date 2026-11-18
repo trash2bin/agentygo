@@ -11,10 +11,6 @@ import (
 //go:embed *.tmpl
 var sources embed.FS
 
-func System() string {
-	return mustRender("system.tmpl", nil)
-}
-
 func WrapUp() string {
 	return mustRender("wrap_up.tmpl", nil)
 }

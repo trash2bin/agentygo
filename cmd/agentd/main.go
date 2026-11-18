@@ -187,7 +187,6 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 			return nil, err
 		}
 	}
-	systemPrompt := prompts.System()
 	wrapUpPrompt := prompts.WrapUp()
 	service, err := agent.NewService(agent.Dependencies{
 		LLM:           modelClient,
@@ -208,14 +207,13 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 			MaxConcurrentSessions:  runtime.MaxConcurrent,
 			EventSendTimeoutMillis: runtime.EventSendTimeoutMS,
 			ParkingTTLMillis:       runtime.ParkingTTLMS,
-			SystemPrompt:           systemPrompt,
 			WrapUpPrompt:           wrapUpPrompt,
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := service.RegisterFront("cli", agent.FrontCapabilities{Streaming: true, NativeQuestionnaire: false}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		return nil, err
 	}
 	userID := os.Getenv("AGENT_USER_ID")

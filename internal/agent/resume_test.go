@@ -380,7 +380,7 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Found a laptop for $42."}}}},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +427,7 @@ func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -454,7 +454,7 @@ func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
 		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u31", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -543,7 +543,7 @@ func TestReplyOnExternallySettledParkAbandonsRuntime(t *testing.T) {
 		{Message: answerMessage("done")},
 	}}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	parked := startParked(t, service, "u-stale-park")
 
 	state, err := storage.LoadState(context.Background(), parked.ID)

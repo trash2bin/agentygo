@@ -96,7 +96,7 @@ func runCase(index int, c toolCase) (caseLog, error) {
 	if err != nil {
 		return caseLog{}, err
 	}
-	if err := service.RegisterFront("cli", agent.FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		return caseLog{}, err
 	}
 	session, err := service.Start(context.Background(), agent.StartRequest{

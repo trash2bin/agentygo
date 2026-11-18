@@ -611,7 +611,7 @@ func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u11", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -640,7 +640,7 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u41", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)

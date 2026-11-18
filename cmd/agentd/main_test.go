@@ -139,8 +139,10 @@ func TestDemoContinuesConversationAcrossRuns(t *testing.T) {
 			}
 		}
 	}
-	if systems != 1 {
-		t.Errorf("system messages = %d, want exactly 1 for the whole conversation", systems)
+	// Демо-запуск системного промпта не задаёт: ядро своего текста модели не навязывает.
+	// Инвариант «одно системное сообщение на диалог» проверяется в internal/agent.
+	if systems != 0 {
+		t.Errorf("system messages = %d, want none", systems)
 	}
 	joined := strings.Join(userTexts, " | ")
 	if len(userTexts) != 4 || !strings.Contains(joined, "find me a product") || !strings.Contains(joined, "now something else") {

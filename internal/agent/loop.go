@@ -16,16 +16,10 @@ import (
 	"market-agent/internal/store"
 )
 
-func (s *Service) run(session *runtimeSession, initialText string) {
+func (s *Service) run(session *runtimeSession, systemPrompt, initialText string) {
 	s.execute(session, func() error {
-		// системное сообщение открывает только новый диалог: продолженная история уже его содержит
-		if session.historyLen() == 0 && s.deps.Loop.SystemPrompt != "" {
-			if err := s.appendMessage(session, core.Message{
-				Role:  core.RoleSystem,
-				Parts: []core.Part{{Kind: "text", Text: s.deps.Loop.SystemPrompt}},
-			}); err != nil {
-				return err
-			}
+		if err := s.appendSystemPrompt(session, systemPrompt); err != nil {
+			return err
 		}
 		if err := s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: initialText}}}); err != nil {
 			return err
@@ -522,6 +516,38 @@ func cloneHistory(messages []core.Message) []core.Message {
 	return cloned
 }
 
+// appendSystemPrompt пишет системный промпт фронта до первого сообщения пользователя.
+// История только растёт, поэтому совпадающий с последним записанным промпт не дублируется,
+// а отличающийся дописывается как новое системное сообщение.
+func (s *Service) appendSystemPrompt(session *runtimeSession, prompt string) error {
+	if prompt == "" || session.lastSystemPrompt() == prompt {
+		return nil
+	}
+	return s.appendMessage(session, core.Message{
+		Role:  core.RoleSystem,
+		Parts: []core.Part{{Kind: "text", Text: prompt}},
+	})
+}
+
+// lastSystemPrompt возвращает текст последнего системного сообщения истории.
+func (session *runtimeSession) lastSystemPrompt() string {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	for i := len(session.history) - 1; i >= 0; i-- {
+		message := session.history[i]
+		if message.Role != core.RoleSystem {
+			continue
+		}
+		for _, part := range message.Parts {
+			if part.Kind == "text" {
+				return part.Text
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
 // historySnapshot копия среза для отправки провайдеру: сообщения неизменяемы после
 // записи (дописывается только срез), поэтому хватает копии заголовков. Правило
 // держится на том, что сообщение не правится после appendMessage — новые данные
@@ -530,12 +556,6 @@ func (session *runtimeSession) historySnapshot() []core.Message {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return cloneHistory(session.history)
-}
-
-func (session *runtimeSession) historyLen() int {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	return len(session.history)
 }
 
 func toolCallID(call *core.ToolCall) string {

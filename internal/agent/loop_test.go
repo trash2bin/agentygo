@@ -173,7 +173,7 @@ func newUsageTotalsService(t *testing.T, client llm.Client, storage *store.Memor
 		t.Fatal(err)
 	}
 	service := newTestService(t, router, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	return service
@@ -265,7 +265,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u9", Text: "pick"})
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +317,7 @@ func TestWrapUpPromptAppendedOnce(t *testing.T) {
 	}}
 	service := newTestService(t, model, provider, storage)
 	service.deps.Loop.WrapUpPrompt = "finish without tools"
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u5", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestUnknownToolCallNotCountedAgainstQuota(t *testing.T) {
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
 	}}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u12", Text: "find"})
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +386,7 @@ func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "leftover"}}}},
 	}}
 	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2, WrapUpPrompt: "finish without tools"})
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u13", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -418,7 +418,7 @@ func TestFinalTextEvent(t *testing.T) {
 		Events:    [][]llm.StreamEvent{{{Kind: core.EventText, Text: "final answer"}}},
 	}
 	service := newTestService(t, model, provider, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u42", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -462,7 +462,7 @@ func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 	service := newTestService(t, model, provider, storage)
 	service.deps.Loop.ExtraTurns = 1
 	service.deps.Loop.WrapUpPrompt = "finish without tools"
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u5", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -504,7 +504,7 @@ func TestInvalidToolCallJSONDoesNotPoisonHistory(t *testing.T) {
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
 	}}
 	service := newTestService(t, model, &fakeProvider{}, testMemoryStore())
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u30", Text: "hello"})
@@ -548,7 +548,7 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 		{Message: toolMessage("finish", "finish-9", `{"answer":"late answer"}`)},
 	}}
 	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2})
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u21", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +566,7 @@ func TestFailedEventCarriesReason(t *testing.T) {
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u43", Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -596,7 +596,7 @@ func TestRunStatusForCancellationErrorsDependsOnSessionContext(t *testing.T) {
 			client := &scriptedErrClient{err: tc.err, started: make(chan struct{}), proceed: make(chan struct{})}
 			storage := testMemoryStore()
 			service := newTestService(t, client, &fakeProvider{}, storage)
-			_ = service.RegisterFront("cli", FrontCapabilities{})
+			_ = service.RegisterFront("cli")
 			session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u40", Text: "hello"})
 			if err != nil {
 				t.Fatal(err)
@@ -639,7 +639,7 @@ func TestStreamedToolArgumentFragmentsReachFront(t *testing.T) {
 		Events:    [][]llm.StreamEvent{append(fragment(`{"query":`), fragment(`"laptop"}`)...)},
 	}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find a laptop"})
 	if err != nil {
 		t.Fatal(err)
@@ -675,7 +675,7 @@ func TestTurnSurvivesWhenFrontStopsReadingDuringTools(t *testing.T) {
 	// вызовы исполняются последовательно: счётчик провайдера не под мьютексом
 	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 1})
 	service.deps.Loop.EventSendTimeoutMillis = 25
-	_ = service.RegisterFront("cli", FrontCapabilities{})
+	_ = service.RegisterFront("cli")
 
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-contract-tools", Text: "find"})
 	if err != nil {
@@ -806,19 +806,17 @@ func TestSystemPromptAppearsOncePerConversation(t *testing.T) {
 		{Message: answerMessage("first")},
 		{Message: answerMessage("second")},
 	}}
-	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{
-		ExtraTurns: 0, MaxToolParallelism: 1, SystemPrompt: "SYS",
-	})
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-sys", Text: "one"})
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-sys", Text: "one", SystemPrompt: "SYS"})
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
 	collectUntilCompleted(t, first.Events)
 	second, err := service.Start(context.Background(), StartRequest{
-		FrontID: "cli", UserID: "u-sys", Text: "two", ConversationID: first.ConversationID,
+		FrontID: "cli", UserID: "u-sys", Text: "two", ConversationID: first.ConversationID, SystemPrompt: "SYS",
 	})
 	if err != nil {
 		t.Fatalf("second start: %v", err)
@@ -835,6 +833,90 @@ func TestSystemPromptAppearsOncePerConversation(t *testing.T) {
 	if system != 1 {
 		t.Fatalf("system messages in continued context = %d, want 1: %+v", system, last)
 	}
+}
+
+// Промпт фронта открывает диалог системным сообщением; без промпта сообщения нет.
+func TestSystemPromptFromRequestOpensConversation(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("without")},
+		{Message: answerMessage("with")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	silent, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-plain", Text: "one"})
+	if err != nil {
+		t.Fatalf("start without prompt: %v", err)
+	}
+	collectUntilCompleted(t, silent.Events)
+	if system := countSystem(model.Requests[len(model.Requests)-1].Messages); system != 0 {
+		t.Fatalf("system messages without a prompt = %d, want none", system)
+	}
+
+	withPrompt, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-prompt", Text: "two", SystemPrompt: "PERSONA",
+	})
+	if err != nil {
+		t.Fatalf("start with prompt: %v", err)
+	}
+	collectUntilCompleted(t, withPrompt.Events)
+	messages := model.Requests[len(model.Requests)-1].Messages
+	if len(messages) == 0 || messages[0].Role != core.RoleSystem || messages[0].Parts[0].Text != "PERSONA" {
+		t.Fatalf("first message = %+v, want the front system prompt", messages)
+	}
+}
+
+// Новый промпт при продолжении диалога дописывается: история только растёт.
+func TestChangedSystemPromptIsAppended(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("first")},
+		{Message: answerMessage("second")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-change", Text: "one", SystemPrompt: "FIRST",
+	})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	collectUntilCompleted(t, first.Events)
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-change", Text: "two", ConversationID: first.ConversationID, SystemPrompt: "SECOND",
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	collectUntilCompleted(t, second.Events)
+
+	messages := model.Requests[len(model.Requests)-1].Messages
+	if system := countSystem(messages); system != 2 {
+		t.Fatalf("system messages after a changed prompt = %d, want 2: %+v", system, messages)
+	}
+	prompts := make([]string, 0, 2)
+	for _, message := range messages {
+		if message.Role == core.RoleSystem {
+			prompts = append(prompts, message.Parts[0].Text)
+		}
+	}
+	if prompts[0] != "FIRST" || prompts[1] != "SECOND" {
+		t.Fatalf("system prompts = %v, want FIRST then SECOND", prompts)
+	}
+}
+
+func countSystem(messages []core.Message) int {
+	count := 0
+	for _, message := range messages {
+		if message.Role == core.RoleSystem {
+			count++
+		}
+	}
+	return count
 }
 
 func sameMessages(left, right []core.Message) bool {

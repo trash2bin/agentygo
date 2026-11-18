@@ -15,11 +15,6 @@ func TestPromptTexts(t *testing.T) {
 		want string
 	}{
 		{
-			name: "System",
-			got:  System(),
-			want: "You help users compare products across marketplaces. Use available tools to gather current listing details, explain relevant differences, and be clear about uncertainty.\n",
-		},
-		{
 			name: "WrapUp",
 			got:  WrapUp(),
 			want: "Give the user a concise answer using the information gathered so far. Do not call tools. State any important uncertainty or missing information.\n",
@@ -92,7 +87,6 @@ func TestPromptTexts(t *testing.T) {
 // Модель читает эти тексты как есть: кириллица или пустой вывод регрессия контракта.
 func TestModelTextsHaveNoCyrillic(t *testing.T) {
 	accessors := map[string]string{
-		"System":                System(),
 		"WrapUp":                WrapUp(),
 		"AskUserDescription":    AskUserDescription(),
 		"AskUserDeclined":       AskUserDeclined(),

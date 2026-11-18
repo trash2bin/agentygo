@@ -65,7 +65,7 @@ func TestAdmissionWaitsForFreeSlot(t *testing.T) {
 	storage := testMemoryStore()
 	blocking := &blockingClient{started: make(chan struct{})}
 	service := oneSlotService(t, blocking, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "first"})
@@ -104,7 +104,7 @@ func TestAdmissionWaitsForFreeSlot(t *testing.T) {
 func TestParkedSessionFreesAdmissionSlot(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &parkOrBlockClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -130,7 +130,7 @@ func TestParkedSessionFreesAdmissionSlot(t *testing.T) {
 func TestAdmissionRejectionIsTyped(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &blockingClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "first"}); err != nil {
@@ -150,7 +150,7 @@ func TestAdmissionRejectionIsTyped(t *testing.T) {
 	}
 
 	busy := oneSlotService(t, &blockingClient{started: make(chan struct{})}, testMemoryStore())
-	if err := busy.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := busy.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := busy.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "first"}); err != nil {
@@ -166,7 +166,7 @@ func TestAdmissionRejectionIsTyped(t *testing.T) {
 func TestReplyAdmissionRejectionKeepsPause(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &parkOrBlockClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -205,7 +205,7 @@ func TestReplyAdmissionRejectionKeepsPause(t *testing.T) {
 func TestAdmissionMetrics(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &blockingClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	metrics := testMetrics(t, service)
@@ -240,7 +240,7 @@ func TestAdmissionMetrics(t *testing.T) {
 func TestRefusedStartsLeakNoSlot(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &llm.ScriptedClient{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -260,7 +260,7 @@ func TestRefusedStartsLeakNoSlot(t *testing.T) {
 func TestReplyOnRunningSessionKeepsAdmissionSlot(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &blockingClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	metrics := testMetrics(t, service)
@@ -293,7 +293,7 @@ func TestDoubleReplyKeepsSlotAccounting(t *testing.T) {
 	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{
 		ExtraTurns: 2, MaxToolParallelism: 2, MaxConcurrentSessions: 2,
 	})
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -353,7 +353,7 @@ func waitForLog(t *testing.T, logs *syncBuffer, want string) {
 func TestAdmissionLogsWaitAcquireAndRelease(t *testing.T) {
 	storage := testMemoryStore()
 	service := oneSlotService(t, &blockingClient{started: make(chan struct{})}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	logs := &syncBuffer{}
@@ -431,7 +431,7 @@ func TestPanicDuringStartReleasesAdmissionSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {

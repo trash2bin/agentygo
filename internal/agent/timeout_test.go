@@ -25,7 +25,7 @@ func TestToolTimeoutKeepsSessionRunning(t *testing.T) {
 		{Message: answerMessage("done")},
 	}}
 	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -58,7 +58,7 @@ func TestControlToolOutlivesToolTimeout(t *testing.T) {
 		{Message: answerMessage("done")},
 	}}
 	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})

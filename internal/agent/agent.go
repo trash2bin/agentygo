@@ -6,18 +6,16 @@ import (
 	"market-agent/internal/core"
 )
 
-type FrontCapabilities struct {
-	Streaming           bool `json:"streaming"`
-	NativeQuestionnaire bool `json:"native_questionnaire"`
-}
-
 type StartRequest struct {
 	FrontID string `json:"front_id"`
 	UserID  string `json:"user_id"`
 	// ConversationID продолжает существующую историю; пустое значение создаёт диалог.
-	ConversationID string   `json:"conversation_id,omitempty"`
-	Text           string   `json:"text"`
-	Sources        []string `json:"sources"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	// SystemPrompt открывает диалог системным сообщением; пустая строка — сообщения нет.
+	// Содержимое не проверяется guard-ом: это не пользовательский ввод.
+	SystemPrompt string   `json:"system_prompt,omitempty"`
+	Text         string   `json:"text"`
+	Sources      []string `json:"sources"`
 }
 
 type Session struct {
@@ -27,7 +25,7 @@ type Session struct {
 }
 
 type Agent interface {
-	RegisterFront(id string, capabilities FrontCapabilities) error
+	RegisterFront(id string) error
 	Start(ctx context.Context, request StartRequest) (Session, error)
 	Reply(ctx context.Context, sessionID string, reply core.Reply) error
 	Stop(ctx context.Context, sessionID string) error

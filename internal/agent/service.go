@@ -52,7 +52,6 @@ type LoopConfig struct {
 	// StateWriteTimeoutMillis ограничивает долговременную запись конца цикла: она идёт
 	// на отвязанном от сессии контексте, но не бесконечно.
 	StateWriteTimeoutMillis int
-	SystemPrompt            string
 	WrapUpPrompt            string
 }
 
@@ -72,7 +71,7 @@ type Service struct {
 	deps      Dependencies
 	admission chan struct{}
 	mu        sync.Mutex
-	fronts    map[string]FrontCapabilities
+	fronts    map[string]struct{}
 	sessions  map[string]*runtimeSession
 	byUser    map[string]string
 }
@@ -146,13 +145,13 @@ func NewService(deps Dependencies) (*Service, error) {
 	return &Service{
 		deps:      deps,
 		admission: make(chan struct{}, deps.Loop.MaxConcurrentSessions),
-		fronts:    make(map[string]FrontCapabilities),
+		fronts:    make(map[string]struct{}),
 		sessions:  make(map[string]*runtimeSession),
 		byUser:    make(map[string]string),
 	}, nil
 }
 
-func (s *Service) RegisterFront(id string, capabilities FrontCapabilities) error {
+func (s *Service) RegisterFront(id string) error {
 	if id == "" {
 		return errors.New("front id is required")
 	}
@@ -161,7 +160,7 @@ func (s *Service) RegisterFront(id string, capabilities FrontCapabilities) error
 	if _, exists := s.fronts[id]; exists {
 		return fmt.Errorf("front %q is already registered", id)
 	}
-	s.fronts[id] = capabilities
+	s.fronts[id] = struct{}{}
 	return nil
 }
 
@@ -225,7 +224,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 	runtime.budget.startActive()
 	runtime.mu.Unlock()
 	s.startBudgetGuard(runtime)
-	go s.run(runtime, request.Text)
+	go s.run(runtime, request.SystemPrompt, request.Text)
 	return Session{ID: runtime.id, ConversationID: runtime.conversationID, Events: runtime.events}, nil
 }
 

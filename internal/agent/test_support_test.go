@@ -287,7 +287,7 @@ func newStoreService(t *testing.T, storage testStore, model llm.Client) *Service
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	return service
@@ -355,7 +355,7 @@ func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	return service

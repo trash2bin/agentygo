@@ -105,7 +105,7 @@ func TestBudgetWithoutTurnLimitIsRejected(t *testing.T) {
 	storage := testMemoryStore()
 	storage.SetBudget("u1", core.Budget{MaxTurns: 0, MaxDurationMillis: 60_000, Model: "fake", Pool: "free"})
 	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -123,7 +123,7 @@ func TestBudgetExhaustionFinalizesWithReason(t *testing.T) {
 		{Message: answerMessage("never requested")},
 	}}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -147,7 +147,7 @@ func TestDurationGuardInterruptsLongTurn(t *testing.T) {
 	storage := testMemoryStore()
 	storage.SetBudget("u1", core.Budget{MaxTurns: 5, MaxDurationMillis: 50, Model: "fake", Pool: "free"})
 	service := newTestService(t, &blockingClient{started: make(chan struct{})}, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -172,7 +172,7 @@ func TestDurationGuardSleepsWhileParked(t *testing.T) {
 		{Message: answerMessage("done")},
 	}}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -213,7 +213,7 @@ func TestToolCallLimitEndsSessionWithBudgetCause(t *testing.T) {
 		{Message: answerMessage("never requested")},
 	}}
 	service := newTestService(t, model, &fakeProvider{}, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
@@ -252,7 +252,7 @@ func TestPerToolLimitDoesNotSpendGlobalToolBudget(t *testing.T) {
 		{Message: answerMessage("done")},
 	}}
 	service := newTestService(t, model, provider, storage)
-	if err := service.RegisterFront("cli", FrontCapabilities{}); err != nil {
+	if err := service.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find"})
