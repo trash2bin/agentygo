@@ -9,10 +9,20 @@ import (
 	"market-agent/internal/meter"
 )
 
-// пауза между ретраями одного провайдера: attempt * attemptBackoff
-const attemptBackoff = 100 * time.Millisecond
+// defaultRetryBackoff пауза перед первым повтором, если провайдер её не объявил:
+// миллисекунды слишком коротки — провайдер отвечает той же ошибкой в том же окне
+// и попытки тратятся впустую.
+const defaultRetryBackoff = time.Second
 
-// attemptOutcome: сырой результат вызова провайдера до учёта usage.
+// defaultRetryBackoffLimit потолок паузы, если провайдер его не объявил: с числом
+// попыток из конфига суммарное ожидание одной цели остаётся в секундах.
+const defaultRetryBackoffLimit = 8 * time.Second
+
+// запас к расчётному ожиданию токена: округление вниз на границе
+// окна лимита возвращает пропуск, из-за которого турн и теряется.
+const rateTokenMargin = 10 * time.Millisecond
+
+// сырой результат вызова провайдера до учёта usage.
 type attemptOutcome struct {
 	response Response
 	// canceledErr — сбой на стороне вызывающего (ctx отменён или emit вернул

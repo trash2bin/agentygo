@@ -132,6 +132,9 @@
       "timeout_ms": 120000,
       "rate_per_second": 5,
       "burst": 2,
+    "rate_wait_ms": 1000,
+    "retry_backoff_ms": 1000,
+    "retry_backoff_limit_ms": 8000,
       "cooldown_scope": "provider",
       "error_patterns": [
         {"pattern": "429|rate limit", "wait": "1m"},
@@ -145,6 +148,9 @@
       "timeout_ms": 120000,
       "rate_per_second": 5,
       "burst": 2,
+    "rate_wait_ms": 1000,
+    "retry_backoff_ms": 1000,
+    "retry_backoff_limit_ms": 8000,
       "cooldown_scope": "provider",
       "error_patterns": [
         {"pattern": "429|rate limit", "wait": "1m"},
@@ -158,6 +164,9 @@
       "timeout_ms": 60000,
       "rate_per_second": 1,
       "burst": 1,
+    "rate_wait_ms": 3000,
+    "retry_backoff_ms": 1000,
+    "retry_backoff_limit_ms": 8000,
       "cooldown_scope": "model",
       "error_patterns": [
         {"pattern": "401|unauthorized|invalid api key|authentication", "wait": "until_tomorrow"},
@@ -172,6 +181,9 @@
       "timeout_ms": 30000,
       "rate_per_second": 0.5,
       "burst": 1,
+    "rate_wait_ms": 5000,
+    "retry_backoff_ms": 1000,
+    "retry_backoff_limit_ms": 8000,
       "serialize_requests": true,
       "cooldown_scope": "provider",
       "error_patterns": [

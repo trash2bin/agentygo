@@ -135,8 +135,16 @@ func testRegistry() Registry {
 			"m2": {ID: "m2", Provider: "p2", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{
-			"p1": {Name: "p1", Pool: "paid", Retries: 2, TimeoutMillis: 1000, Patterns: []ErrorPattern{{Pattern: "429", Wait: "1h"}}},
-			"p2": {Name: "p2", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
+			// пауза повтора в миллисекунду: тесты проверяют её наличие, а не длительность
+			"p1": {
+				Name: "p1", Pool: "paid", Retries: 2, TimeoutMillis: 1000,
+				RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,
+				Patterns: []ErrorPattern{{Pattern: "429", Wait: "1h"}},
+			},
+			"p2": {
+				Name: "p2", Pool: "paid", Retries: 1, TimeoutMillis: 1000,
+				RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,
+			},
 		},
 	}
 }

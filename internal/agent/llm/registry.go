@@ -60,15 +60,37 @@ type Pricing struct {
 }
 
 type ProviderSpec struct {
-	Name              string         `json:"name"`
-	Pool              string         `json:"pool"`
-	Retries           int            `json:"retries"`
-	TimeoutMillis     int64          `json:"timeout_ms"`
-	RatePerSecond     float64        `json:"rate_per_second,omitempty"`
-	Burst             int            `json:"burst,omitempty"`
-	SerializeRequests bool           `json:"serialize_requests,omitempty"`
-	CooldownScope     string         `json:"cooldown_scope,omitempty"`
-	Patterns          []ErrorPattern `json:"error_patterns"`
+	Name          string  `json:"name"`
+	Pool          string  `json:"pool"`
+	Retries       int     `json:"retries"`
+	TimeoutMillis int64   `json:"timeout_ms"`
+	RatePerSecond float64 `json:"rate_per_second,omitempty"`
+	Burst         int     `json:"burst,omitempty"`
+	// RateWaitMillis предел ожидания токена, когда все цели цепочки пропущены гейтом и роутить больше некуда; 0 — не ждать.
+	RateWaitMillis int64 `json:"rate_wait_ms,omitempty"`
+	// RetryBackoffMillis пауза перед первым повтором; 0 — значение по умолчанию.
+	RetryBackoffMillis int64 `json:"retry_backoff_ms,omitempty"`
+	// RetryBackoffLimitMillis потолок паузы между повторами; 0 — значение по умолчанию.
+	RetryBackoffLimitMillis int64          `json:"retry_backoff_limit_ms,omitempty"`
+	SerializeRequests       bool           `json:"serialize_requests,omitempty"`
+	CooldownScope           string         `json:"cooldown_scope,omitempty"`
+	Patterns                []ErrorPattern `json:"error_patterns"`
+}
+
+// RetryBackoff пауза перед первым повтором с учётом умолчания.
+func (spec ProviderSpec) RetryBackoff() time.Duration {
+	if spec.RetryBackoffMillis <= 0 {
+		return defaultRetryBackoff
+	}
+	return time.Duration(spec.RetryBackoffMillis) * time.Millisecond
+}
+
+// RetryBackoffLimit потолок паузы с учётом умолчания.
+func (spec ProviderSpec) RetryBackoffLimit() time.Duration {
+	if spec.RetryBackoffLimitMillis <= 0 {
+		return defaultRetryBackoffLimit
+	}
+	return time.Duration(spec.RetryBackoffLimitMillis) * time.Millisecond
 }
 
 type ErrorPattern struct {
@@ -195,8 +217,14 @@ func (r Registry) Validate() error {
 		if name == "" || provider.Name != name || provider.Pool != "free" && provider.Pool != "paid" {
 			return fmt.Errorf("provider %q must have matching name and a valid pool", name)
 		}
-		if provider.Retries < 1 || provider.TimeoutMillis < 1 || provider.RatePerSecond < 0 || provider.Burst < 0 {
+		if provider.Retries < 1 || provider.TimeoutMillis < 1 || provider.RatePerSecond < 0 ||
+			provider.Burst < 0 || provider.RateWaitMillis < 0 ||
+			provider.RetryBackoffMillis < 0 || provider.RetryBackoffLimitMillis < 0 {
 			return fmt.Errorf("provider %q must define positive retries and timeout", name)
+		}
+		if provider.RetryBackoffMillis > 0 && provider.RetryBackoffLimitMillis > 0 &&
+			provider.RetryBackoffLimitMillis < provider.RetryBackoffMillis {
+			return fmt.Errorf("provider %q retry backoff limit is shorter than its base", name)
 		}
 		if provider.CooldownScope != "" && provider.CooldownScope != cooldownScopeProvider && provider.CooldownScope != cooldownScopeModel {
 			return fmt.Errorf("provider %q has invalid cooldown_scope %q", name, provider.CooldownScope)

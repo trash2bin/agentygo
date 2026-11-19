@@ -17,7 +17,12 @@ import (
 	"market-agent/internal/store"
 )
 
-var ErrNoProvidersAvailable = errors.New("no providers available")
+var (
+	ErrNoProvidersAvailable = errors.New("no providers available")
+	// ErrRateLimited все цели пропущены гейтом лимита: маршрут цел, вызов
+	// повторяем после паузы, и фронту это разные действия.
+	ErrRateLimited = errors.New("providers are rate limited")
+)
 
 type Router struct {
 	registry Registry
@@ -99,6 +104,17 @@ type cycle struct {
 	failures []error
 	total    core.Usage
 	attempts int
+	// rateLimited цели, пропущенные гейтом лимита: только по ним считается
+	// ожидание, когда роутить больше некуда.
+	rateLimited []planTarget
+}
+
+// chainResult — итог одного прохода по цепочке: ответ, терминальная ошибка
+// (выход из цепочки) или исчерпание без ответа.
+type chainResult struct {
+	response Response
+	terminal error
+	ok       bool
 }
 
 // targetResult — итог работы с одной целью: успех, терминальная ошибка
@@ -119,13 +135,34 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 		return Response{}, err
 	}
 	var cyc cycle
+	res := r.runChain(ctx, request, targets, emit, &cyc)
+	if res.ok || res.terminal != nil {
+		return res.response, res.terminal
+	}
+	if !r.awaitRateToken(ctx, request, cyc) {
+		return r.exhaust(ctx, request, cyc)
+	}
+	// повтор считается с чистого листа: попытка после паузы — обычная, а не
+	// продолжение пропусков
+	retry := cycle{}
+	res = r.runChain(ctx, request, targets, emit, &retry)
+	if res.ok || res.terminal != nil {
+		return res.response, res.terminal
+	}
+	return r.exhaust(ctx, request, retry)
+}
+
+// runChain один проход по цепочке целей.
+func (r *Router) runChain(
+	ctx context.Context, request Request, targets []planTarget, emit func(StreamEvent) error, cyc *cycle,
+) chainResult {
 	for i, target := range targets {
-		res := r.tryTarget(ctx, request, target, emit, &cyc)
+		res := r.tryTarget(ctx, request, target, emit, cyc)
 		if res.terminal != nil {
-			return Response{Usage: cyc.total}, res.terminal
+			return chainResult{response: Response{Usage: cyc.total}, terminal: res.terminal}
 		}
 		if res.ok {
-			return res.response, nil
+			return chainResult{response: res.response, ok: true}
 		}
 		if i == len(targets)-1 {
 			break
@@ -137,7 +174,72 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 			"model", target.model.ID,
 			"target", targets[i+1].provider+"/"+targets[i+1].model.ID)
 	}
-	return r.exhaust(ctx, request, cyc)
+	return chainResult{}
+}
+
+// retryDelay пауза перед повтором попытки: удвоение от базы цели до её потолка.
+func retryDelay(spec ProviderSpec, attempt int) time.Duration {
+	base, limit := spec.RetryBackoff(), spec.RetryBackoffLimit()
+	delay := base
+	for counted := 1; counted < attempt && delay < limit; counted++ {
+		delay *= 2
+	}
+	return min(delay, limit)
+}
+
+// awaitRateToken ждёт ближайший токен гейта, когда все цели пропущены лимитом
+// и ни одна не попробована: роутить некуда, и пропуск равнозначен потере турна.
+// Ожидание одно на вызов и только в пределах объявленного у провайдера предела.
+func (r *Router) awaitRateToken(ctx context.Context, request Request, cyc cycle) bool {
+	if cyc.attempts > 0 || len(cyc.rateLimited) == 0 {
+		return false
+	}
+	wait, ok := r.nearestToken(cyc.rateLimited)
+	if !ok {
+		return false
+	}
+	r.logger.Warn("LLM waits for the rate limit window",
+		"session", request.SessionID,
+		"wait", wait.String(),
+		"reasons", len(cyc.failures))
+	return pause(ctx, wait) == nil
+}
+
+// nearestToken сколько ждать до ближайшего токена среди пропущенных целей;
+// false — ни одна цель не объявила предел, покрывающий ожидание.
+func (r *Router) nearestToken(targets []planTarget) (time.Duration, bool) {
+	best, found := time.Duration(0), false
+	for _, target := range targets {
+		bound := time.Duration(target.spec.RateWaitMillis) * time.Millisecond
+		limiter := r.waits[target.provider]
+		if bound <= 0 || limiter == nil {
+			continue
+		}
+		wait := tokenWait(limiter)
+		if wait > bound {
+			continue
+		}
+		if !found || wait < best {
+			best, found = wait, true
+		}
+	}
+	return best, found
+}
+
+// tokenWait остаток до следующего токена без списания: резервация заняла бы
+// токен, который гейт потом снова попытается взять через Allow. Запас сверх
+// расчёта нужен, чтобы округление вниз не дало промах на границе окна.
+func tokenWait(limiter *rate.Limiter) time.Duration {
+	tokens := limiter.Tokens()
+	if tokens >= 1 {
+		return rateTokenMargin
+	}
+	perSecond := float64(limiter.Limit())
+	if perSecond <= 0 {
+		return rateTokenMargin
+	}
+	missing := (1 - tokens) / perSecond * float64(time.Second)
+	return time.Duration(missing) + rateTokenMargin
 }
 
 // tryTarget обслуживает одну цель: пропуск при активном локдауне или цикл
@@ -157,6 +259,9 @@ func (r *Router) tryTarget(ctx context.Context, request Request, target planTarg
 		if class, ok := skipClass(out.callErr); ok {
 			r.recordSkip(request.SessionID, target, class)
 			cyc.failures = append(cyc.failures, fmt.Errorf("%s %s: %w", target.provider, target.model.ID, out.callErr))
+			if class == eventSkipRateLimit {
+				cyc.rateLimited = append(cyc.rateLimited, target)
+			}
 			reason = class
 			break
 		}
@@ -181,7 +286,7 @@ func (r *Router) tryTarget(ctx context.Context, request Request, target planTarg
 		}
 		if attempt < target.spec.Retries {
 			r.meter.AddLabels(metricRetries, 1, targetLabels(target.provider, target.model.ID, eventRetry)...)
-			if err := pause(ctx, time.Duration(attempt)*attemptBackoff); err != nil {
+			if err := pause(ctx, retryDelay(target.spec, attempt)); err != nil {
 				return targetResult{terminal: err}
 			}
 		} else {
@@ -205,6 +310,10 @@ func (r *Router) exhaust(ctx context.Context, request Request, cyc cycle) (Respo
 	if len(cyc.failures) == 0 {
 		return Response{Usage: cyc.total}, ErrNoProvidersAvailable
 	}
+	base := ErrNoProvidersAvailable
+	if cyc.attempts == 0 && len(cyc.rateLimited) > 0 {
+		base = ErrRateLimited
+	}
 	reasons := make([]string, 0, len(cyc.failures))
 	for _, failure := range cyc.failures {
 		reasons = append(reasons, failure.Error())
@@ -213,7 +322,7 @@ func (r *Router) exhaust(ctx context.Context, request Request, cyc cycle) (Respo
 		"session", request.SessionID,
 		"attempts", cyc.attempts,
 		"failures", strings.Join(reasons, "; "))
-	return Response{Usage: cyc.total}, errors.Join(append([]error{ErrNoProvidersAvailable}, cyc.failures...)...)
+	return Response{Usage: cyc.total}, errors.Join(append([]error{base}, cyc.failures...)...)
 }
 
 var _ Client = (*Router)(nil)

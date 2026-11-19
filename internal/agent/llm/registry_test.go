@@ -110,7 +110,10 @@ func TestFreeProviderRetriesFitSessionDurationBudget(t *testing.T) {
 			t.Errorf("provider %q retries = %d, want 3", name, provider.Retries)
 		}
 		// retries попыток по timeout плюс паузы между ними — таймаут-бюджет вызова
-		backoff := time.Duration(provider.Retries*(provider.Retries-1)/2) * attemptBackoff
+		backoff := time.Duration(0)
+		for attempt := 1; attempt < provider.Retries; attempt++ {
+			backoff += retryDelay(provider, attempt)
+		}
 		attemptBudget := time.Duration(provider.Retries)*time.Duration(provider.TimeoutMillis)*time.Millisecond + backoff
 		if sessionBudget := time.Duration(budget.MaxDurationMillis) * time.Millisecond; attemptBudget > sessionBudget {
 			t.Errorf("provider %q attempt budget %v exceeds session max_duration_ms %d", name, attemptBudget, budget.MaxDurationMillis)
