@@ -28,14 +28,14 @@ type countingStore struct {
 	failNext atomic.Bool
 }
 
-func (s *countingStore) SaveState(ctx context.Context, state core.SessionState) error {
+func (s *countingStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if s.failNext.Swap(false) {
 		return errors.New("save state failed")
 	}
 	s.mu.Lock()
 	s.saved = append(s.saved, state)
 	s.mu.Unlock()
-	return s.Memory.SaveState(ctx, state)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
 func (s *countingStore) ResolveBudget(ctx context.Context, userID string) (core.Budget, error) {
@@ -676,12 +676,7 @@ func TestAttachRebindsLiveSessionChannel(t *testing.T) {
 func TestAttachRejectsForeignAndFinishedSessions(t *testing.T) {
 	storage := testMemoryStore()
 	state := storedParkedState()
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
-		t.Fatalf("append history: %v", err)
-	}
+	commitState(t, storage, state, storedParkedHistory())
 	service := newStoreService(t, storage, &llm.ScriptedClient{})
 	if _, err := service.Attach(context.Background(), state.ID, "someone-else"); !errors.Is(err, ErrSessionOwned) {
 		t.Fatalf("attach to a foreign session = %v, want ErrSessionOwned", err)
@@ -690,9 +685,7 @@ func TestAttachRejectsForeignAndFinishedSessions(t *testing.T) {
 		t.Fatalf("attach to an unknown session = %v, want ErrSessionNotFound", err)
 	}
 	state.Status = core.StatusSucceeded
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save terminal state: %v", err)
-	}
+	commitState(t, storage, state, nil)
 	if _, err := service.Attach(context.Background(), state.ID, "u1"); !errors.Is(err, ErrSessionFinished) {
 		t.Fatalf("attach to a finished session = %v, want ErrSessionFinished", err)
 	}
@@ -703,12 +696,7 @@ func TestAttachRejectsForeignAndFinishedSessions(t *testing.T) {
 func TestAttachRestoresParkedSession(t *testing.T) {
 	storage := testMemoryStore()
 	state := storedParkedState()
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
-		t.Fatalf("append history: %v", err)
-	}
+	commitState(t, storage, state, storedParkedHistory())
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("restored answer")}}}
 	service := newStoreService(t, storage, model)
 	attached, err := service.Attach(context.Background(), state.ID, "u1")
@@ -741,12 +729,7 @@ func TestAttachAndReplyToExpiredSessionReportExpiry(t *testing.T) {
 	storage := testMemoryStore()
 	state := storedParkedState()
 	state.ExpiresAtUnixMillis = time.Now().Add(-time.Minute).UnixMilli()
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, storedParkedHistory()); err != nil {
-		t.Fatalf("append history: %v", err)
-	}
+	commitState(t, storage, state, storedParkedHistory())
 	service := newStoreService(t, storage, &llm.ScriptedClient{})
 	if _, err := service.Attach(context.Background(), state.ID, "u1"); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("attach to an expired pause = %v, want ErrSessionExpired", err)
@@ -766,16 +749,11 @@ func TestAttachResumesInterruptedRun(t *testing.T) {
 		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 5000, Model: "fake", Pool: "free"},
 		Turns:  1,
 	}
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
 	history := []core.Message{
 		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
 		toolMessage("search", "call-cut", `{"query":"laptop"}`),
 	}
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, history); err != nil {
-		t.Fatalf("append history: %v", err)
-	}
+	commitState(t, storage, state, history)
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("recovered answer")}}}
 	service := newStoreService(t, storage, model)
 	attached, err := service.Attach(context.Background(), state.ID, "u-cut")
@@ -808,16 +786,11 @@ func TestAttachFinalizesAnswerThatMissedFinalize(t *testing.T) {
 		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 5000, Model: "fake", Pool: "free"},
 		Turns:  1,
 	}
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
 	history := []core.Message{
 		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
 		answerMessage("already answered"),
 	}
-	if err := storage.AppendHistory(context.Background(), state.ConversationID, history); err != nil {
-		t.Fatalf("append history: %v", err)
-	}
+	commitState(t, storage, state, history)
 	model := &llm.ScriptedClient{}
 	service := newStoreService(t, storage, model)
 	attached, err := service.Attach(context.Background(), state.ID, "u-answer")

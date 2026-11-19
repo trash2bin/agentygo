@@ -1,0 +1,234 @@
+// Поведение файлового хранилища: атомарность фиксации, контекст, сбой по
+// требованию и переживание рестарта процесса.
+package filestore
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"market-agent/internal/core"
+	"market-agent/internal/store"
+)
+
+func testBudget() core.Budget {
+	return core.Budget{MaxTurns: 5, MaxToolCalls: 10, MaxDurationMillis: 60_000, Model: "fake", Pool: "free"}
+}
+
+func openStore(t *testing.T, root string) *Store {
+	t.Helper()
+	storage, err := Open(Config{Root: root, DefaultBudget: testBudget()})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	return storage
+}
+
+func testState(sessionID, conversationID string) core.SessionState {
+	return core.SessionState{
+		ID: sessionID, UserID: "u1", ConversationID: conversationID, Status: core.StatusRunning,
+		Budget: testBudget(), Turns: 1,
+	}
+}
+
+func userMessage(text string) core.Message {
+	return core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: text}}}
+}
+
+func TestCommitSurvivesReopen(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	state := testState("s1", "c1")
+	if err := storage.CommitTurn(context.Background(), state, []core.Message{userMessage("hello")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	reopened := openStore(t, root)
+	loaded, err := reopened.LoadState(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("load state after reopen: %v", err)
+	}
+	if loaded.ConversationID != "c1" || loaded.Turns != 1 {
+		t.Fatalf("state after reopen = %+v", loaded)
+	}
+	history, err := reopened.LoadHistory(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("load history after reopen: %v", err)
+	}
+	if len(history) != 1 || history[0].Parts[0].Text != "hello" {
+		t.Fatalf("history after reopen = %+v", history)
+	}
+}
+
+func TestCancelledContextLeavesPreviousCommit(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	state := testState("s1", "c1")
+	if err := storage.CommitTurn(context.Background(), state, []core.Message{userMessage("first")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("second")}); err == nil {
+		t.Fatal("commit with a cancelled context succeeded")
+	}
+	history, err := storage.LoadHistory(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 1 || history[0].Parts[0].Text != "first" {
+		t.Fatalf("history = %+v, want the previous commit untouched", history)
+	}
+}
+
+// Сбой по требованию не оставляет ни новых сообщений, ни нового состояния.
+func TestFailedCommitKeepsPreviousVersion(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	state := testState("s1", "c1")
+	if err := storage.CommitTurn(context.Background(), state, []core.Message{userMessage("first")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	advanced := state
+	advanced.Turns = 2
+	storage.FailNextCommit()
+	if err := storage.CommitTurn(context.Background(), advanced, []core.Message{userMessage("second")}); err == nil {
+		t.Fatal("commit marked as failing succeeded")
+	}
+	loaded, err := storage.LoadState(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Turns != 1 {
+		t.Fatalf("turns after a failed commit = %d, want the previous version", loaded.Turns)
+	}
+	history, err := storage.LoadHistory(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("history = %+v, want no message from the failed commit", history)
+	}
+	if err := storage.CommitTurn(context.Background(), advanced, []core.Message{userMessage("second")}); err != nil {
+		t.Fatalf("commit after the failure: %v", err)
+	}
+	history, err = storage.LoadHistory(context.Background(), "c1")
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history = %+v, want the retry appended once", history)
+	}
+	entries, err := os.ReadDir(filepath.Join(storage.root, "conversations"))
+	if err != nil {
+		t.Fatalf("read dialogs dir: %v", err)
+	}
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) == ".tmp" {
+			t.Fatalf("temporary file %s left behind", entry.Name())
+		}
+	}
+}
+
+func TestConversationActivityAndListing(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	ctx := context.Background()
+	for _, conversation := range []core.Conversation{
+		{ID: "c-old", UserID: "u1", CreatedAtUnix: 100, UpdatedAtUnixMillis: 100_000},
+		{ID: "c-fresh", UserID: "u1", CreatedAtUnix: 200, UpdatedAtUnixMillis: 200_000},
+		{ID: "c-foreign", UserID: "u2", CreatedAtUnix: 300, UpdatedAtUnixMillis: 300_000},
+	} {
+		if err := storage.CreateConversation(ctx, conversation); err != nil {
+			t.Fatalf("create conversation: %v", err)
+		}
+	}
+	listed, err := storage.ListConversations(ctx, "u1")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(listed) != 2 || listed[0].ID != "c-fresh" {
+		t.Fatalf("listed = %+v, want the fresh conversation first and no foreign one", listed)
+	}
+	if err := storage.CommitTurn(ctx, testState("s1", "c-old"), []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	listed, err = storage.ListConversations(ctx, "u1")
+	if err != nil {
+		t.Fatalf("list after commit: %v", err)
+	}
+	if listed[0].ID != "c-old" {
+		t.Fatalf("listed = %+v, want the active conversation first", listed)
+	}
+	if err := storage.CreateConversation(ctx, core.Conversation{ID: "c-old", UserID: "u2"}); !errors.Is(err, store.ErrConversationOwned) {
+		t.Fatalf("foreign owner = %v, want ErrConversationOwned", err)
+	}
+}
+
+func TestBudgetsAndUsageSurviveReopen(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	ctx := context.Background()
+	own := testBudget()
+	own.MaxTurns = 42
+	if err := storage.SetBudget("u-paid", own); err != nil {
+		t.Fatalf("set budget: %v", err)
+	}
+	if err := storage.AppendUsage(ctx, store.UsageRecord{SessionID: "s1", Model: "fake"}); err != nil {
+		t.Fatalf("append usage: %v", err)
+	}
+	if err := storage.AppendToolUsage(ctx, store.ToolUsageRecord{SessionID: "s1", ToolName: "bash"}); err != nil {
+		t.Fatalf("append tool usage: %v", err)
+	}
+	if err := storage.AppendSession(ctx, store.SessionRecord{ID: "s1"}); err != nil {
+		t.Fatalf("append session: %v", err)
+	}
+	reopened := openStore(t, root)
+	budget, err := reopened.ResolveBudget(ctx, "u-paid")
+	if err != nil {
+		t.Fatalf("resolve budget: %v", err)
+	}
+	if budget.MaxTurns != 42 {
+		t.Fatalf("budget after reopen = %+v, want the stored plan", budget)
+	}
+	fallback, err := reopened.ResolveBudget(ctx, "u-unknown")
+	if err != nil {
+		t.Fatalf("resolve default budget: %v", err)
+	}
+	if fallback.MaxTurns != testBudget().MaxTurns {
+		t.Fatalf("default budget = %+v", fallback)
+	}
+	for _, name := range []string{"usage.jsonl", "tool_usage.jsonl", "sessions.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if len(data) == 0 || data[len(data)-1] != '\n' {
+			t.Fatalf("%s = %q, want one terminated record", name, data)
+		}
+	}
+}
+
+func TestUnknownSessionAndConversation(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	ctx := context.Background()
+	if _, err := storage.LoadState(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("load unknown session state = %v, want ErrNotFound", err)
+	}
+	history, err := storage.LoadHistory(ctx, "missing")
+	if err != nil || history != nil {
+		t.Fatalf("history of an unknown dialog = %+v, %v", history, err)
+	}
+	if _, err := storage.LoadConversation(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("load unknown conversation = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCorruptedDialogIsReported(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	if err := os.WriteFile(filepath.Join(root, "conversations", "c-broken.json"), []byte("{"), 0o644); err != nil {
+		t.Fatalf("write broken dialog: %v", err)
+	}
+	if _, err := storage.LoadHistory(context.Background(), "c-broken"); err == nil {
+		t.Fatal("corrupted dialog read as empty history")
+	}
+}

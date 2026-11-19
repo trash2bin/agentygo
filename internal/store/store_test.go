@@ -106,8 +106,13 @@ func TestListConversationsOrderedByLastActivity(t *testing.T) {
 		t.Fatalf("listed = %+v, want the fresh conversation first and no foreign one", listed)
 	}
 	time.Sleep(3 * time.Millisecond)
-	if err := memory.AppendHistory(ctx, old.ID, []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}}); err != nil {
-		t.Fatalf("append history: %v", err)
+	activity := core.SessionState{
+		ID: "s1", UserID: "u1", ConversationID: old.ID, Status: core.StatusRunning,
+		Budget: core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+	}
+	messages := []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hi"}}}}
+	if err := memory.CommitTurn(ctx, activity, messages); err != nil {
+		t.Fatalf("commit turn: %v", err)
 	}
 	reloaded, err := memory.LoadConversation(ctx, old.ID)
 	if err != nil {
@@ -129,7 +134,7 @@ func TestListConversationsOrderedByLastActivity(t *testing.T) {
 func TestStateRoundTripKeepsResumeFields(t *testing.T) {
 	storage := NewMemory(core.Budget{MaxTurns: 1, MaxDurationMillis: 1, Model: "fake", Pool: "free"})
 	want := resumeState()
-	if err := storage.SaveState(context.Background(), want); err != nil {
+	if err := storage.CommitTurn(context.Background(), want, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := storage.LoadState(context.Background(), want.ID)

@@ -262,13 +262,13 @@ type parkedStore struct {
 	parked []core.SessionState
 }
 
-func (s *parkedStore) SaveState(ctx context.Context, state core.SessionState) error {
+func (s *parkedStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if state.Status == core.StatusWaiting {
 		s.mu.Lock()
 		s.parked = append(s.parked, state)
 		s.mu.Unlock()
 	}
-	return s.Memory.SaveState(ctx, state)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
 // firstParked состояние, с которого начнётся возобновление.
@@ -553,9 +553,7 @@ func TestReplyOnExternallySettledParkAbandonsRuntime(t *testing.T) {
 	state.Status = core.StatusCancelled
 	state.PendingInput = nil
 	state.PendingCallID = ""
-	if err := storage.SaveState(context.Background(), state); err != nil {
-		t.Fatalf("settle parked state: %v", err)
-	}
+	commitState(t, storage, state, nil)
 
 	if err := service.Reply(context.Background(), parked.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply on a settled park: %v", err)

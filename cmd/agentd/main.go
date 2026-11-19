@@ -32,6 +32,7 @@ import (
 	"market-agent/internal/meter"
 	"market-agent/internal/parser"
 	"market-agent/internal/store"
+	"market-agent/internal/store/filestore"
 )
 
 type runtimeConfig struct {
@@ -52,9 +53,19 @@ type cliSession struct {
 	paused atomic.Bool
 }
 
+// dataStore всё, что агент ждёт от хранилища: сессии, планы, диалоги и аудит
+// обслуживает один store.
+type dataStore interface {
+	store.SessionStore
+	store.PlanResolver
+	store.ConversationStore
+	store.UsageSink
+	store.SessionSink
+}
+
 type application struct {
 	api      *agent.Service
-	sessions *store.Memory
+	data     dataStore
 	userID   string
 	sources  []string
 	outputMu sync.Mutex
@@ -142,7 +153,10 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	if err != nil {
 		return nil, err
 	}
-	memoryStore := store.NewMemory(budget)
+	data, err := openStore(budget, logger)
+	if err != nil {
+		return nil, err
+	}
 	var modelClient llm.Client
 	if demo {
 		// демо сквозное: один скрипт на всех провайдеров и без rate limit,
@@ -152,7 +166,7 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 			provider.RatePerSecond = 0
 			registry.Providers[name] = provider
 		}
-		modelClient, err = llm.NewRouter(registry, map[string]llm.Client{"nvidia": scripted, "polza": scripted}, memoryStore, metrics, logger)
+		modelClient, err = llm.NewRouter(registry, map[string]llm.Client{"nvidia": scripted, "polza": scripted}, data, metrics, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +197,7 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 		if nvidiaKey == "" {
 			return nil, errors.New("NVIDIA_API_KEY is required for the default plan; set AGENT_DEMO=1 to run offline")
 		}
-		modelClient, err = llm.NewRouter(registry, clients, memoryStore, metrics, logger)
+		modelClient, err = llm.NewRouter(registry, clients, data, metrics, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -192,11 +206,11 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 	service, err := agent.NewService(agent.Dependencies{
 		LLM:           modelClient,
 		ToolProvider:  parserProvider,
-		Sessions:      memoryStore,
-		Plans:         memoryStore,
-		SessionSink:   memoryStore,
-		UsageSink:     memoryStore,
-		Conversations: memoryStore,
+		Sessions:      data,
+		Plans:         data,
+		SessionSink:   data,
+		UsageSink:     data,
+		Conversations: data,
 		Guard:         guard,
 		Meter:         metrics,
 		Logger:        logger,
@@ -222,11 +236,26 @@ func wire(demo bool, logger *slog.Logger, configDir string) (*application, error
 		userID = "dev-cli"
 	}
 	return &application{
-		api:      service,
-		sessions: memoryStore,
-		userID:   userID,
-		sources:  envList("AGENT_SOURCES", []string{"demo-market"}),
+		api:     service,
+		data:    data,
+		userID:  userID,
+		sources: envList("AGENT_SOURCES", []string{"demo-market"}),
 	}, nil
+}
+
+// openStore выбирает хранилище: каталог в AGENT_STORE_DIR включает файловое,
+// поэтому сессии и диалоги переживают перезапуск процесса.
+func openStore(budget core.Budget, logger *slog.Logger) (dataStore, error) {
+	root := strings.TrimSpace(os.Getenv("AGENT_STORE_DIR"))
+	if root == "" {
+		return store.NewMemory(budget), nil
+	}
+	storage, err := filestore.Open(filestore.Config{Root: root, DefaultBudget: budget})
+	if err != nil {
+		return nil, fmt.Errorf("open file store: %w", err)
+	}
+	logger.Info("sessions are stored on disk", "root", root)
+	return storage, nil
 }
 
 const maxLineBytes = 1 << 20

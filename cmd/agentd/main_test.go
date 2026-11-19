@@ -121,7 +121,7 @@ func TestDemoContinuesConversationAcrossRuns(t *testing.T) {
 	}
 	runDemoSession(t, ctx, app, second, 1)
 
-	history, err := app.sessions.LoadHistory(ctx, second.ConversationID)
+	history, err := app.data.LoadHistory(ctx, second.ConversationID)
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}

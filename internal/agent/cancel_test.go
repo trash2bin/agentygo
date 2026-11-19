@@ -16,6 +16,9 @@ import (
 // контекста и сообщает о старте, чтобы отмена пришлась ровно на его выполнение.
 type delayedProvider struct {
 	started chan struct{}
+	// finished сигналит, что быстрый тул уже отработал: отмена после него должна
+	// застать результат готовым, иначе тест зависит от планировщика.
+	finished chan struct{}
 }
 
 func (p *delayedProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
@@ -27,6 +30,7 @@ func (p *delayedProvider) Discover(context.Context, []string) ([]core.ToolDef, e
 
 func (p *delayedProvider) Execute(ctx context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
 	if name != "slow_tool" {
+		close(p.finished)
 		return json.RawMessage(`{"ok":true}`), nil
 	}
 	p.started <- struct{}{}
@@ -35,6 +39,26 @@ func (p *delayedProvider) Execute(ctx context.Context, name string, _ json.RawMe
 }
 
 var emptyObjectSchema = json.RawMessage(`{"type":"object","additionalProperties":false}`)
+
+func newDelayedProvider() *delayedProvider {
+	return &delayedProvider{started: make(chan struct{}, 1), finished: make(chan struct{})}
+}
+
+// await ждёт, пока оба тула турна в работе: медленный стартовал, быстрый отдал
+// результат. Только в этой точке отмена воспроизводит сценарий «часть успела».
+func (p *delayedProvider) await(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow tool did not start")
+	}
+	select {
+	case <-p.finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fast tool did not finish before cancellation")
+	}
+}
 
 func mixedCallsMessage() core.Message {
 	return core.Message{Role: core.RoleAssistant, Parts: []core.Part{
@@ -58,7 +82,7 @@ func toolResultsByCall(history []core.Message) map[string]core.ToolResult {
 
 func TestTurnCancelKeepsFinishedToolResults(t *testing.T) {
 	storage := &cancelledContextStore{Memory: testMemoryStore()}
-	provider := &delayedProvider{started: make(chan struct{}, 1)}
+	provider := newDelayedProvider()
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: mixedCallsMessage()}}}
 	service := newServiceWithProvider(t, model, provider, storage,
 		LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2, StateWriteTimeoutMillis: 1000})
@@ -69,11 +93,7 @@ func TestTurnCancelKeepsFinishedToolResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	select {
-	case <-provider.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("slow tool did not start")
-	}
+	provider.await(t)
 	if err := service.Stop(context.Background(), session.ID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -97,7 +117,7 @@ func TestTurnCancelKeepsFinishedToolResults(t *testing.T) {
 // закрываются как прерванные при следующем запуске диалога.
 func TestTurnCancelKeepsDanglingCallsWhenWriteFails(t *testing.T) {
 	storage := &failingToolResultStore{Memory: testMemoryStore()}
-	provider := &delayedProvider{started: make(chan struct{}, 1)}
+	provider := newDelayedProvider()
 	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: mixedCallsMessage()}}}
 	service := newServiceWithProvider(t, model, provider, storage,
 		LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2, StateWriteTimeoutMillis: 1000})
@@ -108,11 +128,7 @@ func TestTurnCancelKeepsDanglingCallsWhenWriteFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	select {
-	case <-provider.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("slow tool did not start")
-	}
+	provider.await(t)
 	if err := service.Stop(context.Background(), session.ID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}

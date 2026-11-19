@@ -47,18 +47,11 @@ type cancelledContextStore struct {
 	*store.Memory
 }
 
-func (s *cancelledContextStore) AppendHistory(ctx context.Context, conversationID string, messages []core.Message) error {
+func (s *cancelledContextStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.Memory.AppendHistory(ctx, conversationID, messages)
-}
-
-func (s *cancelledContextStore) SaveState(ctx context.Context, state core.SessionState) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.Memory.SaveState(ctx, state)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
 // failingToolResultStore отклоняет запись результатов тулов: проверка запасного
@@ -67,7 +60,7 @@ type failingToolResultStore struct {
 	*store.Memory
 }
 
-func (s *failingToolResultStore) AppendHistory(ctx context.Context, conversationID string, messages []core.Message) error {
+func (s *failingToolResultStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	for _, message := range messages {
 		for _, part := range message.Parts {
 			if part.ToolResult != nil {
@@ -75,7 +68,7 @@ func (s *failingToolResultStore) AppendHistory(ctx context.Context, conversation
 			}
 		}
 	}
-	return s.Memory.AppendHistory(ctx, conversationID, messages)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
 func collectUntilCompleted(t *testing.T, events <-chan core.Event) []core.Event {
@@ -266,14 +259,14 @@ func (p *fakeProvider) Execute(ctx context.Context, _ string, _ json.RawMessage)
 	return json.RawMessage(`{"listings":[{"price":42}]}`), nil
 }
 
-func (s *failWaitingStore) SaveState(ctx context.Context, state core.SessionState) error {
+func (s *failWaitingStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if state.Status == core.StatusWaiting {
 		return errors.New("save waiting state failed")
 	}
-	return s.Memory.SaveState(ctx, state)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
-func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionID string, messages []core.Message) error {
+func (s *failReplyResultAppendStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	for _, message := range messages {
 		for _, part := range message.Parts {
 			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
@@ -281,14 +274,23 @@ func (s *failReplyResultAppendStore) AppendHistory(ctx context.Context, sessionI
 			}
 		}
 	}
-	return s.Memory.AppendHistory(ctx, sessionID, messages)
+	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
-func (s *failNextSaveStore) SaveState(ctx context.Context, state core.SessionState) error {
+func (s *failNextSaveStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if s.failNext.Swap(false) {
 		return errors.New("save state failed")
 	}
-	return s.Memory.SaveState(ctx, state)
+	return s.Memory.CommitTurn(ctx, state, messages)
+}
+
+// commitState раскладывает фикстуру той же дверью, что и агент: состояние и
+// сообщения одной фиксацией.
+func commitState(t *testing.T, storage store.SessionStore, state core.SessionState, messages []core.Message) {
+	t.Helper()
+	if err := storage.CommitTurn(context.Background(), state, messages); err != nil {
+		t.Fatalf("commit state: %v", err)
+	}
 }
 
 const questionArgs = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`

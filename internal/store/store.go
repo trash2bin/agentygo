@@ -51,10 +51,12 @@ type SessionSink interface {
 	AppendSession(context.Context, SessionRecord) error
 }
 
+// SessionStore — единственная дверь записи: состояние сессии и дописанные
+// сообщения фиксируются атомарно. Отдельной записи состояния без сообщений нет:
+// старт, пауза и финализация идут той же дверью с пустым списком.
 type SessionStore interface {
-	SaveState(context.Context, core.SessionState) error
+	CommitTurn(context.Context, core.SessionState, []core.Message) error
 	LoadState(context.Context, string) (core.SessionState, error)
-	AppendHistory(context.Context, string, []core.Message) error
 	LoadHistory(context.Context, string) ([]core.Message, error)
 }
 
@@ -160,14 +162,24 @@ func (m *Memory) ResolveBudget(_ context.Context, userID string) (core.Budget, e
 	return cloneBudget(budget), nil
 }
 
-func (m *Memory) SaveState(_ context.Context, state core.SessionState) error {
+// CommitTurn применяет состояние и сообщения под одной блокировкой: читатель
+// видит либо предыдущую фиксацию целиком, либо новую.
+func (m *Memory) CommitTurn(_ context.Context, state core.SessionState, messages []core.Message) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
 	state = cloneState(state)
+	messages = cloneMessages(messages)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.states[state.ID] = state
+	if len(messages) > 0 {
+		m.history[state.ConversationID] = append(m.history[state.ConversationID], messages...)
+		if conversation, ok := m.conversations[state.ConversationID]; ok {
+			conversation.UpdatedAtUnixMillis = time.Now().UnixMilli()
+			m.conversations[conversation.ID] = conversation
+		}
+	}
 	return nil
 }
 
@@ -183,17 +195,6 @@ func (m *Memory) LoadState(_ context.Context, sessionID string) (core.SessionSta
 		return core.SessionState{}, fmt.Errorf("session state %q is not resumable: %w", sessionID, err)
 	}
 	return state, nil
-}
-
-func (m *Memory) AppendHistory(_ context.Context, conversationID string, messages []core.Message) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.history[conversationID] = append(m.history[conversationID], cloneMessages(messages)...)
-	if conversation, ok := m.conversations[conversationID]; ok {
-		conversation.UpdatedAtUnixMillis = time.Now().UnixMilli()
-		m.conversations[conversationID] = conversation
-	}
-	return nil
 }
 
 func (m *Memory) LoadHistory(_ context.Context, conversationID string) ([]core.Message, error) {

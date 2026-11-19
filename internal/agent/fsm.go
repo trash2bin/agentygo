@@ -240,7 +240,7 @@ func (s *Service) persistDetached(session *runtimeSession) error {
 	state := s.stateSnapshot(session)
 	ctx, cancel := s.detachedContext()
 	defer cancel()
-	return s.deps.Sessions.SaveState(ctx, state)
+	return s.deps.Sessions.CommitTurn(ctx, state, nil)
 }
 
 // detachedContext: запись, фиксирующая уже произошедший исход. Контекст сессии её

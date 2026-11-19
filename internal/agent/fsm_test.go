@@ -108,7 +108,7 @@ type pauseGate struct {
 	release chan struct{}
 }
 
-func (g *pauseGate) SaveState(ctx context.Context, state core.SessionState) error {
+func (g *pauseGate) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
 	if state.Status == core.StatusWaiting && g.armed.Swap(false) {
 		close(g.entered)
 		<-g.release
@@ -116,7 +116,7 @@ func (g *pauseGate) SaveState(ctx context.Context, state core.SessionState) erro
 			return g.failErr
 		}
 	}
-	return g.testStore.SaveState(ctx, state)
+	return g.testStore.CommitTurn(ctx, state, messages)
 }
 
 func gatedParking(t *testing.T, model llm.Client, failErr error) (*Service, *pauseGate, Session, *store.Memory) {

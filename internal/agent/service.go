@@ -198,6 +198,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
+	repair := s.closeDanglingCalls(runtime)
 	if err := s.transition(runtime, evStart); err != nil {
 		s.discardStart(runtime, nil)
 		return Session{}, err
@@ -207,7 +208,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
-	if err := s.deps.Sessions.SaveState(ctx, runtime.state); err != nil {
+	if err := s.deps.Sessions.CommitTurn(ctx, s.stateSnapshot(runtime), repair); err != nil {
 		s.discardStart(runtime, superseded)
 		return Session{}, fmt.Errorf("save initial session state: %w", err)
 	}
@@ -326,10 +327,6 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 	if err != nil {
 		return err
 	}
-	history, err = s.closeDanglingCalls(ctx, session.conversationID, history)
-	if err != nil {
-		return err
-	}
 	s.deps.Logger.Info("session budget resolved",
 		"session_id", session.id, "user_id", session.userID, "conversation_id", session.conversationID,
 		"model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking,
@@ -353,19 +350,15 @@ func (s *Service) prepareStart(ctx context.Context, session *runtimeSession, req
 	return s.createConversation(ctx, conversation, session.userID)
 }
 
-// closeDanglingCalls закрывает вызовы прерванного прогона: провайдер не принимает
-// assistant-сообщение с tool_calls без парных результатов. История только дописывается.
-func (s *Service) closeDanglingCalls(ctx context.Context, conversationID string, history []core.Message) ([]core.Message, error) {
-	closed := interruptedResults(history)
+func (s *Service) closeDanglingCalls(session *runtimeSession) []core.Message {
+	closed := interruptedResults(session.history)
 	if len(closed) == 0 {
-		return history, nil
+		return nil
 	}
-	if err := s.deps.Sessions.AppendHistory(ctx, conversationID, closed); err != nil {
-		return nil, fmt.Errorf("close dangling tool calls: %w", err)
-	}
+	session.history = append(session.history, closed...)
 	s.deps.Logger.Warn("closed dangling tool calls of an interrupted run",
-		"conversation_id", conversationID, "calls", len(closed))
-	return append(history, closed...), nil
+		"conversation_id", session.conversationID, "calls", len(closed))
+	return closed
 }
 
 func (s *Service) openHistory(ctx context.Context, conversation conversationPlan) ([]core.Message, error) {

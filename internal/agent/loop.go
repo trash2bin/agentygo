@@ -345,13 +345,14 @@ func (s *Service) appendMessageCtx(ctx context.Context, session *runtimeSession,
 			call.Arguments = json.RawMessage("{}")
 		}
 	}
-	if err := s.deps.Sessions.AppendHistory(ctx, session.conversationID, []core.Message{message}); err != nil {
+	state := s.stateSnapshot(session)
+	if err := s.deps.Sessions.CommitTurn(ctx, state, []core.Message{message}); err != nil {
 		return err
 	}
 	session.mu.Lock()
 	session.history = append(session.history, message)
 	session.mu.Unlock()
-	return s.deps.Sessions.SaveState(ctx, s.stateSnapshot(session))
+	return nil
 }
 
 // stateSnapshot: состояние с обновлёнными счётчиками под session.mu.
