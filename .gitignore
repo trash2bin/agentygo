@@ -6,3 +6,4 @@ vendor-refs/
 # локальный кеш гейта
 .cache/
 cover.out
+.extracted/

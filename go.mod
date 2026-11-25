@@ -1,4 +1,4 @@
-module market-agent
+module agentygo
 
 go 1.27.3
 

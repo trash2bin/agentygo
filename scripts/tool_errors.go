@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"market-agent/internal/agent"
-	"market-agent/internal/agent/llm"
-	"market-agent/internal/core"
-	"market-agent/internal/meter"
-	"market-agent/internal/store"
+	"agentygo/agent"
+	"agentygo/core"
+	"agentygo/llm"
+	"agentygo/meter"
+	"agentygo/store"
 )
 
 const outDir = "openspec/changes/typed-tool-registration"
