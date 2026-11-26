@@ -26,7 +26,7 @@ func TestRouterReturnsUsageErrorWhenFailedAttemptEntersCooldown(t *testing.T) {
 	if !errors.Is(err, storeErr) {
 		t.Fatalf("error = %v, want usage store error", err)
 	}
-	if !router.CooldownUntil("p1", "").After(time.Now()) {
+	if !router.cooldownUntil("p1", "").After(time.Now()) {
 		t.Fatal("provider cooldown was not set")
 	}
 }

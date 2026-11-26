@@ -3,11 +3,13 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -371,5 +373,56 @@ func TestToolCallImmediatelyFollowedByOutputInInput(t *testing.T) {
 		if fmt.Sprint(item["content"]) == `{"text":"computers"}` {
 			t.Fatalf("reply duplicated at input item %d: %+v", i, item)
 		}
+	}
+}
+
+// TestAPIErrorCarriesTheStatedWait: ожидание из ответа SDK — заголовок важнее
+// поля в теле — доходит до роутера через ошибку клиента.
+func TestAPIErrorCarriesTheStatedWait(t *testing.T) {
+	tests := map[string]struct {
+		header string
+		body   string
+		want   time.Duration
+	}{
+		"header wins over body": {header: "90", body: `{"error":{"message":"rate limit exceeded","code":"rate_limit","retry_after":30}}`, want: 90 * time.Second},
+		"body only":             {body: `{"error":{"message":"rate limit exceeded","code":"rate_limit","retry_after":30}}`, want: 30 * time.Second},
+		"nothing stated":        {body: `{"error":{"message":"rate limit exceeded","code":"rate_limit"}}`},
+		"unreadable header":     {header: "soon"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if test.header != "" {
+					w.Header().Set("Retry-After", test.header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+			// SDK по умолчанию сам повторяет 429 с задержками: тест ждёт первый ответ
+			sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"), option.WithMaxRetries(0))
+			client, err := New(&sdkClient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Stream(context.Background(), llm.Request{
+				Model:    "gpt-6-luna",
+				Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Text: "hello"}}}},
+			}, func(llm.StreamEvent) error { return nil })
+			if err == nil {
+				t.Fatal("call must fail")
+			}
+			var reported interface{ ProviderWait() time.Duration }
+			if !errors.As(err, &reported) {
+				if test.want != 0 {
+					t.Fatalf("error %v carries no stated wait, want %v", err, test.want)
+				}
+				return
+			}
+			if wait := reported.ProviderWait(); wait != test.want {
+				t.Fatalf("stated wait = %v, want %v", wait, test.want)
+			}
+		})
 	}
 }

@@ -68,7 +68,8 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return llm.Response{}, fmt.Errorf("NVIDIA API error %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+		callErr := fmt.Errorf("NVIDIA API error %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+		return llm.Response{}, llm.WithProviderWait(callErr, resp.Header.Get("Retry-After"), message)
 	}
 	return readStream(resp.Body, emit)
 }

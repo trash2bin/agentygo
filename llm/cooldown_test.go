@@ -44,11 +44,11 @@ func TestCooldownScopeModelKeepsSiblingModelInChain(t *testing.T) {
 	if got.Usage.Model != "m3" || provider.calls != 2 || provider.requests[1].Model != "m3" {
 		t.Fatalf("response model = %q calls=%d requests=%+v, want service by the sibling model", got.Usage.Model, provider.calls, provider.requests)
 	}
-	if !router.CooldownUntil("p1", "m1").After(time.Now()) {
+	if !router.cooldownUntil("p1", "m1").After(time.Now()) {
 		t.Fatal("failed model must be in cooldown")
 	}
-	if !router.CooldownUntil("p1", "m3").IsZero() {
-		t.Fatalf("sibling model locked until %v", router.CooldownUntil("p1", "m3"))
+	if !router.cooldownUntil("p1", "m3").IsZero() {
+		t.Fatalf("sibling model locked until %v", router.cooldownUntil("p1", "m3"))
 	}
 }
 
@@ -67,7 +67,7 @@ func TestCooldownScopeProviderBlocksAllModels(t *testing.T) {
 	if provider.calls != 1 {
 		t.Fatalf("sibling model was attempted despite provider cooldown; calls=%d", provider.calls)
 	}
-	if !router.CooldownUntil("p1", "m3").After(time.Now()) {
+	if !router.cooldownUntil("p1", "m3").After(time.Now()) {
 		t.Fatal("provider scope must lock every model of the provider")
 	}
 }
@@ -89,8 +89,8 @@ func TestRouterCooldownUntilTomorrowMatchesNextUTCMidnight(t *testing.T) {
 	want := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 	// cooldown считается от времени классификации, а ставится на момент конца
 	// вызова — граница достижима с микросекундным уклоном в обе стороны
-	if delta := want.Sub(router.CooldownUntil("p1", "").UTC()); delta < -time.Second || delta > time.Second {
-		t.Fatalf("cooldown until = %v, want next UTC midnight %v (delta %v)", router.CooldownUntil("p1", ""), want, delta)
+	if delta := want.Sub(router.cooldownUntil("p1", "").UTC()); delta < -time.Second || delta > time.Second {
+		t.Fatalf("cooldown until = %v, want next UTC midnight %v (delta %v)", router.cooldownUntil("p1", ""), want, delta)
 	}
 }
 
@@ -108,8 +108,8 @@ func TestRouterCooldownDurationFromPatternWait(t *testing.T) {
 		t.Fatal("request against cooling provider must fail")
 	}
 	want := time.Now().Add(2 * time.Minute)
-	if delta := want.Sub(router.CooldownUntil("p1", "")); delta < -time.Second || delta > time.Second {
-		t.Fatalf("cooldown until = %v, want now+2m (delta %v)", router.CooldownUntil("p1", ""), delta)
+	if delta := want.Sub(router.cooldownUntil("p1", "")); delta < -time.Second || delta > time.Second {
+		t.Fatalf("cooldown until = %v, want now+2m (delta %v)", router.cooldownUntil("p1", ""), delta)
 	}
 }
 
@@ -146,8 +146,8 @@ func TestRouterLocksDownMatchedProviderAndFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !router.CooldownUntil("p1", "").After(time.Now()) || primary.calls != 1 || fallback.calls != 1 {
-		t.Fatalf("cooldown=%v primary=%d fallback=%d", router.CooldownUntil("p1", ""), primary.calls, fallback.calls)
+	if !router.cooldownUntil("p1", "").After(time.Now()) || primary.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("cooldown=%v primary=%d fallback=%d", router.cooldownUntil("p1", ""), primary.calls, fallback.calls)
 	}
 }
 
@@ -159,7 +159,7 @@ func TestRouterSetCooldownKeepsLongerLock(t *testing.T) {
 	tomorrow := time.Now().UTC().Add(24 * time.Hour)
 	router.setCooldown(cooldownID{provider: "p1"}, tomorrow, "", 0)
 	router.setCooldown(cooldownID{provider: "p1"}, time.Now().UTC().Add(5*time.Minute), "", 0)
-	if got := router.CooldownUntil("p1", ""); !got.Equal(tomorrow) {
+	if got := router.cooldownUntil("p1", ""); !got.Equal(tomorrow) {
 		t.Fatalf("cooldown shortened to %v, want kept until %v", got, tomorrow)
 	}
 }
@@ -172,13 +172,13 @@ func TestRouterLogsCooldownSetAndWaitOnPatternMatch(t *testing.T) {
 	registry.Providers["p1"] = spec
 	provider := &attemptClient{errors: []error{errors.New("429 rate limit")}}
 	handler := &recordHandler{}
-	router, err := NewRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}), meter.Noop{}, slog.New(handler))
+	base := time.Now()
+	current := base
+	router, err := newRouter(registry, map[string]Client{"p1": provider}, store.NewMemory(core.Budget{}),
+		meter.Noop{}, slog.New(handler), func() time.Time { return current })
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := time.Now()
-	current := base
-	router.now = func() time.Time { return current }
 	if _, err := router.Stream(context.Background(), Request{
 		SessionID: "s1", Model: "m1", Pool: "paid",
 	}, func(StreamEvent) error { return nil }); err == nil {

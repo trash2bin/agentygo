@@ -3,12 +3,14 @@ package llm
 
 import "fmt"
 
-// planTarget: одна цель попытки.
+// planTarget: одна цель попытки вместе со всем объявленным для неё; собирается
+// в plan(), ниже plan() к реестру никто не ходит.
 type planTarget struct {
 	provider string
 	spec     ProviderSpec
 	client   Client
 	model    ModelSpec
+	rules    []patternRule
 }
 
 // plan валидирует модели и пул запроса и строит цели: модели запроса в порядке
@@ -41,15 +43,17 @@ func (r *Router) plan(request Request) ([]planTarget, error) {
 			if !hasClient {
 				continue
 			}
-			model, served := r.modelForProvider(providerName, modelID)
+			model, served := r.registry.modelForProvider(providerName, modelID)
 			if !served {
 				continue
 			}
+			spec, _ := r.registry.provider(providerName)
 			targets = append(targets, planTarget{
 				provider: providerName,
-				spec:     r.registry.Providers[providerName],
+				spec:     spec,
 				client:   client,
 				model:    model,
+				rules:    r.registry.patternRules(providerName),
 			})
 		}
 	}
@@ -117,12 +121,4 @@ func (r *Router) setAffinity(conversation, session string, target planTarget) {
 		session:  session,
 	})
 	r.mu.Unlock()
-}
-
-func (r *Router) modelForProvider(provider, modelID string) (ModelSpec, bool) {
-	model, ok := r.registry.Models[modelID]
-	if !ok || model.Provider != provider {
-		return ModelSpec{}, false
-	}
-	return model, true
 }

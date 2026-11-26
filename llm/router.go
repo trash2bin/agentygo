@@ -17,6 +17,12 @@ import (
 	"agentygo/store"
 )
 
+// причины переключения цели: попадают в лог LLM target switch.
+const (
+	cooldownReason          = "cooldown"
+	attemptsExhaustedReason = "attempts_exhausted"
+)
+
 var (
 	ErrNoProvidersAvailable = errors.New("no providers available")
 	// ErrRateLimited все цели пропущены гейтом лимита: маршрут цел, вызов
@@ -52,6 +58,18 @@ func NewRouter(
 	metrics meter.Meter,
 	logger *slog.Logger,
 ) (*Router, error) {
+	return newRouter(registry, clients, usage, metrics, logger, time.Now)
+}
+
+// newRouter единственный конструктор: время задаётся здесь и дальше не меняется.
+func newRouter(
+	registry Registry,
+	clients map[string]Client,
+	usage store.UsageSink,
+	metrics meter.Meter,
+	logger *slog.Logger,
+	now func() time.Time,
+) (*Router, error) {
 	if err := registry.Validate(); err != nil {
 		return nil, err
 	}
@@ -69,8 +87,7 @@ func NewRouter(
 			return nil, fmt.Errorf("client registered for unknown provider %q", name)
 		}
 	}
-	cacheTTL, err := registry.cacheTTLs()
-	if err != nil {
+	if err := registry.derive(); err != nil {
 		return nil, err
 	}
 	r := &Router{
@@ -82,8 +99,8 @@ func NewRouter(
 		waits:     newRateLimiters(registry.Providers),
 		cooldowns: make(map[cooldownID]cooldownState),
 		affinity:  newAffinityMap(),
-		cacheTTL:  cacheTTL,
-		now:       time.Now,
+		cacheTTL:  registry.cacheTTL,
+		now:       now,
 	}
 	r.chainClients()
 	return r, nil
@@ -187,6 +204,13 @@ func retryDelay(spec ProviderSpec, attempt int) time.Duration {
 	return min(delay, limit)
 }
 
+// retryPause пауза перед повтором: объявленная конфигом база с удвоением, но
+// не короче срока, который провайдер назвал в ответе, — раньше него повтор
+// бессмыслен.
+func retryPause(spec ProviderSpec, attempt int, stated time.Duration) time.Duration {
+	return max(retryDelay(spec, attempt), stated)
+}
+
 // awaitRateToken ждёт ближайший токен гейта, когда все цели пропущены лимитом
 // и ни одна не попробована: роутить некуда, и пропуск равнозначен потере турна.
 // Ожидание одно на вызов и только в пределах объявленного у провайдера предела.
@@ -246,24 +270,17 @@ func tokenWait(limiter *rate.Limiter) time.Duration {
 // ретраев. Накопленное (usage, failures, попытки) пишется в cyc.
 func (r *Router) tryTarget(ctx context.Context, request Request, target planTarget, emit func(StreamEvent) error, cyc *cycle) targetResult {
 	if r.isCoolingDown(target.spec, target.model.ID) {
-		r.recordSkip(request.SessionID, target, eventSkipCooldown)
-		cyc.failures = append(cyc.failures, fmt.Errorf("provider %q model %q is in cooldown", target.provider, target.model.ID))
-		return targetResult{reason: eventSkipCooldown}
+		detail := fmt.Errorf("provider %q model %q is in cooldown", target.provider, target.model.ID)
+		return r.skipped(request, target, cyc, attemptPolicies[classSkipCooldown], detail)
 	}
-	reason := ""
 	for attempt := 1; attempt <= target.spec.Retries; attempt++ {
 		out := r.callProvider(ctx, target, request, emit)
-		if out.canceledErr != nil {
+		policy := policyFor(out.verdict.class)
+		switch policy.action {
+		case actionTerminal:
 			return targetResult{terminal: out.canceledErr}
-		}
-		if class, ok := skipClass(out.callErr); ok {
-			r.recordSkip(request.SessionID, target, class)
-			cyc.failures = append(cyc.failures, fmt.Errorf("%s %s: %w", target.provider, target.model.ID, out.callErr))
-			if class == eventSkipRateLimit {
-				cyc.rateLimited = append(cyc.rateLimited, target)
-			}
-			reason = class
-			break
+		case actionSkip:
+			return r.skipped(request, target, cyc, policy, policy.skipErr)
 		}
 		cyc.attempts++
 		usage, appendErr := r.recordAttempt(ctx, request, target, attempt, cyc.attempts, out)
@@ -271,35 +288,46 @@ func (r *Router) tryTarget(ctx context.Context, request Request, target planTarg
 			return targetResult{terminal: fmt.Errorf("record LLM usage: %w", appendErr)}
 		}
 		cyc.total = addAttemptUsage(cyc.total, usage)
-		if out.callErr == nil {
+		if policy.action == actionSuccess {
 			r.setAffinity(request.ConversationID, request.SessionID, target)
 			out.response.Usage = cyc.total
 			return targetResult{response: out.response, ok: true}
 		}
 		cyc.failures = append(cyc.failures, fmt.Errorf("%s attempt %d: %w", target.provider, attempt, out.callErr))
-		if out.cooldown > 0 {
-			reason = "cooldown"
-			break
+		if policy.action == actionNextTarget {
+			return targetResult{reason: cooldownReason}
 		}
 		if ctx.Err() != nil {
 			return targetResult{terminal: ctx.Err()}
 		}
-		if attempt < target.spec.Retries {
-			r.meter.AddLabels(metricRetries, 1, targetLabels(target.provider, target.model.ID, eventRetry)...)
-			if err := pause(ctx, retryDelay(target.spec, attempt)); err != nil {
-				return targetResult{terminal: err}
-			}
-		} else {
-			reason = "attempts_exhausted"
+		if attempt == target.spec.Retries {
 			r.logger.Warn("LLM target attempts exhausted",
 				"session", request.SessionID,
 				"provider", target.provider,
 				"model", target.model.ID,
 				"attempts", attempt,
 				"error", out.callErr)
+			return targetResult{reason: attemptsExhaustedReason}
+		}
+		r.meter.AddLabels(metricRetries, 1, targetLabels(target.provider, target.model.ID, eventRetry)...)
+		if err := pause(ctx, retryPause(target.spec, attempt, out.verdict.wait)); err != nil {
+			return targetResult{terminal: err}
 		}
 	}
-	return targetResult{reason: reason}
+	return targetResult{reason: attemptsExhaustedReason}
+}
+
+// skipped отмечает пропуск цели: событие, накопленная ошибка (detail) и, для
+// пропуска гейтом лимита, кандидат на ожидание токена.
+func (r *Router) skipped(
+	request Request, target planTarget, cyc *cycle, policy attemptPolicy, detail error,
+) targetResult {
+	r.recordSkip(request.SessionID, target, policy.skipEvent)
+	cyc.failures = append(cyc.failures, fmt.Errorf("%s %s: %w", target.provider, target.model.ID, detail))
+	if policy.skipEvent == eventSkipRateLimit {
+		cyc.rateLimited = append(cyc.rateLimited, target)
+	}
+	return targetResult{reason: policy.skipEvent}
 }
 
 // exhaust завершает цепочку: отмена, лог исчерпания и финальная ошибка.

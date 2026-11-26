@@ -10,8 +10,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Middleware — слой декоратора вызова: оборачивает следующий клиент.
-type Middleware func(Client) Client
+// слой декоратора вызова: оборачивает следующий клиент
+type middleware func(Client) Client
 
 // Маркеры пропуска гейтов: цепочка трактует их как «следующая цель», а не
 // как ошибку провайдера — без cooldown и без записи в error-метрику.
@@ -21,17 +21,23 @@ var (
 	errSkipRateLimit = errors.New("provider rate limit exhausted")
 )
 
-// skipClass возвращает класс события пропуска для типизированного маркера.
-func skipClass(err error) (string, bool) {
+// единственная проверка отмены в декораторах: ни слот, ни гейт,
+// ни таймаут не начинают работу, которую вызывающий уже отменил.
+func checkCanceled(ctx context.Context) error {
+	return ctx.Err()
+}
+
+// возвращает класс пропуска для типизированного маркера.
+func skipClass(err error) (attemptClass, bool) {
 	switch {
 	case errors.Is(err, errSkipProvider):
-		return eventSkipCooldown, true
+		return classSkipCooldown, true
 	case errors.Is(err, errSkipBusy):
-		return eventSkipBusy, true
+		return classSkipBusy, true
 	case errors.Is(err, errSkipRateLimit):
-		return eventSkipRateLimit, true
+		return classSkipRateLimit, true
 	}
-	return "", false
+	return classOK, false
 }
 
 // Цепочка одинакова для всех провайдеров: recover -> slot -> admit -> rateLimit -> timeout -> сырой адаптер;
@@ -46,7 +52,7 @@ func buildChain(spec ProviderSpec, raw Client, r *Router) Client {
 		}
 		return nil
 	}
-	layers := []Middleware{
+	layers := []middleware{
 		withTimeout(time.Duration(spec.TimeoutMillis)*time.Millisecond, now),
 	}
 	if limiter := r.waits[spec.Name]; limiter != nil {
@@ -64,7 +70,7 @@ func buildChain(spec ProviderSpec, raw Client, r *Router) Client {
 	return client
 }
 
-func withRecover() Middleware {
+func withRecover() middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (response Response, err error) {
 			defer func() {
@@ -82,11 +88,11 @@ func withRecover() Middleware {
 	}
 }
 
-func withRateLimit(limiter *rate.Limiter, now func() time.Time) Middleware {
+func withRateLimit(limiter *rate.Limiter, now func() time.Time) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			stampWaitStarted(ctx, now())
-			if err := ctx.Err(); err != nil {
+			if err := checkCanceled(ctx); err != nil {
 				return Response{}, err
 			}
 			if !limiter.Allow() {
@@ -98,7 +104,7 @@ func withRateLimit(limiter *rate.Limiter, now func() time.Time) Middleware {
 }
 
 // withAdmit перепроверяет cooldown после гейтов цепочки.
-func withAdmit(admit func(Request) error) Middleware {
+func withAdmit(admit func(Request) error) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			if err := admit(request); err != nil {
@@ -113,11 +119,11 @@ func withAdmit(admit func(Request) error) Middleware {
 // мгновенный пропуск, не ожидание. Нормальный путь отдаёт релиз callProvider
 // (после классификации — как раньше); паника освобождает слот здесь же,
 // внутренним кадром до внешнего recover.
-func withSlot(slot chan struct{}, now func() time.Time) Middleware {
+func withSlot(slot chan struct{}, now func() time.Time) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			stampWaitStarted(ctx, now())
-			if err := ctx.Err(); err != nil {
+			if err := checkCanceled(ctx); err != nil {
 				return Response{}, err
 			}
 			select {
@@ -140,7 +146,7 @@ func withSlot(slot chan struct{}, now func() time.Time) Middleware {
 				}
 			}()
 			setSlotRelease(ctx, release)
-			if err := ctx.Err(); err != nil {
+			if err := checkCanceled(ctx); err != nil {
 				return Response{}, err
 			}
 			return next.Stream(ctx, request, emit)
@@ -148,11 +154,11 @@ func withSlot(slot chan struct{}, now func() time.Time) Middleware {
 	}
 }
 
-func withTimeout(timeout time.Duration, now func() time.Time) Middleware {
+func withTimeout(timeout time.Duration, now func() time.Time) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
 			stampStarted(ctx, now())
-			if err := ctx.Err(); err != nil {
+			if err := checkCanceled(ctx); err != nil {
 				return Response{}, err
 			}
 			ctx, cancel := context.WithTimeout(ctx, timeout)

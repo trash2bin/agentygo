@@ -3,6 +3,7 @@ package nvidia
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -424,4 +425,54 @@ func TestStreamHonorsContextCancellation(t *testing.T) {
 		t.Fatal("request did not stop after cancellation")
 	}
 	close(stop)
+}
+
+// TestAPIErrorCarriesTheStatedWait: ожидание из заголовка и тела ответа доходит
+// до роутера через ошибку клиента, заголовок важнее тела.
+func TestAPIErrorCarriesTheStatedWait(t *testing.T) {
+	tests := map[string]struct {
+		header string
+		body   string
+		want   time.Duration
+	}{
+		"header wins over body": {header: "90", body: `{"error":{"retry_after":30}}`, want: 90 * time.Second},
+		"body only":             {body: `{"error":{"retry_after":30}}`, want: 30 * time.Second},
+		"nothing stated":        {body: `{"error":{"message":"rate limit exceeded"}}`},
+		"unreadable header":     {header: "soon", want: 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if test.header != "" {
+					w.Header().Set("Retry-After", test.header)
+				}
+				http.Error(w, test.body, http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+			client, err := newClient("test-key", server.URL, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Stream(context.Background(), llm.Request{
+				Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+				Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Text: "hello"}}}},
+			}, func(llm.StreamEvent) error { return nil })
+			if err == nil {
+				t.Fatal("call must fail")
+			}
+			wait, reported := statedWait(err)
+			if wait != test.want || reported != (test.want > 0) {
+				t.Fatalf("stated wait = %v reported = %v, want %v", wait, reported, test.want)
+			}
+		})
+	}
+}
+
+// statedWait ожидание, которое ошибка клиента назвала роутеру.
+func statedWait(err error) (time.Duration, bool) {
+	var reported interface{ ProviderWait() time.Duration }
+	if !errors.As(err, &reported) {
+		return 0, false
+	}
+	return reported.ProviderWait(), true
 }

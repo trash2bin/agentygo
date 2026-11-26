@@ -1,9 +1,10 @@
-// attempt: выполнение одного вызова провайдера: цепочка middleware, стрим, классификация сбоя в cooldown или отмену.
+// выполнение одного вызова провайдера: цепочка middleware, стрим, классификация сбоя в cooldown или отмену.
 package llm
 
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"agentygo/meter"
@@ -33,7 +34,68 @@ type attemptOutcome struct {
 	started     time.Time
 	waitStarted time.Time
 	finished    time.Time
-	cooldown    time.Duration
+	verdict     verdict
+}
+
+// attemptClass — исход одной попытки.
+type attemptClass uint8
+
+const (
+	classOK attemptClass = iota
+	classSkipCooldown
+	classSkipBusy
+	classSkipRateLimit
+	classCanceled
+	// classPatterned ошибка распознана паттерном конфига: цель закрывается
+	// локдауном, повторов нет.
+	classPatterned
+	// classFailed обычная ошибка: попытка повторяется в пределах цели.
+	classFailed
+)
+
+// attemptAction — что цепочка делает с целью после такого исхода.
+type attemptAction uint8
+
+const (
+	actionSuccess attemptAction = iota
+	actionSkip
+	actionTerminal
+	actionRetry
+	actionNextTarget
+)
+
+// attemptPolicy строка таблицы политики: что делать с целью и каким событием
+// отметить пропуск (пусто — не пропуск).
+type attemptPolicy struct {
+	action    attemptAction
+	skipEvent string
+	skipErr   error
+}
+
+// attemptPolicies таблица «исход попытки → действие и событие пропуска»: номер
+// записи совпадает с константой класса.
+var attemptPolicies = [...]attemptPolicy{
+	classOK:            {action: actionSuccess},
+	classSkipCooldown:  {action: actionSkip, skipEvent: eventSkipCooldown, skipErr: errSkipProvider},
+	classSkipBusy:      {action: actionSkip, skipEvent: eventSkipBusy, skipErr: errSkipBusy},
+	classSkipRateLimit: {action: actionSkip, skipEvent: eventSkipRateLimit, skipErr: errSkipRateLimit},
+	classCanceled:      {action: actionTerminal},
+	classPatterned:     {action: actionNextTarget},
+	classFailed:        {action: actionRetry},
+}
+
+func policyFor(class attemptClass) attemptPolicy {
+	if int(class) >= len(attemptPolicies) {
+		return attemptPolicies[classFailed]
+	}
+	return attemptPolicies[class]
+}
+
+// verdict — разобранный исход попытки: класс и параметры локдауна.
+type verdict struct {
+	class   attemptClass
+	wait    time.Duration
+	pattern string
 }
 
 // attemptMeta: метаданные одной попытки, которые цепочка пишет через context;
@@ -84,9 +146,9 @@ type callerPanic struct {
 	value any
 }
 
-// callProvider выполняет один потоковый вызов через цепочку middleware
-// провайдера и классифицирует результат: skip провайдера, отмена или cooldown.
-func (r *Router) callProvider(
+// sendOnce — конверт одной попытки: копия запроса под цель, мета, тайминг,
+// паника emit'а как маркер вызывающего, вызов клиента и сырой исход.
+func (r *Router) sendOnce(
 	ctx context.Context,
 	target planTarget,
 	request Request,
@@ -128,31 +190,74 @@ func (r *Router) callProvider(
 	if out.waitStarted.IsZero() {
 		out.waitStarted = out.started
 	}
-	if _, ok := skipClass(out.callErr); ok {
+	if out.callErr == nil {
 		return out
 	}
-	if out.callErr != nil && (ctx.Err() != nil || emitErr != nil) {
-		if ctx.Err() != nil {
-			out.canceledErr = ctx.Err()
-		} else {
-			out.canceledErr = out.callErr
-		}
+	if ctx.Err() != nil {
+		out.canceledErr = ctx.Err()
 		return out
 	}
-	if out.callErr != nil {
-		wait, pattern := r.cooldownFor(target.spec, out.callErr)
-		out.cooldown = wait
-		if wait > 0 {
-			id := cooldownKey(target.provider, target.model.ID, target.spec.CooldownScope)
-			r.setCooldown(id, out.finished.Add(wait), pattern, wait)
-			r.logger.Warn("LLM cooldown set",
-				"session", request.SessionID,
-				"provider", target.provider,
-				"model", target.model.ID,
-				"pattern", pattern,
-				"wait", wait)
-		}
+	if emitErr != nil {
+		out.canceledErr = out.callErr
 	}
+	return out
+}
+
+// classify — чистая функция: класс исхода попытки и параметры локдауна по
+// готовым правилам провайдера. Состояние роутера не читает и не пишет.
+func classify(out attemptOutcome, rules []patternRule, now time.Time) verdict {
+	if class, ok := skipClass(out.callErr); ok {
+		return verdict{class: class}
+	}
+	switch {
+	case out.callErr == nil:
+		return verdict{class: classOK}
+	case out.canceledErr != nil:
+		return verdict{class: classCanceled}
+	}
+	stated, hasStated := providerWait(out.callErr)
+	message := strings.ToLower(out.callErr.Error())
+	for _, rule := range rules {
+		if !rule.re.MatchString(message) {
+			continue
+		}
+		wait := rule.wait
+		if rule.untilTomorrow {
+			wait = untilTomorrow(now)
+		}
+		if hasStated {
+			wait = stated
+		}
+		return verdict{class: classPatterned, wait: wait, pattern: rule.source}
+	}
+	if hasStated {
+		return verdict{class: classFailed, wait: stated}
+	}
+	return verdict{class: classFailed}
+}
+
+// callProvider выполняет одну попытку и классифицирует её исход; сработавший
+// паттерн конфига ставит локдаун по объявленному в нём сроку.
+func (r *Router) callProvider(
+	ctx context.Context,
+	target planTarget,
+	request Request,
+	emit func(StreamEvent) error,
+) attemptOutcome {
+	out := r.sendOnce(ctx, target, request, emit)
+	out.verdict = classify(out, target.rules, r.now())
+	if out.verdict.class != classPatterned {
+		return out
+	}
+	wait, pattern := out.verdict.wait, out.verdict.pattern
+	id := cooldownKey(target.provider, target.model.ID, target.spec.CooldownScope)
+	r.setCooldown(id, out.finished.Add(wait), pattern, wait)
+	r.logger.Warn("LLM cooldown set",
+		"session", request.SessionID,
+		"provider", target.provider,
+		"model", target.model.ID,
+		"pattern", pattern,
+		"wait", wait)
 	return out
 }
 

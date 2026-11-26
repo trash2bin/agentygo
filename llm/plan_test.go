@@ -42,14 +42,22 @@ func affinityRequest(conversation, session string) Request {
 // Клиенты возвращаются отдельно: цепочка middleware оборачивает их до Router.
 func affinityRouter(t *testing.T, registry Registry, primary, fallback *attemptClient) (*Router, *attemptClient, *attemptClient) {
 	t.Helper()
+	return affinityRouterWith(t, registry, primary, fallback, time.Now)
+}
+
+// affinityRouterWith собирает Router с подменяемым временем.
+func affinityRouterWith(
+	t *testing.T, registry Registry, primary, fallback *attemptClient, now func() time.Time,
+) (*Router, *attemptClient, *attemptClient) {
+	t.Helper()
 	if primary == nil {
 		primary = &attemptClient{errors: []error{errors.New("temporary failure")}}
 	}
 	if fallback == nil {
 		fallback = &attemptClient{responses: []Response{{}, {Message: core.Message{Role: core.RoleAssistant}}}}
 	}
-	router, err := NewRouter(registry, map[string]Client{"p1": primary, "p2": fallback},
-		store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	router, err := newRouter(registry, map[string]Client{"p1": primary, "p2": fallback},
+		store.NewMemory(core.Budget{}), meter.Noop{}, nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,10 +107,9 @@ func TestRouterAffinityCrossesReplyWhileCacheIsWarm(t *testing.T) {
 }
 
 func TestRouterAffinityExpiresWithDeclaredCacheWindow(t *testing.T) {
-	router, _, _ := affinityRouter(t, affinityRegistry("5m"), nil, nil)
 	base := time.Now()
 	current := base
-	router.now = func() time.Time { return current }
+	router, _, _ := affinityRouterWith(t, affinityRegistry("5m"), nil, nil, func() time.Time { return current })
 	emit := func(StreamEvent) error { return nil }
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
@@ -122,10 +129,9 @@ func TestRouterAffinityExpiresWithDeclaredCacheWindow(t *testing.T) {
 }
 
 func TestRouterAffinityWithoutDeclaredCacheWindowStaysInRun(t *testing.T) {
-	router, _, _ := affinityRouter(t, affinityRegistry(""), nil, nil)
 	base := time.Now()
 	current := base
-	router.now = func() time.Time { return current }
+	router, _, _ := affinityRouterWith(t, affinityRegistry(""), nil, nil, func() time.Time { return current })
 	emit := func(StreamEvent) error { return nil }
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
@@ -214,10 +220,9 @@ func TestRouterAffinityIsolatedPerConversation(t *testing.T) {
 }
 
 func TestRouterAffinityEvictsOldestConversationByCapacity(t *testing.T) {
-	router, _, _ := affinityRouter(t, affinityRegistry("5m"), nil, nil)
 	base := time.Now()
 	current := base
-	router.now = func() time.Time { return current }
+	router, _, _ := affinityRouterWith(t, affinityRegistry("5m"), nil, nil, func() time.Time { return current })
 	target := planTarget{provider: "p2", model: ModelSpec{ID: "m2"}}
 	for i := range affinityCapacity + 8 {
 		current = base.Add(time.Duration(i) * time.Second)

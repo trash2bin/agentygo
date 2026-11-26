@@ -68,8 +68,8 @@ func TestRouterBusySkipIsNotAnError(t *testing.T) {
 	if got := metrics.Labeled(metricErrors, targetLabels("p1", "m1", eventError)...); got != 0 {
 		t.Fatalf("llm_errors after busy skip = %v, want 0", got)
 	}
-	if !router.CooldownUntil("p1", "").IsZero() {
-		t.Fatalf("busy skip set cooldown %v", router.CooldownUntil("p1", ""))
+	if !router.cooldownUntil("p1", "").IsZero() {
+		t.Fatalf("busy skip set cooldown %v", router.cooldownUntil("p1", ""))
 	}
 	provider.release <- struct{}{}
 	if err := <-first; err != nil {
@@ -201,8 +201,8 @@ func TestRouterRateLimitSkipsWithoutWaiting(t *testing.T) {
 	if got := metrics.Value(metricErrors); got != 0 {
 		t.Fatalf("llm_errors after rate-limit skip = %v, want 0", got)
 	}
-	if !router.CooldownUntil("p1", "").IsZero() {
-		t.Fatalf("rate-limit skip set cooldown %v", router.CooldownUntil("p1", ""))
+	if !router.cooldownUntil("p1", "").IsZero() {
+		t.Fatalf("rate-limit skip set cooldown %v", router.cooldownUntil("p1", ""))
 	}
 }
 

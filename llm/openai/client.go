@@ -105,10 +105,13 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 	if err := stream.Err(); err != nil {
 		var apiErr *sdk.Error
 		if errors.As(err, &apiErr) && apiErr.Message != "" {
+			var callErr error
 			if apiErr.Code != "" {
-				return llm.Response{Usage: usage}, fmt.Errorf("OpenAI API error %d (%s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
+				callErr = fmt.Errorf("OpenAI API error %d (%s): %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
+			} else {
+				callErr = fmt.Errorf("OpenAI API error %d: %s", apiErr.StatusCode, apiErr.Message)
 			}
-			return llm.Response{Usage: usage}, fmt.Errorf("OpenAI API error %d: %s", apiErr.StatusCode, apiErr.Message)
+			return llm.Response{Usage: usage}, llm.WithProviderWait(callErr, retryAfterHeader(apiErr), []byte(apiErr.RawJSON()))
 		}
 		return llm.Response{Usage: usage}, err
 	}
@@ -129,6 +132,14 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		return llm.Response{Message: partial}, nil
 	}
 	return llm.Response{}, errors.New("OpenAI stream ended without a completed response")
+}
+
+// retryAfterHeader заголовок ожидания из ответа SDK; ответа нет — пусто.
+func retryAfterHeader(apiErr *sdk.Error) string {
+	if apiErr.Response == nil {
+		return ""
+	}
+	return apiErr.Response.Header.Get("Retry-After")
 }
 
 func makeRequest(request llm.Request) ([]byte, error) {

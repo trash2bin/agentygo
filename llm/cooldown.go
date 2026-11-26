@@ -2,11 +2,7 @@
 // Ключ состояния — провайдер, при охвате «model» — пара (провайдер, модель).
 package llm
 
-import (
-	"regexp"
-	"strings"
-	"time"
-)
+import "time"
 
 // Область локдауна из cooldown_scope конфига провайдера; пустое значение — provider.
 const (
@@ -33,23 +29,11 @@ func cooldownKey(provider, model, scope string) cooldownID {
 	return cooldownID{provider: provider}
 }
 
-// cooldownFor возвращает ожидание и сработавший паттерн; 0 — паттерн не найден.
-func (r *Router) cooldownFor(provider ProviderSpec, callErr error) (time.Duration, string) {
-	message := strings.ToLower(callErr.Error())
-	for _, pattern := range provider.Patterns {
-		compiled, err := regexp.Compile("(?i)" + pattern.Pattern)
-		if err != nil || !compiled.MatchString(message) {
-			continue
-		}
-		if pattern.Wait == waitUntilTomorrow {
-			now := r.now().UTC()
-			tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
-			return tomorrow.Sub(now), pattern.Pattern
-		}
-		wait, _ := time.ParseDuration(pattern.Wait)
-		return wait, pattern.Pattern
-	}
-	return 0, ""
+// ожидание до следующей полуночи UTC.
+func untilTomorrow(now time.Time) time.Duration {
+	now = now.UTC()
+	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+	return tomorrow.Sub(now)
 }
 
 func (r *Router) isCoolingDown(spec ProviderSpec, model string) bool {
@@ -89,14 +73,4 @@ func (r *Router) setCooldown(id cooldownID, until time.Time, pattern string, wai
 		r.cooldowns[id] = cooldownState{until: until, pattern: pattern, wait: wait}
 	}
 	r.mu.Unlock()
-}
-
-func (r *Router) CooldownUntil(provider, model string) time.Time {
-	scope := ""
-	if spec, ok := r.registry.Providers[provider]; ok {
-		scope = spec.CooldownScope
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.cooldowns[cooldownKey(provider, model, scope)].until
 }
