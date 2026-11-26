@@ -56,11 +56,13 @@ type Guard interface{ Validate(string) error }
 
 Проверено на прототипе: интерфейс, объявленный в `internal`, реализуем снаружи, если все типы в его сигнатурах публичные. Для `Guard` (`Validate(string) error`) условие выполнено, поэтому `agent.PatternGuard` удовлетворяет `agentengine.Guard` без импорта.
 
-### D4. Проводные типы остаются в `agent`
+### D4. Проводные типы уезжают в `core`, в `agent` остаются алиасы
 
-`StartRequest`, `Session`, `Agent`, `Dependencies`, `LoopConfig` остаются в публичном `agent`. Движок не возвращает `agent.Session` — он возвращает `(id, conversationID string, events <-chan core.Event)`, а обёртка собирает `agent.Session`. Так публичный API не меняется и цикл не возникает.
+`StartRequest`, `Session` и `LoopConfig` объявляются в `core`, а в `agent` остаются алиасы (`type Session = core.Session` и т.п.). Так движок может возвращать и принимать их, не импортируя `agent`, а публичный API потребителей не меняется: литералы `agent.StartRequest{...}` и `agent.LoopConfig{...}` продолжают компилироваться, `go doc agentygo/agent` сохраняет прежние имена.
 
-Альтернатива — перенести эти типы в `core` — отвергнута: `Dependencies` ссылается на `tools.ToolProvider`, `store.*`, `llm.Client`, а те уже импортируют `core`; получился бы цикл `core ↔ tools`.
+Туда же переезжают публичные типы, которые используются движком и остаются частью контракта: `BudgetResource` с константами, `BudgetExhausted`, и сентинелы ошибок (`ErrSessionNotFound`, `ErrActiveSession` и остальные). Иначе движок либо не смог бы их вернуть, либо пришлось бы транслировать ошибки в обёртке — и `errors.Is` у потребителей сломался бы. `ErrConversationOwned` остаётся алиасом `store.ErrConversationOwned` в `agent`: `core` не может сослаться на `store`, не создав цикл.
+
+`Dependencies` остаётся в `agent`: она ссылается на `tools.ToolProvider`, `store.*`, `llm.Client`, а те уже импортируют `core`. Движок объявляет зеркальный `Deps` (11 полей) и получает его поэлементным отображением в `NewService`.
 
 ### D5. Дверь переезжает целиком
 
