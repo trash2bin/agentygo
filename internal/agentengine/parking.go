@@ -1,6 +1,6 @@
 // Парковка сессии на интерактивном туле: состояние фиксируется в store,
 // горутина loop завершается, shell с каналом событий и мьютексом остаётся.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 // afterParkPublish это тестовый шов сразу после публикации паузы; в бою не установлен.
 var afterParkPublish atomic.Pointer[func(*runtimeSession)]
 
-func (s *Service) park(session *runtimeSession) error {
+func (s *Engine) park(session *runtimeSession) error {
 	// сторож снимается до проверки контекста: его отмена уже после публикации
 	// паузы оставила бы в store ожидание с отменённым контекстом
 	session.stopGuard()
@@ -54,7 +54,7 @@ func (s *Service) park(session *runtimeSession) error {
 
 // abortPark снимает несостоявшуюся паузу и будит входы: они увидят живую сессию,
 // которая сейчас завершится ошибкой фиксации.
-func (s *Service) abortPark(session *runtimeSession, publication chan struct{}) {
+func (s *Engine) abortPark(session *runtimeSession, publication chan struct{}) {
 	session.mu.Lock()
 	session.state.ExpiresAtUnixMillis = 0
 	session.mu.Unlock()
@@ -65,7 +65,7 @@ func (s *Service) abortPark(session *runtimeSession, publication chan struct{}) 
 }
 
 // dropHistory освобождает историю из памяти: на паузе её хранит store.
-func (s *Service) dropHistory(session *runtimeSession) {
+func (s *Engine) dropHistory(session *runtimeSession) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.history = nil
@@ -92,7 +92,7 @@ func (session *runtimeSession) expiryReached() bool {
 
 // settleParked переводит запаркованную сессию в терминальный для неё статус:
 // истёкшая и замещённая больше не возобновляются, ожидаемый ввод сбрасывается.
-func (s *Service) settleParked(session *runtimeSession, status core.SessionStatus) {
+func (s *Engine) settleParked(session *runtimeSession, status core.SessionStatus) {
 	event, ok := terminalEvent(status)
 	if !ok {
 		s.deps.Logger.Error("unknown parked outcome", "session_id", session.id, "status", status)
@@ -148,7 +148,7 @@ func parkedEventKind(status core.SessionStatus) core.EventKind {
 	}
 }
 
-func (s *Service) closeEvents(session *runtimeSession) {
+func (s *Engine) closeEvents(session *runtimeSession) {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 	if session.eventsClosed {

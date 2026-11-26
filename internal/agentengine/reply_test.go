@@ -1,5 +1,5 @@
 // Ответ на вопрос опросника: проверка идентификаторов вопросов и вариантов.
-package agent
+package agentengine
 
 import (
 	"testing"

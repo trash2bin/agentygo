@@ -26,7 +26,7 @@ linters:
         linters:
           - funlen
         text: "Function 'Stream'"
-      - path: agent/loop\.go
+      - path: internal/agentengine/loop\.go
         linters:
           - funlen
         text: "Function 'runLoop'"

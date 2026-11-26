@@ -1,6 +1,6 @@
 // Возобновление паузы: захват состояния одним ответом, продолжение турна
 // с полной историей и терминальное состояние при конкуренции Reply и Stop.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -51,7 +51,7 @@ func (c *resumeClient) Stream(ctx context.Context, request llm.Request, _ func(l
 // parkedResuming поднимает сессию, ответ на паузу которой уже принят,
 // а loop висит на втором запросе к модели: дальше любые решения теста
 // принимаются уже над идущим loop, а не над паузой.
-func parkedResuming(t *testing.T, client *resumeClient, storage *store.Memory) (*Service, Session) {
+func parkedResuming(t *testing.T, client *resumeClient, storage *store.Memory) (*Engine, Session) {
 	t.Helper()
 	service := newStoreService(t, storage, client)
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-contract-resume", Text: "find a laptop"})

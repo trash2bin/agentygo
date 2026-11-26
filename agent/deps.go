@@ -1,0 +1,54 @@
+package agent
+
+import (
+	"log/slog"
+
+	"agentygo/core"
+	"agentygo/llm"
+	"agentygo/meter"
+	"agentygo/store"
+	"agentygo/tools"
+)
+
+// Публичные типы и ошибки, которые делят контракт и движок, объявлены в core;
+// здесь остаются имена, на которые опираются потребители.
+type (
+	LoopConfig      = core.LoopConfig
+	BudgetResource  = core.BudgetResource
+	BudgetExhausted = core.BudgetExhausted
+)
+
+const (
+	ResourceTurns     = core.ResourceTurns
+	ResourceToolCalls = core.ResourceToolCalls
+	ResourceCost      = core.ResourceCost
+	ResourceDuration  = core.ResourceDuration
+)
+
+var (
+	ErrActiveSession         = core.ErrActiveSession
+	ErrSessionNotFound       = core.ErrSessionNotFound
+	ErrSessionNotWaiting     = core.ErrSessionNotWaiting
+	ErrReplyAlreadySubmitted = core.ErrReplyAlreadySubmitted
+	ErrSessionDetached       = core.ErrSessionDetached
+	ErrSessionOwned          = core.ErrSessionOwned
+	ErrSessionFinished       = core.ErrSessionFinished
+	ErrSessionExpired        = core.ErrSessionExpired
+	ErrConversationNotFound  = core.ErrConversationNotFound
+	ErrConversationOwned     = store.ErrConversationOwned
+	ErrAdmissionFull         = core.ErrAdmissionFull
+)
+
+type Dependencies struct {
+	LLM           llm.Client
+	ToolProvider  tools.ToolProvider
+	Sessions      store.SessionStore
+	Plans         store.PlanResolver
+	SessionSink   store.SessionSink
+	UsageSink     store.UsageSink
+	Conversations store.ConversationStore
+	Guard         InputGuard
+	Meter         meter.Meter
+	Logger        *slog.Logger
+	Loop          LoopConfig
+}

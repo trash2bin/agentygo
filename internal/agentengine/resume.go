@@ -1,6 +1,6 @@
 // Возобновление запаркованной сессии: захват ожидания, закрытие висящего
 // tool_call и продолжение loop с сохранённых счётчиков в новой горутине.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 // captureParked забирает запаркованную сессию в работу под мьютексом: вход,
 // заставший фиксацию паузы, сначала ждёт её публикации.
-func (s *Service) captureParked(session *runtimeSession) error {
+func (s *Engine) captureParked(session *runtimeSession) error {
 	session.awaitPublication()
 	if !s.tryTransition(session, evCapture) {
 		if session.answerTaken() {
@@ -33,7 +33,7 @@ func (s *Service) captureParked(session *runtimeSession) error {
 // replyDetached это Reply на сессию без живого канала (рестарт процесса или иной инстанс).
 // Срок жизни проверяется по сохранённому состоянию, поэтому пауза не висит вечно:
 // отмена и истечение фиксируют терминальный статус, живая пауза даёт ErrSessionDetached.
-func (s *Service) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
+func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
 		if reply.Cancel && errors.Is(err, ErrSessionDetached) {
@@ -47,7 +47,7 @@ func (s *Service) replyDetached(ctx context.Context, sessionID string, reply cor
 
 // detachedState читает состояние паузы, за которой нет runtime: единственный
 // источник срока жизни в этом случае это store.
-func (s *Service) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
+func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
 	if err != nil {
 		return core.SessionState{}, ErrSessionNotFound
@@ -68,7 +68,7 @@ func (s *Service) detachedState(ctx context.Context, sessionID string) (core.Ses
 
 // settleDetached фиксирует терминальный статус сессии, к которой не подключён фронт:
 // исполнителя нет, поэтому переход проверяется по сохранённому статусу.
-func (s *Service) settleDetached(state core.SessionState, status core.SessionStatus) {
+func (s *Engine) settleDetached(state core.SessionState, status core.SessionStatus) {
 	event, ok := terminalEvent(status)
 	if !ok {
 		s.deps.Logger.Error("unknown detached outcome", "session_id", state.ID, "status", status)
@@ -85,7 +85,7 @@ func (s *Service) settleDetached(state core.SessionState, status core.SessionSta
 	}
 }
 
-func (s *Service) resume(session *runtimeSession, reply core.Reply) {
+func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 	// паузу мог снять другой инстанс: терминальный статус в store — уже не пауза,
 	// и оживлять его нельзя, поэтому проверка идёт до захвата исполнителя
 	state, stateErr := s.deps.Sessions.LoadState(session.ctx, session.id)
@@ -143,7 +143,7 @@ func validatePause(state core.SessionState, history []core.Message) error {
 // abandonStalePark закрывает рантайм сессии, чью паузу снял другой инстанс: в store
 // уже лежит исход, поэтому второй раз он не пишется, а сессия отпускает слот чтобы не
 // держать пользователя занятым.
-func (s *Service) abandonStalePark(session *runtimeSession, state core.SessionState) {
+func (s *Engine) abandonStalePark(session *runtimeSession, state core.SessionState) {
 	s.deps.Logger.Info("parked session was settled elsewhere", "session_id", session.id, "status", state.Status)
 	session.clearPending()
 	if event, ok := terminalEvent(state.Status); ok {
@@ -157,7 +157,7 @@ func (s *Service) abandonStalePark(session *runtimeSession, state core.SessionSt
 
 // adopt переносит сохранённое состояние в runtime-сессию: счётчики продолжаются,
 // а не начинаются с начала.
-func (s *Service) adopt(session *runtimeSession, state core.SessionState, history []core.Message) {
+func (s *Engine) adopt(session *runtimeSession, state core.SessionState, history []core.Message) {
 	session.mu.Lock()
 	state.PendingInput = nil
 	state.PendingCallID = ""
@@ -174,7 +174,7 @@ func (s *Service) adopt(session *runtimeSession, state core.SessionState, histor
 
 // closePendingInput закрывает висящий вызов парным результатом: ответами либо
 // отказом; свободный текст пользователя уходит отдельным сообщением.
-func (s *Service) closePendingInput(session *runtimeSession, state core.SessionState, reply core.Reply) error {
+func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionState, reply core.Reply) error {
 	if state.PendingInput == nil || state.PendingCallID == "" {
 		return nil
 	}
@@ -200,7 +200,7 @@ func (s *Service) closePendingInput(session *runtimeSession, state core.SessionS
 // stopParked единственная точка отмены: пауза забирается тем же атомарным
 // захватом, что и возобновление. Проигранный захват означает, что паузу уже взял
 // в работу loop, поэтому отмена идёт в его контекст, а не в пустоту.
-func (s *Service) stopParked(session *runtimeSession) {
+func (s *Engine) stopParked(session *runtimeSession) {
 	session.awaitPublication()
 	if s.tryTransition(session, evCapture) {
 		// отмена не исполняет loop: достаточно счётчиков, история не читается

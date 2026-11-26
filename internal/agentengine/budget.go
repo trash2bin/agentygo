@@ -1,40 +1,12 @@
-package agent
+package agentengine
 
 import (
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
 	"agentygo/core"
 )
-
-// BudgetResource идёт в причину завершения сессии, поэтому это часть контракта.
-type BudgetResource string
-
-const (
-	ResourceTurns     BudgetResource = "turns"
-	ResourceToolCalls BudgetResource = "tool_calls"
-	ResourceCost      BudgetResource = "cost"
-	ResourceDuration  BudgetResource = "duration"
-)
-
-// BudgetExhausted это контролируемое исчерпание ресурса: сессия финализируется с причиной, а не как сбой.
-type BudgetExhausted struct {
-	Resource BudgetResource
-}
-
-func (e *BudgetExhausted) Error() string {
-	switch e.Resource {
-	case ResourceCost:
-		return "session cost budget exhausted"
-	case ResourceDuration:
-		return "session duration budget exhausted"
-	case ResourceToolCalls:
-		return "session tool calls budget exhausted"
-	}
-	return fmt.Sprintf("session %s budget exhausted", e.Resource)
-}
 
 // sessionBudget ведёт расход сессии: списание и проверка ресурсов в одной точке, loop читает только вердикт.
 // Счётчики меняет только горутина loop, активное время считается под session.mu.
@@ -179,7 +151,7 @@ func budgetWatchInterval(limit time.Duration) time.Duration {
 	return interval
 }
 
-func (s *Service) startBudgetGuard(session *runtimeSession) {
+func (s *Engine) startBudgetGuard(session *runtimeSession) {
 	session.mu.Lock()
 	limit := session.budget.durationLimit()
 	guard := &budgetGuard{stop: make(chan struct{})}
@@ -193,7 +165,7 @@ func (s *Service) startBudgetGuard(session *runtimeSession) {
 	go s.watchBudget(session, guard, limit)
 }
 
-func (s *Service) watchBudget(session *runtimeSession, guard *budgetGuard, limit time.Duration) {
+func (s *Engine) watchBudget(session *runtimeSession, guard *budgetGuard, limit time.Duration) {
 	ticker := time.NewTicker(budgetWatchInterval(limit))
 	defer ticker.Stop()
 	for {

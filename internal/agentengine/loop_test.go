@@ -1,6 +1,6 @@
 // Турн loop: отбрасывание недоставленных событий, учёт usage, лимиты и запасные турны,
 // финализация и форма истории для провайдера.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -21,7 +21,7 @@ import (
 	"agentygo/store"
 )
 
-func droppedEvents(t *testing.T, service *Service) float64 {
+func droppedEvents(t *testing.T, service *Engine) float64 {
 	t.Helper()
 	metrics, ok := service.deps.Meter.(*meter.Memory)
 	if !ok {
@@ -162,7 +162,7 @@ func (c *usageScriptClient) Stream(_ context.Context, _ llm.Request, emit func(l
 	return response, nil
 }
 
-func newUsageTotalsService(t *testing.T, client llm.Client, storage *store.Memory) *Service {
+func newUsageTotalsService(t *testing.T, client llm.Client, storage *store.Memory) *Engine {
 	t.Helper()
 	registry, err := llm.DecodeRegistry(strings.NewReader(usageTotalsRegistry))
 	if err != nil {

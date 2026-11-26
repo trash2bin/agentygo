@@ -1,5 +1,5 @@
 // Отмена турна: результаты успевших вызовов остаются в истории диалога.
-package agent
+package agentengine
 
 import (
 	"context"

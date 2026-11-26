@@ -1,5 +1,5 @@
 // Приём сессий: ёмкость прогонов, ожидание слота по контексту запроса, типы отказов и метрики.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -16,9 +16,9 @@ import (
 )
 
 // занятость это число занятых слотов приёма
-func occupied(service *Service) int { return len(service.admission) }
+func occupied(service *Engine) int { return len(service.admission) }
 
-func testMetrics(t *testing.T, service *Service) *meter.Memory {
+func testMetrics(t *testing.T, service *Engine) *meter.Memory {
 	t.Helper()
 	metrics, ok := service.deps.Meter.(*meter.Memory)
 	if !ok {
@@ -53,7 +53,7 @@ func (c *parkOrBlockClient) Stream(ctx context.Context, request llm.Request, _ f
 	return llm.Response{Message: askUserCall("ask-1")}, nil
 }
 
-func oneSlotService(t *testing.T, model llm.Client, storage testStore) *Service {
+func oneSlotService(t *testing.T, model llm.Client, storage testStore) *Engine {
 	t.Helper()
 	return newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{
 		ExtraTurns: 2, MaxToolParallelism: 2, MaxConcurrentSessions: 1,
@@ -417,11 +417,8 @@ func (panicPlans) ResolveBudget(context.Context, string) (core.Budget, error) {
 // Паника в подготовке после выделения слота обязана отпустить его так же, как отказ.
 func TestPanicDuringStartReleasesAdmissionSlot(t *testing.T) {
 	storage := testMemoryStore()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
+	guard := passGuard{}
+	service, err := New(Deps{
 		LLM: &blockingClient{started: make(chan struct{})}, ToolProvider: &fakeProvider{},
 		Sessions: storage, Plans: panicPlans{storage}, Conversations: storage,
 		SessionSink: storage, UsageSink: storage,

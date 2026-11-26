@@ -1,4 +1,4 @@
-package agent
+package agentengine
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"agentygo/store"
 )
 
-func (s *Service) run(session *runtimeSession, systemPrompt, initialText string) {
+func (s *Engine) run(session *runtimeSession, systemPrompt, initialText string) {
 	s.execute(session, func() error {
 		if err := s.appendSystemPrompt(session, systemPrompt); err != nil {
 			return err
@@ -47,7 +47,7 @@ func (session *runtimeSession) finalAnswer() string {
 
 // execute общая обёртка работы loop для старта и возобновления: паника и ошибка
 // финализируют сессию, парковка не финализирует.
-func (s *Service) execute(session *runtimeSession, body func() error) {
+func (s *Engine) execute(session *runtimeSession, body func() error) {
 	status := core.StatusFailed
 	var runErr error
 	defer func() {
@@ -94,7 +94,7 @@ func sessionCancelled(session *runtimeSession, runErr error) bool {
 	return cause != nil && errors.Is(runErr, cause)
 }
 
-func (s *Service) runLoop(session *runtimeSession) (string, error) {
+func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 	for {
 		if err := session.ctx.Err(); err != nil {
 			return "", err
@@ -233,7 +233,7 @@ func (s *Service) runLoop(session *runtimeSession) (string, error) {
 // висящий вызов, который закроется при возобновлении. Вызов не донёс собственный
 // исход, если его прервала отмена сессии: такой вызов получает текст об отмене, а
 // сама запись идёт на отвязанном контексте — исход уже произошёл, отмена его не стирает.
-func (s *Service) appendToolResults(session *runtimeSession, results []core.ToolResult, skip int) error {
+func (s *Engine) appendToolResults(session *runtimeSession, results []core.ToolResult, skip int) error {
 	cancelled := session.ctx.Err()
 	parts := make([]core.Part, 0, len(results))
 	for i := range results {
@@ -258,7 +258,7 @@ func (s *Service) appendToolResults(session *runtimeSession, results []core.Tool
 
 // executeToolCalls выполняет неинтерактивные вызовы турна: недоступный фронт
 // обрывает турн до запуска оставшихся вызовов.
-func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCall) ([]core.ToolResult, error) {
+func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall) ([]core.ToolResult, error) {
 	results := make([]core.ToolResult, len(calls))
 	eligible := make([]core.ToolCall, 0, len(calls))
 	indices := make([]int, 0, len(calls))
@@ -325,19 +325,19 @@ func (s *Service) executeToolCalls(session *runtimeSession, calls []core.ToolCal
 	return results, hookErr
 }
 
-func (s *Service) appendMessage(session *runtimeSession, message core.Message) error {
+func (s *Engine) appendMessage(session *runtimeSession, message core.Message) error {
 	return s.appendMessageCtx(session.ctx, session, message)
 }
 
 // appendMessageDetached дописывает сообщение по отвязанному контексту: отмена
 // сессии не отменяет уже произошедший исход.
-func (s *Service) appendMessageDetached(session *runtimeSession, message core.Message) error {
+func (s *Engine) appendMessageDetached(session *runtimeSession, message core.Message) error {
 	ctx, cancel := s.detachedContext()
 	defer cancel()
 	return s.appendMessageCtx(ctx, session, message)
 }
 
-func (s *Service) appendMessageCtx(ctx context.Context, session *runtimeSession, message core.Message) error {
+func (s *Engine) appendMessageCtx(ctx context.Context, session *runtimeSession, message core.Message) error {
 	// кривые аргументы модели не должны отравлять историю: невалидный JSON ломает marshal следующих запросов к провайдеру.
 	for i := range message.Parts {
 		call := message.Parts[i].ToolCall
@@ -356,7 +356,7 @@ func (s *Service) appendMessageCtx(ctx context.Context, session *runtimeSession,
 }
 
 // stateSnapshot: состояние с обновлёнными счётчиками под session.mu.
-func (s *Service) stateSnapshot(session *runtimeSession) core.SessionState {
+func (s *Engine) stateSnapshot(session *runtimeSession) core.SessionState {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.state.UpdatedAtUnix = time.Now().Unix()
@@ -373,7 +373,7 @@ var errEventStreamClosed = errors.New("session event stream is closed")
 
 // emit держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
 // Недоставка не ошибка: работа сессии не зависит от того, читает ли фронт.
-func (s *Service) emit(session *runtimeSession, event core.Event) error {
+func (s *Engine) emit(session *runtimeSession, event core.Event) error {
 	event.SessionID = session.id
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
@@ -399,7 +399,7 @@ func (s *Service) emit(session *runtimeSession, event core.Event) error {
 
 // dropUnlessRead короткий путь для уже вставшего фронта: без ожидания таймаута
 // на каждом событии.
-func (s *Service) dropUnlessRead(session *runtimeSession, event core.Event) error {
+func (s *Engine) dropUnlessRead(session *runtimeSession, event core.Event) error {
 	if err := session.ctx.Err(); err != nil {
 		return err
 	}
@@ -414,12 +414,12 @@ func (s *Service) dropUnlessRead(session *runtimeSession, event core.Event) erro
 
 // dropEvent единственная точка записи метрики events_dropped: ненулевое значение
 // в проде означает баг транспорта, а не норму (релей читает канал всегда).
-func (s *Service) dropEvent(session *runtimeSession, event core.Event) {
+func (s *Engine) dropEvent(session *runtimeSession, event core.Event) {
 	s.deps.Meter.Add("events_dropped", 1)
 	s.deps.Logger.Warn("session event dropped: front is not reading", "session_id", session.id, "kind", event.Kind)
 }
 
-func (s *Service) finalize(session *runtimeSession, status core.SessionStatus, runErr error) {
+func (s *Engine) finalize(session *runtimeSession, status core.SessionStatus, runErr error) {
 	session.finalize.Do(func() {
 		session.stopGuard()
 		result := core.SessionResult{
@@ -489,7 +489,7 @@ func failureCause(status core.SessionStatus, runErr error) string {
 	return runErr.Error()
 }
 
-func (s *Service) sendTerminal(session *runtimeSession, event core.Event) bool {
+func (s *Engine) sendTerminal(session *runtimeSession, event core.Event) bool {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 	if session.eventsClosed {
@@ -543,7 +543,7 @@ func cloneHistory(messages []core.Message) []core.Message {
 // appendSystemPrompt пишет системный промпт фронта до первого сообщения пользователя.
 // История только растёт, поэтому совпадающий с последним записанным промпт не дублируется,
 // а отличающийся дописывается как новое системное сообщение.
-func (s *Service) appendSystemPrompt(session *runtimeSession, prompt string) error {
+func (s *Engine) appendSystemPrompt(session *runtimeSession, prompt string) error {
 	if prompt == "" || session.lastSystemPrompt() == prompt {
 		return nil
 	}

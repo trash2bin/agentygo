@@ -6,23 +6,12 @@ import (
 	"agentygo/core"
 )
 
-type StartRequest struct {
-	FrontID string `json:"front_id"`
-	UserID  string `json:"user_id"`
-	// ConversationID продолжает существующую историю; пустое значение создаёт диалог.
-	ConversationID string `json:"conversation_id,omitempty"`
-	// SystemPrompt открывает диалог системным сообщением; пустая строка — сообщения нет.
-	// Содержимое не проверяется guard-ом: это не пользовательский ввод.
-	SystemPrompt string   `json:"system_prompt,omitempty"`
-	Text         string   `json:"text"`
-	Sources      []string `json:"sources"`
-}
-
-type Session struct {
-	ID             string            `json:"id"`
-	ConversationID string            `json:"conversation_id"`
-	Events         <-chan core.Event `json:"-"`
-}
+// StartRequest и Session объявлены в core: их делят контракт и движок сессии.
+// Алиасы сохраняют привычные имена для потребителей.
+type (
+	StartRequest = core.StartRequest
+	Session      = core.Session
+)
 
 type Agent interface {
 	RegisterFront(id string) error

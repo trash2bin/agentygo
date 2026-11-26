@@ -1,6 +1,6 @@
 // Тесты двери переходов: таблица, нелегальный переход, счётчик, окно публикации
 // паузы, ячейка ошибки приложения в результате и единственность точки записи статуса.
-package agent
+package agentengine
 
 import (
 	"bytes"
@@ -25,8 +25,8 @@ func historyHasText(messages []core.Message, text string) bool {
 	return strings.Contains(historyText(messages), text)
 }
 
-func doorService() *Service {
-	return &Service{deps: Dependencies{Meter: meter.NewMemory(), Logger: slog.Default()}}
+func doorService() *Engine {
+	return &Engine{deps: Deps{Meter: meter.NewMemory(), Logger: slog.Default()}}
 }
 
 func TestTransitionTable(t *testing.T) {
@@ -83,7 +83,7 @@ func TestDoorRejectsIllegalTransition(t *testing.T) {
 
 func TestDoorCountsTransitionAndSetsStatus(t *testing.T) {
 	memory := meter.NewMemory()
-	service := &Service{deps: Dependencies{Meter: memory, Logger: slog.Default()}}
+	service := &Engine{deps: Deps{Meter: memory, Logger: slog.Default()}}
 	session := &runtimeSession{id: "s-counted"}
 	if err := service.transition(session, evStart); err != nil {
 		t.Fatalf("start: %v", err)
@@ -119,7 +119,7 @@ func (g *pauseGate) CommitTurn(ctx context.Context, state core.SessionState, mes
 	return g.testStore.CommitTurn(ctx, state, messages)
 }
 
-func gatedParking(t *testing.T, model llm.Client, failErr error) (*Service, *pauseGate, Session, *store.Memory) {
+func gatedParking(t *testing.T, model llm.Client, failErr error) (*Engine, *pauseGate, Session, *store.Memory) {
 	t.Helper()
 	storage := testMemoryStore()
 	gate := &pauseGate{testStore: storage, failErr: failErr, entered: make(chan struct{}), release: make(chan struct{})}
@@ -544,7 +544,7 @@ func TestFinalTextSurvivesFastResume(t *testing.T) {
 
 // Захват паузы атомарен: ровно один претендент получает её в работу.
 func TestCaptureGivesPauseToOneCaller(t *testing.T) {
-	service := &Service{deps: Dependencies{Meter: meter.Noop{}, Logger: slog.Default()}}
+	service := &Engine{deps: Deps{Meter: meter.Noop{}, Logger: slog.Default()}}
 	session := &runtimeSession{events: make(chan core.Event, 1), phase: phasePaused}
 	if !service.tryTransition(session, evCapture) {
 		t.Fatal("first capture did not take the pause")

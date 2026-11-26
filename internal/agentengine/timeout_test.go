@@ -1,5 +1,5 @@
 // Таймаут исполнения внешнего тула: результат-ошибка для модели, сессия продолжает работу.
-package agent
+package agentengine
 
 import (
 	"context"

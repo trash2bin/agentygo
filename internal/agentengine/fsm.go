@@ -1,6 +1,6 @@
 // Машина состояний жизненного цикла сессии: таблица переходов и единственная
 // дверь смены фазы. Статус сессии вне этого файла не пишется.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -150,7 +150,7 @@ var errIllegalTransition = errors.New("illegal session transition")
 // transition: под session.mu сверка с таблицей и подмена состояния. Запись,
 // события и пробуждение входов делает вызывающий после возврата, под локом их
 // держать нельзя.
-func (s *Service) transition(session *runtimeSession, event sessionEvent) error {
+func (s *Engine) transition(session *runtimeSession, event sessionEvent) error {
 	from, next, ok := session.swapPhase(event)
 	if !ok {
 		s.deps.Logger.Error("illegal session transition",
@@ -163,7 +163,7 @@ func (s *Service) transition(session *runtimeSession, event sessionEvent) error 
 
 // tryTransition: нелегальность ожидаема (захват уже занятой паузы), поэтому отказ
 // без ошибки и лога.
-func (s *Service) tryTransition(session *runtimeSession, event sessionEvent) bool {
+func (s *Engine) tryTransition(session *runtimeSession, event sessionEvent) bool {
 	from, next, ok := session.swapPhase(event)
 	if ok {
 		s.countTransition(from, next.to)
@@ -209,7 +209,7 @@ func (session *runtimeSession) answerTaken() bool {
 }
 
 // countTransition не может заблокировать переход: доставка метрики не наша.
-func (s *Service) countTransition(from sessionPhase, to sessionPhase) {
+func (s *Engine) countTransition(from sessionPhase, to sessionPhase) {
 	s.deps.Meter.AddLabels("session_transition", 1,
 		meter.Label{Key: "from", Value: from.String()},
 		meter.Label{Key: "to", Value: to.String()})
@@ -236,7 +236,7 @@ func phaseOfStatus(status core.SessionStatus) sessionPhase {
 
 // persistDetached: контекст отвязан от сессии, чтобы отмена не оборвала запись
 // уже случившегося исхода.
-func (s *Service) persistDetached(session *runtimeSession) error {
+func (s *Engine) persistDetached(session *runtimeSession) error {
 	state := s.stateSnapshot(session)
 	ctx, cancel := s.detachedContext()
 	defer cancel()
@@ -245,7 +245,7 @@ func (s *Service) persistDetached(session *runtimeSession) error {
 
 // detachedContext: запись, фиксирующая уже произошедший исход. Контекст сессии её
 // не прерывает, а лимит не даёт зависшему store держать финализацию.
-func (s *Service) detachedContext() (context.Context, context.CancelFunc) {
+func (s *Engine) detachedContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(
 		context.Background(), time.Duration(s.deps.Loop.StateWriteTimeoutMillis)*time.Millisecond)
 }

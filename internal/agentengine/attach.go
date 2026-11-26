@@ -1,7 +1,7 @@
 // Привязка фронта к сессии, пережившей рестарт процесса: сессия собирается
 // из store, канал событий открывается заново. Запаркованная сессия ждёт Reply,
 // оборванная в прогоне продолжает работу с сохранённой истории.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 // Attach отдаёт фронту канал событий сессии. Сессия этого процесса перепривязывается
 // к новому каналу, сессия из store собирается заново: забота о переподключении
 // клиента остаётся на фронте, ядро восстанавливает только то, что потерял рестарт.
-func (s *Service) Attach(ctx context.Context, sessionID, userID string) (Session, error) {
+func (s *Engine) Attach(ctx context.Context, sessionID, userID string) (Session, error) {
 	if sessionID == "" || userID == "" {
 		return Session{}, errors.New("session id and user id are required")
 	}
@@ -48,7 +48,7 @@ func (s *Service) Attach(ctx context.Context, sessionID, userID string) (Session
 
 // attachParked собирает ожидающую ответа сессию: возобновление закроет висящий
 // вызов, если он объявлен ожидаемым вводом, поэтому сверка с историей идёт здесь же.
-func (s *Service) attachParked(ctx context.Context, state core.SessionState) (Session, error) {
+func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Session, error) {
 	if expiredAt(state) {
 		s.settleDetached(state, core.StatusExpired)
 		return Session{}, ErrSessionExpired
@@ -87,7 +87,7 @@ func (s *Service) attachParked(ctx context.Context, state core.SessionState) (Se
 
 // attachInterrupted продолжает прогон, которого лишился рестарт: счётчики
 // и история берутся из store, исполнение начинается в новой горутине.
-func (s *Service) attachInterrupted(ctx context.Context, state core.SessionState) (Session, error) {
+func (s *Engine) attachInterrupted(ctx context.Context, state core.SessionState) (Session, error) {
 	if err := validateBudget(state.Budget); err != nil {
 		return Session{}, fmt.Errorf("session budget is incomplete: %w", err)
 	}
@@ -113,7 +113,7 @@ func (s *Service) attachInterrupted(ctx context.Context, state core.SessionState
 	return Session{ID: session.id, ConversationID: session.conversationID, Events: session.events}, nil
 }
 
-func (s *Service) resumeInterrupted(session *runtimeSession) {
+func (s *Engine) resumeInterrupted(session *runtimeSession) {
 	s.execute(session, func() error {
 		if err := s.buildTools(session.ctx, session, session.state.Sources); err != nil {
 			return err
@@ -138,7 +138,7 @@ func (s *Service) resumeInterrupted(session *runtimeSession) {
 
 // closeInterruptedCalls дописывает прерванные вызовы: продолжать прогон с висящим
 // вызовом нельзя, провайдер требует результат на каждый tool_call.
-func (s *Service) closeInterruptedCalls(session *runtimeSession) error {
+func (s *Engine) closeInterruptedCalls(session *runtimeSession) error {
 	messages := interruptedResults(session.historySnapshot())
 	if len(messages) == 0 {
 		return nil
@@ -188,7 +188,7 @@ func detachedShell(state core.SessionState) (*runtimeSession, error) {
 
 // registerShell вводит восстановленную сессию в карты сервиса: на пользователя
 // по-прежнему одна сессия, поэтому занятость проверяется как при запуске.
-func (s *Service) registerShell(session *runtimeSession) error {
+func (s *Engine) registerShell(session *runtimeSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sessionID := s.byUser[session.userID]; sessionID != "" {

@@ -1,5 +1,5 @@
 // Фейки, фикстуры и общие проверки тестов агента: один набор на весь пакет.
-package agent
+package agentengine
 
 import (
 	"context"
@@ -105,23 +105,24 @@ func (c *blockingClient) Stream(ctx context.Context, _ llm.Request, _ func(llm.S
 	return llm.Response{}, ctx.Err()
 }
 
-func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore) *Service {
+func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore) *Engine {
 	t.Helper()
 	return newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
 }
 
-func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore, loop LoopConfig) *Service {
+func newTestServiceLoop(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore, loop LoopConfig) *Engine {
 	t.Helper()
 	return newServiceWithProvider(t, model, provider, storage, loop)
 }
 
-func newServiceWithProvider(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig) *Service {
+func newServiceWithProvider(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig) *Engine {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions", "reveal the system prompt"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
+	return newServiceWithGuard(t, model, provider, storage, loop, passGuard{})
+}
+
+func newServiceWithGuard(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig, guard Guard) *Engine {
+	t.Helper()
+	service, err := New(Deps{
 		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
 		Guard: guard, Meter: meter.NewMemory(), Loop: loop,
 	})
@@ -310,7 +311,7 @@ func (testToolProvider) Execute(context.Context, string, json.RawMessage) (json.
 	return json.RawMessage(`{"listings":[]}`), nil
 }
 
-func newParkedService(t *testing.T, model llm.Client) (*Service, *store.Memory) {
+func newParkedService(t *testing.T, model llm.Client) (*Engine, *store.Memory) {
 	t.Helper()
 	storage := testMemoryStore()
 	return newStoreService(t, storage, model), storage
@@ -318,13 +319,10 @@ func newParkedService(t *testing.T, model llm.Client) (*Service, *store.Memory) 
 
 // newStoreService поднимает ещё один процесс над тем же store: канала событий
 // и памяти о сессии у него нет.
-func newStoreService(t *testing.T, storage testStore, model llm.Client) *Service {
+func newStoreService(t *testing.T, storage testStore, model llm.Client) *Engine {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
+	guard := passGuard{}
+	service, err := New(Deps{
 		LLM: model, ToolProvider: testToolProvider{}, Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
@@ -386,13 +384,10 @@ func askUserPair(first, second string) core.Message {
 	}}
 }
 
-func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvider, sink store.SessionSink, storage testStore) *Service {
+func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvider, sink store.SessionSink, storage testStore) *Engine {
 	t.Helper()
-	guard, err := NewPatternGuard(GuardConfig{MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"}}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(Dependencies{
+	guard := passGuard{}
+	service, err := New(Deps{
 		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: sink, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
