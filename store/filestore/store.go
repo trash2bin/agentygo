@@ -3,6 +3,7 @@
 package filestore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,9 +76,9 @@ func Open(cfg Config) (*Store, error) {
 	return storage, nil
 }
 
-// FailNextCommit заставляет следующую фиксацию вернуть ошибку, не тронув диск:
+// failNextCommit заставляет следующую фиксацию вернуть ошибку, не тронув диск:
 // так воспроизводятся «store упал между турнами» и «фиксация не применилась».
-func (s *Store) FailNextCommit() {
+func (s *Store) failNextCommit() {
 	s.failNext.Store(true)
 }
 
@@ -298,6 +299,35 @@ func (s *Store) AppendUsage(ctx context.Context, record store.UsageRecord) error
 	return s.appendJSONL(ctx, "usage.jsonl", record)
 }
 
+// читает журнал попыток. Журнал только дописывается, поэтому
+// недописанная последняя строка после падения процесса не портит остальные записи.
+func (s *Store) LoadUsage(ctx context.Context, sessionID string) ([]store.UsageRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(s.root, "usage.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	records := make([]store.UsageRecord, 0)
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var record store.UsageRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			continue
+		}
+		if record.SessionID == sessionID {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
 func (s *Store) AppendToolUsage(ctx context.Context, record store.ToolUsageRecord) error {
 	return s.appendJSONL(ctx, "tool_usage.jsonl", record)
 }
@@ -429,6 +459,8 @@ var (
 	_ store.SessionStore      = (*Store)(nil)
 	_ store.ConversationStore = (*Store)(nil)
 	_ store.PlanResolver      = (*Store)(nil)
+	_ store.SessionIndex      = (*Store)(nil)
 	_ store.UsageSink         = (*Store)(nil)
+	_ store.UsageReader       = (*Store)(nil)
 	_ store.SessionSink       = (*Store)(nil)
 )

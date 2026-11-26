@@ -130,7 +130,7 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 // закрывает ровно один висящий вызов, и он же объявлен ожидаемым вводом. Проверка
 // живёт в агенте, потому что store хранит статус и историю раздельно.
 func validatePause(state core.SessionState, history []core.Message) error {
-	open := core.OpenToolCalls(history)
+	open := OpenToolCalls(history)
 	if len(open) != 1 {
 		return fmt.Errorf("session state waits with %d open tool calls, want exactly the pending one", len(open))
 	}

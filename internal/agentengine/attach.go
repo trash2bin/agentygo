@@ -222,7 +222,7 @@ func (session *runtimeSession) rebindEvents() <-chan core.Event {
 
 // interruptedResults: по сообщению на каждый вызов без результата.
 func interruptedResults(history []core.Message) []core.Message {
-	dangling := core.DanglingCalls(history)
+	dangling := DanglingCalls(history)
 	closed := make([]core.Message, 0, len(dangling))
 	for _, call := range dangling {
 		closed = append(closed, core.Message{

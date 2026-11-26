@@ -108,7 +108,7 @@ func TestTurnCancelKeepsFinishedToolResults(t *testing.T) {
 	if got := results["c2"]; !strings.Contains(got.Error, "outcome is unknown") {
 		t.Fatalf("interrupted call error = %q, want the cancellation report to the model", got.Error)
 	}
-	if open := core.OpenToolCalls(historyOf(t, storage, session.ID)); len(open) != 0 {
+	if open := OpenToolCalls(historyOf(t, storage, session.ID)); len(open) != 0 {
 		t.Fatalf("history has dangling calls %v after cancellation, want every call closed once", open)
 	}
 }
@@ -139,7 +139,7 @@ func TestTurnCancelKeepsDanglingCallsWhenWriteFails(t *testing.T) {
 	if len(toolResultsByCall(history)) != 0 {
 		t.Fatalf("results written despite the failing store: %+v", history)
 	}
-	if open := core.OpenToolCalls(history); len(open) != 2 {
+	if open := OpenToolCalls(history); len(open) != 2 {
 		t.Fatalf("dangling calls = %v, want both calls left for the interrupted close", open)
 	}
 }

@@ -6,21 +6,6 @@ import (
 	"time"
 )
 
-func TestNewDefaultReturnsUsableCache(t *testing.T) {
-	cache, err := NewDefault()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if err := cache.Set(ctx, "k", []byte("v"), time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	value, ok, err := cache.Get(ctx, "k")
-	if err != nil || !ok || string(value) != "v" {
-		t.Fatalf("default cache = %q, %v, %v", value, ok, err)
-	}
-}
-
 func TestMemoryHonorsTTLAndEvictsLeastRecentlyUsed(t *testing.T) {
 	cache, err := NewMemory(2)
 	if err != nil {

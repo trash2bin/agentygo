@@ -948,11 +948,11 @@ func TestContinuationClosesInterruptedToolCall(t *testing.T) {
 		t.Fatalf("status = %q, want success", completed.Result.Status)
 	}
 	history := historyOf(t, storage, second.ID)
-	if open := core.OpenToolCalls(history); len(open) != 0 {
+	if open := OpenToolCalls(history); len(open) != 0 {
 		t.Fatalf("open tool calls in the conversation history: %v", open)
 	}
 	last := model.Requests[len(model.Requests)-1]
-	if dangling := core.DanglingCalls(last.Messages); len(dangling) != 0 {
+	if dangling := DanglingCalls(last.Messages); len(dangling) != 0 {
 		t.Fatalf("open tool calls in the provider request: %v", dangling)
 	}
 	superseded, err := storage.LoadState(context.Background(), first.ID)

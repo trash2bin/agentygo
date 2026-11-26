@@ -90,7 +90,7 @@ func TestFailedCommitKeepsPreviousVersion(t *testing.T) {
 	}
 	advanced := state
 	advanced.Turns = 2
-	storage.FailNextCommit()
+	storage.failNextCommit()
 	if err := storage.CommitTurn(context.Background(), advanced, []core.Message{userMessage("second")}); err == nil {
 		t.Fatal("commit marked as failing succeeded")
 	}
@@ -219,6 +219,43 @@ func TestUnknownSessionAndConversation(t *testing.T) {
 	}
 	if _, err := storage.LoadConversation(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("load unknown conversation = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUsageReaderFiltersBySessionAndSkipsTornLine(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	ctx := context.Background()
+	if records, err := storage.LoadUsage(ctx, "s1"); err != nil || len(records) != 0 {
+		t.Fatalf("usage before any record = %+v, %v", records, err)
+	}
+	for i, tokens := range []int64{10, 20} {
+		record := store.UsageRecord{SessionID: "s1", Usage: core.Usage{InputTokens: tokens}}
+		if i == 1 {
+			record.SessionID = "s2"
+		}
+		if err := storage.AppendUsage(ctx, record); err != nil {
+			t.Fatalf("append usage: %v", err)
+		}
+	}
+	file, err := os.OpenFile(filepath.Join(root, "usage.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	if _, err := file.WriteString(`{"session_id":"s1","usage":{"input_tokens":9`); err != nil {
+		t.Fatalf("append torn line: %v", err)
+	}
+	_ = file.Close()
+	records, err := storage.LoadUsage(ctx, "s1")
+	if err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	if len(records) != 1 || records[0].Usage.InputTokens != 10 {
+		t.Fatalf("usage of s1 = %+v, want the single complete record", records)
+	}
+	other, err := storage.LoadUsage(ctx, "s2")
+	if err != nil || len(other) != 1 || other[0].Usage.InputTokens != 20 {
+		t.Fatalf("usage of s2 = %+v, %v", other, err)
 	}
 }
 

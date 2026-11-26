@@ -58,20 +58,6 @@ func TestSessionStateValidateRejectsInconsistentState(t *testing.T) {
 	}
 }
 
-// Дубликат идентификатора вызова в истории: результат закрывает ровно один
-// вызов, и новый вызов с тем же id остаётся открытым.
-func TestDanglingCallsClosesOneCallPerResult(t *testing.T) {
-	history := []Message{
-		{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user"}}}},
-		{Role: RoleTool, Parts: []Part{{Kind: "tool_result", ToolResult: &ToolResult{CallID: "ask-1"}}}},
-		{Role: RoleAssistant, Parts: []Part{{Kind: "tool_call", ToolCall: &ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{}`)}}}},
-	}
-	open := OpenToolCalls(history)
-	if len(open) != 1 || open[0] != "ask-1" {
-		t.Fatalf("open calls = %v, want the second call with the reused id", open)
-	}
-}
-
 func TestSessionStateValidateRejectsIncompletePause(t *testing.T) {
 	tests := []struct {
 		name     string

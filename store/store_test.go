@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -165,6 +166,41 @@ func TestStateRoundTripKeepsResumeFields(t *testing.T) {
 	}
 	if again.ToolCounts["search_market"] != 3 || again.Sources[0] != "demo" {
 		t.Fatalf("stored state was mutated through the returned copy: %+v", again)
+	}
+}
+
+func TestMemoryReadsLatestSessionAndUsage(t *testing.T) {
+	storage := NewMemory(core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"})
+	ctx := context.Background()
+	first := resumeState()
+	first.UpdatedAtUnix = 10
+	second := resumeState()
+	second.ID = "s2"
+	second.UpdatedAtUnix = 20
+	for _, state := range []core.SessionState{first, second} {
+		if err := storage.CommitTurn(ctx, state, nil); err != nil {
+			t.Fatalf("commit state: %v", err)
+		}
+	}
+	latest, err := storage.LatestSession(ctx, "c1")
+	if err != nil || latest.ID != "s2" {
+		t.Fatalf("latest session = %+v, %v", latest, err)
+	}
+	if _, err := storage.LatestSession(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("latest of an unknown dialog = %v, want ErrNotFound", err)
+	}
+	for _, record := range []UsageRecord{
+		{SessionID: "s1", Usage: core.Usage{InputTokens: 3}},
+		{SessionID: "s2", Usage: core.Usage{InputTokens: 5}},
+		{SessionID: "s1", Usage: core.Usage{InputTokens: 7}},
+	} {
+		if err := storage.AppendUsage(ctx, record); err != nil {
+			t.Fatalf("append usage: %v", err)
+		}
+	}
+	records, err := storage.LoadUsage(ctx, "s1")
+	if err != nil || len(records) != 2 || records[0].Usage.InputTokens != 3 || records[1].Usage.InputTokens != 7 {
+		t.Fatalf("usage of s1 = %+v, %v", records, err)
 	}
 }
 

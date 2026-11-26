@@ -8,15 +8,9 @@ import (
 	"time"
 )
 
-const DefaultCapacity = 1024
-
 type Cache interface {
 	Get(context.Context, string) ([]byte, bool, error)
 	Set(context.Context, string, []byte, time.Duration) error
-}
-
-func NewDefault() (Cache, error) {
-	return NewMemory(DefaultCapacity)
 }
 
 type entry struct {

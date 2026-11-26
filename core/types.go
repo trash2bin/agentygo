@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 )
 
 type Role string
@@ -252,34 +251,4 @@ func (state SessionState) Validate() error {
 		return fmt.Errorf("session state waits with %d turns, want at least 1", state.Turns)
 	}
 	return nil
-}
-
-// DanglingCalls возвращает вызовы истории без парного результата: каждый
-// результат закрывает ровно один вызов с тем же идентификатором (FIFO),
-// поэтому дубликат id в истории не закрывает вызовы пачкой.
-func DanglingCalls(history []Message) []ToolCall {
-	var open []ToolCall
-	for _, message := range history {
-		for _, part := range message.Parts {
-			if part.ToolCall != nil {
-				open = append(open, *part.ToolCall)
-			}
-			if part.ToolResult != nil {
-				if index := slices.IndexFunc(open, func(call ToolCall) bool { return call.ID == part.ToolResult.CallID }); index >= 0 {
-					open = append(open[:index], open[index+1:]...)
-				}
-			}
-		}
-	}
-	return open
-}
-
-// OpenToolCalls возвращает идентификаторы висящих вызовов для проверок состояния.
-func OpenToolCalls(history []Message) []string {
-	dangling := DanglingCalls(history)
-	open := make([]string, 0, len(dangling))
-	for _, call := range dangling {
-		open = append(open, call.ID)
-	}
-	return open
 }

@@ -227,7 +227,7 @@ func TestToolCallLimitEndsSessionWithBudgetCause(t *testing.T) {
 	if len(model.Requests) != 1 {
 		t.Errorf("model calls = %d, want 1: the refused call ends the run", len(model.Requests))
 	}
-	if open := core.OpenToolCalls(historyOf(t, storage, session.ID)); len(open) != 0 {
+	if open := OpenToolCalls(historyOf(t, storage, session.ID)); len(open) != 0 {
 		t.Errorf("open tool calls after the budget stop: %v", open)
 	}
 }

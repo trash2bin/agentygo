@@ -311,7 +311,7 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 		t.Fatalf("parked state closes t-1 %d times, want exactly once: %+v", count, parkedHistory)
 	}
 	// запись паузы обязана быть готовой к возобновлению: открыт только ожидаемый вызов
-	if open := core.OpenToolCalls(parkedHistory); len(open) != 1 || open[0] != parked.PendingCallID {
+	if open := OpenToolCalls(parkedHistory); len(open) != 1 || open[0] != parked.PendingCallID {
 		t.Fatalf("parked history leaves open %v, want exactly the pending call %q: %+v", open, parked.PendingCallID, parkedHistory)
 	}
 

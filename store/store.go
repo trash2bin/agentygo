@@ -47,6 +47,12 @@ type UsageSink interface {
 	AppendToolUsage(context.Context, ToolUsageRecord) error
 }
 
+// отдаёт записи попыток одной сессии в порядке их появления.
+// Живой счётчик фронта читает их отсюда, не зная формата хранилища.
+type UsageReader interface {
+	LoadUsage(context.Context, string) ([]UsageRecord, error)
+}
+
 type SessionSink interface {
 	AppendSession(context.Context, SessionRecord) error
 }
@@ -58,6 +64,12 @@ type SessionStore interface {
 	CommitTurn(context.Context, core.SessionState, []core.Message) error
 	LoadState(context.Context, string) (core.SessionState, error)
 	LoadHistory(context.Context, string) ([]core.Message, error)
+}
+
+// находит последнюю сессию диалога: фронт привязывается к ней по
+// идентификатору диалога, который человек помнит лучше идентификатора сессии.
+type SessionIndex interface {
+	LatestSession(context.Context, string) (core.SessionState, error)
 }
 
 type PlanResolver interface {
@@ -203,6 +215,38 @@ func (m *Memory) LoadHistory(_ context.Context, conversationID string) ([]core.M
 	return cloneMessages(m.history[conversationID]), nil
 }
 
+func (m *Memory) LatestSession(_ context.Context, conversationID string) (core.SessionState, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var latest core.SessionState
+	found := false
+	for _, state := range m.states {
+		if state.ConversationID != conversationID {
+			continue
+		}
+		if found && state.UpdatedAtUnix <= latest.UpdatedAtUnix {
+			continue
+		}
+		latest, found = state, true
+	}
+	if !found {
+		return core.SessionState{}, ErrNotFound
+	}
+	return cloneState(latest), nil
+}
+
+func (m *Memory) LoadUsage(_ context.Context, sessionID string) ([]UsageRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	records := make([]UsageRecord, 0, len(m.usage))
+	for _, record := range m.usage {
+		if record.SessionID == sessionID {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
 func (m *Memory) AppendUsage(_ context.Context, record UsageRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -257,8 +301,10 @@ var ErrConversationOwned = errors.New("conversation belongs to another user")
 
 var (
 	_ UsageSink    = (*Memory)(nil)
+	_ UsageReader  = (*Memory)(nil)
 	_ SessionSink  = (*Memory)(nil)
 	_ SessionStore = (*Memory)(nil)
+	_ SessionIndex = (*Memory)(nil)
 	_ PlanResolver = (*Memory)(nil)
 )
 

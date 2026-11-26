@@ -18,10 +18,11 @@
 потребитель (harness, market-agent, курсач)
    │  видит только публичные пакеты
    ├── agent                          фасад сессии: Service + Dependencies
-   │      └── internal/agentengine    движок: FSM, loop, parking, budget, attach/resume
+   │      └── internal/agentengine    движок: FSM, loop, parking, budget, attach/resume,
+   │                                  сверка висящих вызовов истории
    │              └── internal/control    control-тулы (ask_user): аргументы, схемы, хендлеры
    ├── core                           значения протокола: Message, Part, Event, Session, Usage
-   ├── store                          интерфейсы хранилищ + Memory
+   ├── store                          интерфейсы записи и чтения + Memory
    │      └── store/filestore         файловая реализация для прода
    ├── llm                            Client, Request, Router, Registry
    │      ├── llm/openai              адаптер провайдера
@@ -48,11 +49,11 @@
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
 | `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf` | тулы потребителя |
-| `store` | интерфейсы хранилищ, `NewMemory`, `LoadDefaultBudget` | хранилища и их дефолт |
+| `store` | интерфейсы хранилищ, `UsageReader`, `SessionIndex`, `NewMemory`, `LoadDefaultBudget` | хранилища, чтение для фронта и их дефолт |
 | `store/filestore` | `Open(cfg)` | прод-хранилище на диске |
 | `meter` | `Meter`, `NewMemory`, `Noop` | метрики |
 | `prompts` | `WrapUp()` и тексты ошибок тулов | проза для модели |
-| `cache` | `NewDefault`, `Cache` | утилита, к механике агента не относится |
+| `cache` | `NewMemory`, `Cache` | утилита, к механике агента не относится |
 
 `agent` экспортирует алиасы `core` (`StartRequest`, `Session`, `LoopConfig`,
 `BudgetResource`, сентинелы), чтобы потребителю хватало одного импорта для сборки.
@@ -64,11 +65,12 @@
 |---|---|---|
 | `llm.Client` (один метод `Stream`) | `llm.Router`; `llm.ScriptedClient` для демо и тестов | да |
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
+| `store.UsageReader`, `store.SessionIndex` (только чтение для фронта) | те же реализации | нет для ядра, да для фронта с живым usage и `:attach` по диалогу |
 | `tools.ToolProvider` (Discover, Execute) | своего нет: `tools.Registry` — заготовка для потребителя | да |
 | `agent.InputGuard` (Validate) | `agent.NilGuard`, `agent.PatternGuard` | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |
 | `*slog.Logger` | `slog.Default()` | нет |
-| `cache.Cache` | `cache.Memory` (LRU, ёмкость 1024) | нет, ядро его не зовёт |
+| `cache.Cache` | `cache.NewMemory(capacity)` (LRU) | нет, ядро его не зовёт |
 
 `LoopConfig` — значение, а не интерфейс: ноль означает «взять умолчание».
 
@@ -76,6 +78,12 @@
 
 - `cache` не имеет потребителя внутри ядра: известный один — приложение market-agent.
   Либо публичная утилита с явной ролью, либо переезд к потребителю (возможно, в будущем).
+- `tools.Registry` совмещает публичную регистрацию тулов и методы только для движка
+  (`ExecuteAllWithHook`, rate limits, control-метки). Разделить их на `tools` и `internal` —
+  возможно, в будущем.
+- `llm.ErrRateLimited` различает состояние роутера, но `agent` не реэкспортирует его,
+  а в `core.Event` нет типизированной причины сбоя. Фронту, которому нужно реагировать
+  на лимиты без разбора прозы, потребуется изменение протокола — возможно, в будущем.
 - `llm.ScriptedClient` — тест-дабл в продакшн-пакете, публичен ради демо-режима приложений.
 - SDK OpenAI повторяет 429 собственными задержками (по умолчанию две попытки), поэтому на
   этом адаптере ретраи двухслойные: политика ядра и политика SDK. Решение
@@ -124,6 +132,10 @@ SHALL каждая зависимость сессии объявляться и
 #### Scenario: Потребитель подставляет своё хранилище
 - **WHEN** приложение передаёт собственную реализацию интерфейсов `store`
 - **THEN** ядро работает с ней и не обращается к файловой системе само
+
+#### Scenario: Фронт читает через те же интерфейсы
+- **WHEN** фронт показывает живой usage или ищет сессию по диалогу
+- **THEN** он вызывает `store.UsageReader` и `store.SessionIndex`, а не знает формат их хранения
 
 #### Scenario: Необязательные зависимости не переданы
 - **WHEN** `Meter` и `Logger` не заданы

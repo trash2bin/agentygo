@@ -280,10 +280,6 @@ func argsSnippet(raw json.RawMessage) string {
 	return fmt.Sprintf("%q", raw)
 }
 
-func (r *Registry) ExecuteAll(ctx context.Context, calls []core.ToolCall, parallelism int) []core.ToolResult {
-	return r.ExecuteAllWithHook(ctx, calls, parallelism, nil)
-}
-
 func (r *Registry) ExecuteAllWithHook(
 	ctx context.Context,
 	calls []core.ToolCall,
