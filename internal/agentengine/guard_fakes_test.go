@@ -6,7 +6,7 @@ import (
 )
 
 // Движку нужен только интерфейс Guard, поэтому тесты подставляют свои политики:
-// настоящая живёт в публичном пакете и проверяется там.
+// реализации правил живут в приложении и проверяются там.
 
 // passGuard принимает любой ввод.
 type passGuard struct{}
@@ -27,7 +27,7 @@ func (g limitGuard) Validate(input string) error {
 var errInputTooLarge = errors.New("input too large")
 
 // blockGuard отвергает ввод с любой из подстрок markers: проверяется проводка
-// ошибки политики через Reply, а не сами шаблоны — их проверяет публичный пакет.
+// ошибки политики через Start и Reply, а не сами шаблоны — их проверяет приложение.
 type blockGuard struct{ markers []string }
 
 func (g blockGuard) Validate(input string) error {

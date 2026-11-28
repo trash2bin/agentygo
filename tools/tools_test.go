@@ -414,3 +414,31 @@ func TestRejectedCallDoesNotSpendRateLimit(t *testing.T) {
 		t.Fatalf("handler calls = %d, want only the accepted one", calls.Load())
 	}
 }
+
+// Значения гейта приходят из конфигурации процесса и попадают в лимитер как есть:
+// умолчание ядра (5 вызов/с, всплеск 1) и явная настройка ведут себя по-разному.
+func TestRateLimitValuesReachTheLimiter(t *testing.T) {
+	registry := NewRegistry()
+	registerLookup(t, registry, nil)
+	if err := registry.SetRateLimit("lookup", 5, 1); err != nil {
+		t.Fatal(err)
+	}
+	limiter := registry.limiters["lookup"]
+	if got := float64(limiter.Limit()); got != 5 {
+		t.Fatalf("limiter rate = %v, want 5", got)
+	}
+	if got := limiter.Burst(); got != 1 {
+		t.Fatalf("limiter burst = %v, want 1", got)
+	}
+
+	if err := registry.SetRateLimit("lookup", 50, 20); err != nil {
+		t.Fatal(err)
+	}
+	limiter = registry.limiters["lookup"]
+	if got := float64(limiter.Limit()); got != 50 {
+		t.Fatalf("limiter rate = %v, want the configured 50", got)
+	}
+	if got := limiter.Burst(); got != 20 {
+		t.Fatalf("limiter burst = %v, want the configured 20", got)
+	}
+}

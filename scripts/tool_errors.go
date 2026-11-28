@@ -82,15 +82,9 @@ func runCase(index int, c toolCase) (caseLog, error) {
 		MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000,
 		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
 	})
-	guard, err := agent.NewPatternGuard(agent.GuardConfig{
-		MaxRunes: 10000, InjectionPatterns: []string{"ignore previous instructions"},
-	}, nil)
-	if err != nil {
-		return caseLog{}, err
-	}
 	service, err := agent.NewService(agent.Dependencies{
 		LLM: model, ToolProvider: emptyProvider{}, Sessions: storage, Plans: storage,
-		SessionSink: storage, UsageSink: storage, Guard: guard, Meter: meter.NewMemory(),
+		SessionSink: storage, UsageSink: storage, Guard: agent.NilGuard{}, Meter: meter.NewMemory(),
 		Loop: agent.LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
 	if err != nil {

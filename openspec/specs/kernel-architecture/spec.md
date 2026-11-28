@@ -44,7 +44,7 @@
 
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
-| `agent` | `NewService`, `Dependencies`, `Agent`, `PatternGuard`, `NilGuard` | единственная точка сборки сессии |
+| `agent` | `NewService`, `Dependencies`, `Agent`, `InputGuard`, `NilGuard` | единственная точка сборки сессии |
 | `core` | `Message`, `Part`, `Event`, `Session`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
@@ -67,7 +67,7 @@
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
 | `store.UsageReader`, `store.SessionIndex` (только чтение для фронта) | те же реализации | нет для ядра, да для фронта с живым usage и `:attach` по диалогу |
 | `tools.ToolProvider` (Discover, Execute) | своего нет: `tools.Registry` — заготовка для потребителя | да |
-| `agent.InputGuard` (Validate) | `agent.NilGuard`, `agent.PatternGuard` | да |
+| `agent.InputGuard` (Validate) | `agent.NilGuard` (проверок нет); правила проверки ввода — приложение | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |
 | `*slog.Logger` | `slog.Default()` | нет |
 | `cache.Cache` | `cache.NewMemory(capacity)` (LRU) | нет, ядро его не зовёт |
@@ -119,11 +119,17 @@ SHALL движок сессии и control-тулы находиться под 
 ### Requirement: Публичная поверхность следует за фактическим использованием
 SHALL публичными оставаться только те пакеты и имена, которые зовёт потребитель.
 Публичное имя без потребителя не добавляется «на будущее»; сжатие поверхности —
-обычное изменение, а не ломающее.
+обычное изменение, а не ломающее. Реализации политик, являющихся ответственностью
+приложения, в публичной поверхности ядра не живут: ядро отдаёт контракт и явное
+отключение.
 
 #### Scenario: Имя добавлено без потребителя
 - **WHEN** в публичный пакет добавляется экспортируемое имя, которое никто не зовёт
 - **THEN** изменение отклоняется на ревью
+
+#### Scenario: Реализация политики ушла потребителю
+- **WHEN** приложение собирает сервис и ищет реализацию правил проверки ввода в ядре
+- **THEN** такой реализации там нет, а приложение передаёт свою реализацию контракта или явное отключение
 
 ### Requirement: Зависимости сессии заменяемы через интерфейсы
 SHALL каждая зависимость сессии объявляться интерфейсом по месту использования, а

@@ -5,8 +5,11 @@ package core
 type LoopConfig struct {
 	ExtraTurns         int
 	MaxToolParallelism int
-	ToolRatePerSecond  float64
-	ToolRateBurst      int
+	// ToolRatePerSecond и ToolRateBurst — настройка процесса, а не контракт:
+	// без явных значений действует умолчание ядра 5 вызовов/с и всплеск 1.
+	// Гейт применяется к тулам провайдера в пределах одной сессии.
+	ToolRatePerSecond float64
+	ToolRateBurst     int
 	// EventSendTimeoutMillis ограничивает ожидание фронта при отправке события:
 	// по истечении событие отбрасывается, а нечитающий фронт не тормозит сессию.
 	EventSendTimeoutMillis int
