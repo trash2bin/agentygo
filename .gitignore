@@ -7,3 +7,6 @@ vendor-refs/
 .cache/
 cover.out
 .extracted/
+
+# артефакты запуска генераторов схем
+__pycache__/

@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="800" viewBox="0 0 920 800" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<rect width="920" height="800" fill="#ffffff"/>
+<text x="48" y="52" font-size="23" font-weight="700" fill="#111418">agentygo: package layers and the import boundary</text>
+<rect x="24" y="152" width="588" height="624" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="40" y="176" font-size="13" fill="#5f6773" letter-spacing="0.4">MODULE agentygo — the kernel</text>
+<rect x="44" y="194" width="548" height="104" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="60" y="218" font-size="13" fill="#5f6773" letter-spacing="0.4">agent, the facade</text>
+<rect x="646" y="152" width="250" height="548" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="662" y="176" font-size="13" fill="#5f6773" letter-spacing="0.4">YOUR IMPLEMENTATIONS</text>
+<rect x="44" y="322" width="296" height="276" rx="10" fill="#fdf3f1" stroke="#b04a40" stroke-dasharray="6 5"/>
+<text x="60" y="346" font-size="13" fill="#5f6773" letter-spacing="0.4">internal/*, closed to the outside</text>
+<rect x="396" y="322" width="192" height="356" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="412" y="346" font-size="13" fill="#5f6773" letter-spacing="0.4">public packages</text>
+<path d="M250.0,124.0 L250.0,152.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="264" y="123.75" width="67.75" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="266" y="138.0" font-size="15" fill="#4a5158" text-anchor="start">imports</text>
+<path d="M740.0,124.0 L740.0,152.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="754" y="123.75" width="92.5" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="756" y="138.0" font-size="15" fill="#4a5158" text-anchor="start">implements</text>
+<path d="M646.0,232.0 L578.0,232.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<path d="M192.0,516.0 L192.0,530.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<path d="M180.0,298.0 L180.0,322.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="194" y="297.65" width="81.5" height="16.900000000000002" fill="#ffffff" opacity="0.95"/>
+<text x="196" y="310.0" font-size="13" fill="#4a5158" text-anchor="start">constructs</text>
+<path d="M500.0,298.0 L500.0,322.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="514" y="297.65" width="60.050000000000004" height="16.900000000000002" fill="#ffffff" opacity="0.95"/>
+<text x="516" y="310.0" font-size="13" fill="#4a5158" text-anchor="start">imports</text>
+<path d="M340.0,436.0 L396.0,436.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="348" y="411.65" width="38.6" height="16.900000000000002" fill="#ffffff" opacity="0.95"/>
+<text x="350" y="424.0" font-size="13" fill="#4a5158" text-anchor="start">uses</text>
+<path d="M200.0,598.0 L200.0,702.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<path d="M500.0,678.0 L500.0,702.0" fill="none" stroke="#57606a" stroke-width="1.5" marker-end="url(#ar-57606a)"/>
+<rect x="514" y="677.65" width="74.35000000000001" height="16.900000000000002" fill="#ffffff" opacity="0.95"/>
+<text x="516" y="690.0" font-size="13" fill="#4a5158" text-anchor="start">stands on</text>
+<rect x="24" y="68" width="872" height="56" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="460.0" y="102.55499999999999" font-size="19" font-weight="600" fill="#111418" text-anchor="middle">cli harness · your service · desktop app</text>
+<rect x="60" y="224" width="160" height="48" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="1.5"/>
+<text x="140.0" y="253.865" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">Service</text>
+<rect x="238" y="224" width="160" height="48" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="1.5"/>
+<text x="318.0" y="253.865" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">InputGuard</text>
+<rect x="416" y="224" width="160" height="48" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="1.5"/>
+<text x="496.0" y="253.865" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">Dependencies</text>
+<rect x="662" y="190" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="771.0" y="228.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">llm.Client</text>
+<text x="771.0" y="251.39" font-size="13" fill="#3c434d" text-anchor="middle">Router, or yours</text>
+<rect x="662" y="290" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="771.0" y="328.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">store.*</text>
+<text x="771.0" y="351.39" font-size="13" fill="#3c434d" text-anchor="middle">Memory / filestore</text>
+<rect x="662" y="390" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="771.0" y="428.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">ToolProvider</text>
+<text x="771.0" y="451.39" font-size="13" fill="#3c434d" text-anchor="middle">no default: yours</text>
+<rect x="662" y="490" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="771.0" y="528.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">meter.Meter</text>
+<text x="771.0" y="551.3900000000001" font-size="13" fill="#3c434d" text-anchor="middle">Noop by default</text>
+<rect x="662" y="590" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="771.0" y="628.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">InputGuard</text>
+<text x="771.0" y="651.3900000000001" font-size="13" fill="#3c434d" text-anchor="middle">no default: yours</text>
+<rect x="60" y="348" width="264" height="168" rx="7" fill="#e8ddf2" stroke="#8257a8" stroke-width="1.5"/>
+<text x="192.0" y="376" font-size="18" font-weight="600" fill="#111418" text-anchor="middle">internal/agentengine</text>
+<rect x="72" y="380" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="130.0" y="403.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">FSM</text>
+<rect x="196" y="380" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="254.0" y="403.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">loop</text>
+<rect x="72" y="422" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="130.0" y="445.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">parking</text>
+<rect x="196" y="422" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="254.0" y="445.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">budget</text>
+<rect x="72" y="464" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="130.0" y="487.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">attach/resume</text>
+<rect x="196" y="464" width="116" height="38" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="1.5"/>
+<text x="254.0" y="487.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">admission</text>
+<rect x="60" y="530" width="264" height="52" rx="7" fill="#e8ddf2" stroke="#8257a8" stroke-width="1.5"/>
+<text x="192.0" y="552.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">internal/control</text>
+<text x="192.0" y="575.3900000000001" font-size="13" fill="#3c434d" text-anchor="middle">ask_user</text>
+<rect x="412" y="356" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="374.475" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">store</text>
+<text x="492.0" y="394.725" font-size="12" fill="#3c434d" text-anchor="middle">Memory / filestore</text>
+<rect x="412" y="408" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="426.475" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">llm</text>
+<text x="492.0" y="446.725" font-size="12" fill="#3c434d" text-anchor="middle">Router · openai · nvidia</text>
+<rect x="412" y="460" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="478.475" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">tools</text>
+<text x="492.0" y="498.725" font-size="12" fill="#3c434d" text-anchor="middle">ToolProvider · Registry</text>
+<rect x="412" y="512" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="530.4749999999999" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">meter</text>
+<text x="492.0" y="550.7249999999999" font-size="12" fill="#3c434d" text-anchor="middle">Meter · Noop · Memory</text>
+<rect x="412" y="564" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="582.4749999999999" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">prompts</text>
+<text x="492.0" y="602.7249999999999" font-size="12" fill="#3c434d" text-anchor="middle">texts for the model</text>
+<rect x="412" y="616" width="160" height="44" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
+<text x="492.0" y="634.4749999999999" font-size="15" font-weight="600" fill="#111418" text-anchor="middle">cache</text>
+<text x="492.0" y="654.7249999999999" font-size="12" fill="#3c434d" text-anchor="middle">no kernel caller</text>
+<rect x="44" y="702" width="548" height="56" rx="7" fill="#dcefdc" stroke="#4e8a4e" stroke-width="1.5"/>
+<text x="318.0" y="727.13" font-size="19" font-weight="600" fill="#111418" text-anchor="middle">core</text>
+<text x="318.0" y="752.78" font-size="13" fill="#3c434d" text-anchor="middle">protocol types and errors · stdlib only, no kernel imports</text>
+<text x="60" y="288.0" font-size="12.5" fill="#5f6773" text-anchor="start" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">NewService(Dependencies) · Start · Attach · Reply · Stop · RegisterFront</text>
+<defs>
+<marker id="ar-57606a" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#57606a"/></marker>
+</defs>
+</svg>

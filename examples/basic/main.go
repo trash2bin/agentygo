@@ -1,0 +1,162 @@
+// Command basic wires the kernel to one provider and runs a single conversation.
+//
+//	OPENAI_API_KEY=... go run ./examples/basic "why is the sky blue?"
+//
+// The registry, base URL and model id are flags: point them at any registry in the
+// format described by llm.Registry. NVIDIA NIM is a different adapter and a
+// different provider key, but the same wiring.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+
+	sdk "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+
+	"agentygo/agent"
+	"agentygo/core"
+	"agentygo/llm"
+	"agentygo/llm/openai"
+	"agentygo/meter"
+	"agentygo/store"
+	"agentygo/tools"
+)
+
+func main() {
+	modelsPath := flag.String("models", "examples/basic/models.json", "path to the model registry")
+	baseURL := flag.String("base-url", "", "provider base URL, empty for the default")
+	modelID := flag.String("model", "gpt-6-luna", "model id from the registry")
+	pool := flag.String("pool", "paid", "provider pool: free or paid")
+	userID := flag.String("user", "demo", "user id the budget is resolved for")
+	flag.Parse()
+
+	text := strings.TrimSpace(strings.Join(flag.Args(), " "))
+	if text == "" {
+		fmt.Fprintln(os.Stderr, `usage: basic "your question"`)
+		os.Exit(2)
+	}
+	if err := run(*modelsPath, *baseURL, *modelID, *pool, *userID, text); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(modelsPath, baseURL, modelID, pool, userID, text string) error {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mem := store.NewMemory(core.Budget{
+		Model: modelID, Pool: pool,
+		MaxTurns: 10, MaxToolCalls: 10, MaxDurationMillis: 5 * 60 * 1000,
+	})
+
+	registry, err := llm.LoadRegistry(modelsPath)
+	if err != nil {
+		return fmt.Errorf("load registry: %w", err)
+	}
+	options := []option.RequestOption{option.WithAPIKey(os.Getenv("OPENAI_API_KEY"))}
+	if baseURL != "" {
+		options = append(options, option.WithBaseURL(baseURL))
+	}
+	sdkClient := sdk.NewClient(options...)
+	client, err := openai.New(&sdkClient)
+	if err != nil {
+		return fmt.Errorf("openai client: %w", err)
+	}
+	metrics := meter.NewMemory()
+	// ключи карты — имена провайдеров из реестра, а не имена адаптеров:
+	// модель openai/gpt-6-luna в реестре принадлежит провайдеру polza
+	router, err := llm.NewRouter(registry, map[string]llm.Client{"openai": client}, mem, metrics, logger)
+	if err != nil {
+		return fmt.Errorf("router: %w", err)
+	}
+
+	service, err := agent.NewService(agent.Dependencies{
+		LLM: router, ToolProvider: noTools{},
+		Sessions: mem, Plans: mem, SessionSink: mem, UsageSink: mem, Conversations: mem,
+		Guard: agent.NilGuard{}, Meter: metrics, Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("service: %w", err)
+	}
+	if err := service.RegisterFront("cli"); err != nil {
+		return fmt.Errorf("register front: %w", err)
+	}
+
+	session, err := service.Start(ctx, agent.StartRequest{FrontID: "cli", UserID: userID, Text: text})
+	if err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	return follow(ctx, service, session)
+}
+
+// follow prints the typed events and answers ask_user from stdin.
+func follow(ctx context.Context, service *agent.Service, session agent.Session) error {
+	stdin := bufio.NewReader(os.Stdin)
+	streamed := false
+	for event := range session.Events {
+		switch event.Kind {
+		case core.EventText, core.EventThinking:
+			fmt.Print(event.Text)
+			streamed = true
+		case core.EventToolStarted:
+			fmt.Printf("\n[tool] %s\n", event.ToolName)
+		case core.EventInteraction:
+			if err := answer(ctx, service, session, event, stdin); err != nil {
+				return err
+			}
+		case core.EventFinalText:
+			if !streamed {
+				fmt.Printf("\n%s\n", event.Text)
+			}
+			fmt.Println()
+		case core.EventFailed:
+			return errors.New(event.Error)
+		case core.EventCancelled, core.EventSuperseded, core.EventExpired:
+			return fmt.Errorf("session %s", event.Kind)
+		}
+	}
+	return nil
+}
+
+func answer(ctx context.Context, service *agent.Service, session agent.Session,
+	event core.Event, stdin *bufio.Reader,
+) error {
+	interaction := event.Interaction
+	reply := core.Reply{}
+	for _, question := range interaction.Questions {
+		fmt.Printf("\n%s\n", question.Title)
+		for _, option := range question.Options {
+			fmt.Printf("  %s) %s\n", option.ID, option.Label)
+		}
+		line, err := stdin.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read answer: %w", err)
+		}
+		reply.Answers = append(reply.Answers, core.Answer{
+			QuestionID: question.ID,
+			Values:     []string{strings.TrimSpace(line)},
+		})
+	}
+	return service.Reply(ctx, session.ID, reply)
+}
+
+// noTools: the kernel has no default provider, so the demo supplies an empty one.
+type noTools struct{}
+
+var _ tools.ToolProvider = noTools{}
+
+func (noTools) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
+
+func (noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errors.New("no tools in this demo")
+}

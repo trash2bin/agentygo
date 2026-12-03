@@ -1,0 +1,223 @@
+# agentygo
+
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+![direct dependencies](https://img.shields.io/badge/direct%20deps-5-blue)
+![license](https://img.shields.io/badge/license-Apache--2.0-blue)
+
+A Go kernel for one conversational agent. One process holds many sessions; each
+session runs a loop that talks to an LLM provider, calls tools and accounts for
+turns, tool calls, cost and time. The model client, the stores and the tools are
+injected, so the kernel itself is a library.
+
+## How it fits together
+
+The diagram covers the kernel at package level: what you import, what the compiler
+keeps private, and which packages are contracts rather than code. Only the facade
+and the boundary are drawn in detail; the chips inside `internal/agentengine` name
+the machinery without expanding it.
+
+![package layers and the import boundary](docs/diagrams/01-layers.svg)
+
+You import `agent` and call `NewService`. Everything the kernel can't know — the
+model client, the stores, the tool provider, the input guard, the meter — arrives
+as an interface you satisfy. `internal/` is closed by the compiler, so the FSM, the
+loop and the parking logic can change without touching your call site. `core` sits
+underneath as the shared vocabulary: an event, a session state or a message is the
+same struct on both sides of the boundary.
+
+## Session lifecycle
+
+The diagram follows the transition table in
+[`internal/agentengine/fsm.go`](internal/agentengine/fsm.go), which is the source of
+truth for every phase change; `cancel-request` is the one event left out, because it
+cancels the owning turn's context and leaves the phase alone.
+
+![session phases and transitions](docs/diagrams/02-lifecycle.svg)
+
+A session alternates between two phases that are easy to conflate. `active` means a
+goroutine is working; `paused` means the goroutine is gone and the state sits in the
+store. Everything in between — `pausing`, `captured` — exists so
+a pause is never visible half-written, and so a resume and a cancellation can't
+both claim the same session. Phases live in memory, only the status is persisted:
+after a restart the engine knows what a session was doing, not whether a goroutine
+still exists, and `Attach` rebuilds it from the store.
+
+## Many sessions in one process
+
+The diagram follows three sessions through one engine. The left column is state
+that exists once per process, the middle is what each session carries, the bottom
+is what outlives them all. One of the three is parked on purpose.
+
+![shared and per-session state](docs/diagrams/03-sessions.svg)
+
+`Dependencies` is process-wide, and so is the router inside it: cooldowns, rate
+limits and provider pools are shared, because they describe the provider rather
+than the conversation. A running session has a goroutine, an event channel and a
+history buffer; parking gives back the goroutine and the history, and keeps a
+shell — the channel and the mutex — so a reply has somewhere to land, with the
+messages left in the store until then. `Attach` doesn't need that shell: it rebuilds
+one from the store when the process that held it is gone. Fronts are not sessions:
+`front A` covers two of them, because a front id is registered once per process and
+`Start` only checks that the id is known.
+
+## Integration
+
+The kernel is a library, so wiring is the whole integration. One error check stands
+in for the rest; every constructor here returns an error.
+
+```go
+mem := store.NewMemory(core.Budget{
+	Model: modelID, Pool: "paid",
+	MaxTurns: 20, MaxDurationMillis: 10 * 60 * 1000,
+})
+
+metrics := meter.NewMemory()
+
+sdkClient := sdk.NewClient(option.WithAPIKey(apiKey))
+client, err := openai.New(&sdkClient)
+
+registry, err := llm.LoadRegistry(modelsPath)
+router, err := llm.NewRouter(
+	registry,
+	map[string]llm.Client{"openai": client},
+	mem, metrics, logger,
+)
+if err != nil {
+	return
+}
+
+service, err := agent.NewService(agent.Dependencies{
+	LLM:           router,
+	ToolProvider:  myTools{},
+	Sessions:      mem,
+	Plans:         mem,
+	SessionSink:   mem,
+	UsageSink:     mem,
+	Conversations: mem,
+	Guard:         agent.NilGuard{},
+	Meter:         metrics,
+	Logger:        logger,
+})
+
+service.RegisterFront("web")
+session, err := service.Start(ctx, agent.StartRequest{
+	FrontID: "web", UserID: "u1", Text: text,
+})
+for event := range session.Events {
+	switch event.Kind {
+	case core.EventText, core.EventThinking:
+		// stream it to the user
+	case core.EventFinalText:
+		// the whole answer, sent once when the run succeeds
+	case core.EventToolStarted:
+		// a tool is running
+	case core.EventInteraction:
+		// ask_user paused the session; answer with Reply
+	case core.EventCompleted, core.EventFailed:
+		return
+	}
+}
+```
+
+The clients map is keyed by provider name, so one router can carry several: `openai`
+here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both ship
+in `llm/`, and the registry decides which model goes to which provider.
+
+`myTools` is yours and it is two methods: `Discover(ctx, sources)` returns the tool
+definitions, `Execute(ctx, name, args)` runs one call. The engine builds a
+per-session registry from those definitions, so schema validation, timeouts and
+per-tool rate limits stay inside the kernel and the provider only executes. Each
+definition has to declare `timeout_millis`; one that doesn't is logged and dropped
+at registration.
+
+`Guard` has no default on purpose: `agent.NilGuard{}` disables input checking
+visibly instead of by omission. The budget is resolved per user from `Plans` and has
+to name a model, a turn limit and a duration limit; cost and tool-call limits are
+optional, zero meaning no limit. `Pool` and `model_fallbacks` aren't validated at
+that point: the router rejects an unknown value at call time, which fails the
+session rather than the config. A `thinking` level the model doesn't declare is
+dropped silently.
+
+A runnable version of this wiring, with a front that answers `ask_user` from
+stdin, is in [`examples/basic`](examples/basic/main.go):
+
+```sh
+OPENAI_API_KEY=... go run ./examples/basic "why is the sky blue?"
+```
+
+The in-memory store is a working default, not a fixture: one type implements all
+five store contracts — session, session record, usage, plan and conversation — and
+replacing it with a database changes only the wiring lines above. Contracts,
+invariants and the replacement points are in
+[`openspec/specs/kernel-architecture/spec.md`](openspec/specs/kernel-architecture/spec.md).
+
+## Why
+
+I built this after hitting the same wall twice: an agent that works fine with one
+user stops being a backend when a lot of conversations are alive at once. These
+are the reasons for the shape of the kernel.
+
+- **One process, many live sessions.** In a single Python asyncio or Node worker,
+  every session shares the same event loop; a CPU-bound step — serialization, token
+  counting, parsing — stalls all streams in that worker. Python's GIL means threads
+  don't buy CPU parallelism either. Go gives goroutines in the language and `context`
+  in the standard library, so deadlines and cancellation reach through the HTTP call
+  and the stream without extra plumbing.
+- **Memory under load.** A parked session drops its history buffer and its admission
+  slot; the shell keeps the event channel and the mutex, and the history lives in the
+  store. A process with many paused conversations doesn't hold every message on the
+  heap.
+- **Streaming and serialization.** Deltas, tool calls and tool results are typed
+  events; the front never parses prose. One session streaming a long answer doesn't
+  hold up another session's turn.
+- **Go over C/C++/Rust.** C and C++ give control, but I'd be building and verifying
+  the concurrency layer myself. Rust would work for the kernel; the application
+  around it would be Rust too or a second language at the boundary, which didn't look
+  like a good trade for what Go already ships.
+- **Direct provider APIs.** No separate proxy process or cross-language SDK sits
+  between the loop and the model. The router here is in-process Go code: it plans
+  targets, applies retries, cooldowns and rate limits, and calls the provider
+  adapters directly. LiteLLM was the candidate for that gateway; the kernel doesn't
+  carry one.
+- **A kernel, not a framework.** The module is separate so it can be dropped into
+  another binary. `ask_user` stays inside the session pipeline because the FSM has
+  to own the pause. Everything else is injected through `Dependencies`: LLM client,
+  stores, tool provider, guard, meter. External tools come from the provider; an
+  MCP wrapper is just another `ToolProvider`, so the kernel doesn't carry an MCP
+  client.
+- **Budgets are part of the loop.** Turns, tool calls, cost and active loop time are
+  counted where the turn runs; a paused session spends none of its duration. Every
+  attempt goes to usage records and metrics labelled by provider and model. The model
+  registry and the retry/cooldown rules are JSON; the budget arrives from the
+  injected resolver; the sinks are injected too.
+- **Current model APIs only.** One turn carries thinking, text and tool calls, with
+  streaming, reasoning levels, cache-token accounting and provider affinity that
+  prefers the conversation's last successful provider×model. The adapters here are
+  OpenAI
+  (Responses API) and NVIDIA NIM (Chat Completions). Legacy completion APIs are out
+  of scope.
+- **Deliberately small.** One agent, one model call per turn, one control tool for
+  now: `ask_user`. No multi-agent orchestration and no MCP client. My reading of the
+  current models is that prompt tweaks buy little: the behaviour comes from the state
+  machine, the budgets and the tool results. Build multi-agent on top with the same
+  primitives. If your use case is a demo for a handful of users, most of this
+  machinery is overkill.
+
+## Specs
+
+Requirements live in [`openspec/specs/`](openspec/specs/), one directory per
+capability, and they are the source of truth: the code follows them, not the other
+way round. Every change that landed sits in
+[`openspec/changes/archive/`](openspec/changes/archive/) with its proposal and
+design notes, so the reason behind a decision stays in the repository. The workflow
+itself is [OpenSpec](https://github.com/Fission-AI/OpenSpec).
+
+## Checks
+
+`./scripts/check.sh` runs the gate locally and in CI: formatting, vet, staticcheck,
+golangci-lint, module tidiness and `go test -race`. The script installs the tools it
+needs, so tool versions live there; only the linter image tag is pinned in CI.
+
+## License
+
+Apache License 2.0 — see [`LICENSE`](LICENSE).

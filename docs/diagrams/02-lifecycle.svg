@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="552" viewBox="0 0 1240 552" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<rect width="1240" height="552" fill="#ffffff"/>
+<text x="48" y="52" font-size="27" font-weight="700" fill="#111418">session lifecycle: phases in memory, status in the store</text>
+<path d="M200.0,262.0 L296.0,262.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="248" y="229.75" width="51.25" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="248" y="244.0" font-size="15" fill="#4a5158" text-anchor="middle">start</text>
+<path d="M456.0,262.0 L552.0,262.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="504" y="229.75" width="43.0" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="504" y="244.0" font-size="15" fill="#4a5158" text-anchor="middle">park</text>
+<path d="M712.0,262.0 L808.0,262.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="760" y="229.75" width="67.75" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="760" y="244.0" font-size="15" fill="#4a5158" text-anchor="middle">publish</text>
+<path d="M968.0,262.0 L1064.0,262.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="1016" y="229.75" width="67.75" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="1016" y="244.0" font-size="15" fill="#4a5158" text-anchor="middle">capture</text>
+<path d="M632.0,210.0 L632.0,180.0 L380.0,180.0 L380.0,210.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="506" y="153.75" width="92.5" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="506" y="168.0" font-size="15" fill="#4a5158" text-anchor="middle">abort-park</text>
+<path d="M1144.0,210.0 L1144.0,180.0 L900.0,180.0 L900.0,210.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="1022" y="153.75" width="84.25" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="1022" y="168.0" font-size="15" fill="#4a5158" text-anchor="middle">uncapture</text>
+<path d="M1180.0,210.0 L1180.0,110.0 L350.0,110.0 L350.0,210.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="765" y="83.75" width="59.50000000000001" height="19.5" fill="#ffffff" opacity="0.95"/>
+<text x="765" y="98.0" font-size="15" fill="#4a5158" text-anchor="middle">resume</text>
+<path d="M376.0,314.0 L376.0,430.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<path d="M632.0,314.0 L632.0,430.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<path d="M888.0,314.0 L888.0,430.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<path d="M1144.0,314.0 L1144.0,430.0" fill="none" stroke="#57606a" stroke-width="2.4" marker-end="url(#ar-57606a)"/>
+<rect x="40" y="210" width="160" height="104" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.4"/>
+<text x="120.0" y="259.4575" font-size="21" font-weight="600" fill="#111418" text-anchor="middle">none</text>
+<text x="120.0" y="287.8075" font-size="13.5" fill="#3c434d" text-anchor="middle">not started</text>
+<rect x="296" y="210" width="160" height="104" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="2.4"/>
+<text x="376.0" y="249.67000000000002" font-size="21" font-weight="600" fill="#111418" text-anchor="middle">active</text>
+<text x="376.0" y="278.02000000000004" font-size="13.5" fill="#3c434d" text-anchor="middle">loop owns it</text>
+<text x="376.0" y="297.595" font-size="13.5" fill="#3c434d" text-anchor="middle">store: running</text>
+<rect x="552" y="210" width="160" height="104" rx="7" fill="#fff6cf" stroke="#b3901d" stroke-width="2.4"/>
+<text x="632.0" y="249.67000000000002" font-size="21" font-weight="600" fill="#111418" text-anchor="middle">pausing</text>
+<text x="632.0" y="278.02000000000004" font-size="13.5" fill="#3c434d" text-anchor="middle">pause being fixed</text>
+<text x="632.0" y="297.595" font-size="13.5" fill="#3c434d" text-anchor="middle">store: waiting</text>
+<rect x="808" y="210" width="160" height="104" rx="7" fill="#ffe9d1" stroke="#c07a1a" stroke-width="2.4"/>
+<text x="888.0" y="249.67000000000002" font-size="21" font-weight="600" fill="#111418" text-anchor="middle">paused</text>
+<text x="888.0" y="278.02000000000004" font-size="13.5" fill="#3c434d" text-anchor="middle">pause published</text>
+<text x="888.0" y="297.595" font-size="13.5" fill="#3c434d" text-anchor="middle">store: waiting</text>
+<rect x="1064" y="210" width="160" height="104" rx="7" fill="#ffe9d1" stroke="#c07a1a" stroke-width="2.4"/>
+<text x="1144.0" y="249.67000000000002" font-size="21" font-weight="600" fill="#111418" text-anchor="middle">captured</text>
+<text x="1144.0" y="278.02000000000004" font-size="13.5" fill="#3c434d" text-anchor="middle">pause claimed</text>
+<text x="1144.0" y="297.595" font-size="13.5" fill="#3c434d" text-anchor="middle">store: waiting</text>
+<rect x="40" y="430" width="1184" height="88" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="2.4"/>
+<text x="632.0" y="470.715" font-size="22" font-weight="600" fill="#111418" text-anchor="middle">done</text>
+<text x="632.0" y="500.41499999999996" font-size="15" fill="#3c434d" text-anchor="middle">terminal · succeeded · failed · cancelled · superseded · expired</text>
+<text x="390" y="374.0" font-size="14" fill="#4a5158" text-anchor="start" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">succeed · fail · cancel</text>
+<text x="646" y="374.0" font-size="14" fill="#4a5158" text-anchor="start" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">fail · cancel</text>
+<text x="1016" y="374.0" font-size="14" fill="#4a5158" text-anchor="middle" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">cancel · supersede · expire</text>
+<defs>
+<marker id="ar-57606a" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#57606a"/></marker>
+</defs>
+</svg>

@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="880" viewBox="0 0 1240 880" font-family="-apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<rect width="1240" height="880" fill="#ffffff"/>
+<text x="48" y="52" font-size="27" font-weight="700" fill="#111418">three sessions in one kernel: shared state vs per-session state</text>
+<rect x="24" y="80" width="1192" height="776" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="40" y="104" font-size="13" fill="#5f6773" letter-spacing="0.4">MODULE agentygo — one process</text>
+<rect x="44" y="120" width="260" height="500" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="60" y="144" font-size="12" fill="#5f6773" letter-spacing="0.4">ONE PER PROCESS</text>
+<rect x="322" y="120" width="878" height="520" rx="10" fill="#ffffff" stroke="#c9d1d9"/>
+<text x="338" y="144" font-size="12" fill="#5f6773" letter-spacing="0.4">PER-SESSION STATE ×3</text>
+<path d="M174.0,244.0 L174.0,268.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<rect x="194" y="244.125" width="120.00000000000001" height="16.25" fill="#ffffff" opacity="0.95"/>
+<text x="196" y="256.0" font-size="12.5" fill="#4a5158" text-anchor="start">NewService(deps)</text>
+<path d="M174.0,356.0 L174.0,380.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M174.0,620.0 L174.0,690.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M465.0,240.0 L465.0,216.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<rect x="483" y="216.125" width="51.25" height="16.25" fill="#ffffff" opacity="0.95"/>
+<text x="485" y="228.0" font-size="12.5" fill="#4a5158" text-anchor="start">Events</text>
+<path d="M465.0,630.0 L465.0,690.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<rect x="478" y="650.125" width="175.0" height="16.25" fill="#ffffff" opacity="0.95"/>
+<text x="480" y="662.0" font-size="12.5" fill="#4a5158" text-anchor="start">CommitTurn · AppendUsage</text>
+<path d="M765.0,240.0 L765.0,216.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M765.0,630.0 L765.0,690.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M1065.0,240.0 L1065.0,216.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M1065.0,630.0 L1065.0,690.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<path d="M1180.0,690.0 L1180.0,640.0" fill="none" stroke="#57606a" stroke-width="2.2" marker-end="url(#ar-57606a)"/>
+<rect x="1114.75" y="654.125" width="51.25" height="16.25" fill="#ffffff" opacity="0.95"/>
+<text x="1162" y="666.0" font-size="12.5" fill="#4a5158" text-anchor="end">Attach</text>
+<rect x="58" y="160" width="232" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="174.0" y="190.465" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">Dependencies</text>
+<text x="174.0" y="213.41500000000002" font-size="12" fill="#3c434d" text-anchor="middle">llm.Router · ToolProvider</text>
+<text x="174.0" y="230.81500000000003" font-size="12" fill="#3c434d" text-anchor="middle">stores · Guard · Meter · Loop</text>
+<rect x="58" y="268" width="232" height="88" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="2.2"/>
+<text x="174.0" y="300.465" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">agent.Service</text>
+<text x="174.0" y="323.41499999999996" font-size="12" fill="#3c434d" text-anchor="middle">RegisterFront · Start · Attach</text>
+<text x="174.0" y="340.81499999999994" font-size="12" fill="#3c434d" text-anchor="middle">Reply · Stop</text>
+<rect x="58" y="380" width="232" height="228" rx="7" fill="#e8ddf2" stroke="#8257a8" stroke-width="2.2"/>
+<text x="174.0" y="407" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">agentengine.Engine</text>
+<rect x="70" y="426" width="208" height="40" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="2.2"/>
+<text x="174.0" y="450.3125" font-size="12.5" font-weight="600" fill="#111418" text-anchor="middle">mu · sessions map[id]</text>
+<rect x="70" y="470" width="208" height="40" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="2.2"/>
+<text x="174.0" y="486.3375" font-size="12.5" font-weight="600" fill="#111418" text-anchor="middle">byUser</text>
+<text x="174.0" y="503.2125" font-size="11" fill="#3c434d" text-anchor="middle">max 1 active per user</text>
+<rect x="70" y="514" width="208" height="40" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="2.2"/>
+<text x="174.0" y="530.3375" font-size="12.5" font-weight="600" fill="#111418" text-anchor="middle">fronts{}</text>
+<text x="174.0" y="547.2125" font-size="11" fill="#3c434d" text-anchor="middle">registered front ids</text>
+<rect x="70" y="558" width="208" height="40" rx="7" fill="#ffffff" stroke="#8257a8" stroke-width="2.2"/>
+<text x="174.0" y="574.3375" font-size="12.5" font-weight="600" fill="#111418" text-anchor="middle">admission chan</text>
+<text x="174.0" y="591.2125" font-size="11" fill="#3c434d" text-anchor="middle">default 100 · process-wide</text>
+<rect x="330" y="156" width="570" height="60" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="615.0" y="182.82" font-size="16" font-weight="600" fill="#111418" text-anchor="middle">front A</text>
+<text x="615.0" y="204.42" font-size="12" fill="#3c434d" text-anchor="middle">registered front id</text>
+<rect x="930" y="156" width="270" height="60" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="182.82" font-size="16" font-weight="600" fill="#111418" text-anchor="middle">front B</text>
+<text x="1065.0" y="204.42" font-size="12" fill="#3c434d" text-anchor="middle">registered front id</text>
+<rect x="330" y="240" width="270" height="390" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="2.2"/>
+<text x="465.0" y="268" font-size="18" font-weight="600" fill="#111418" text-anchor="middle">session a</text>
+<text x="465.0" y="292.3" font-size="12.5" fill="#3c434d" text-anchor="middle">running · alice · conv 7f1</text>
+<rect x="344" y="308" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="465.0" y="333.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">ctx + cancel</text>
+<rect x="344" y="358" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="465.0" y="383.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">events chan (256)</text>
+<rect x="344" y="408" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="465.0" y="433.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">mu · phase · budget</text>
+<rect x="344" y="458" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="465.0" y="483.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">history []Message</text>
+<rect x="344" y="508" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="465.0" y="525.51" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">toolSet (Registry)</text>
+<text x="465.0" y="543.06" font-size="11" fill="#3c434d" text-anchor="middle">control + Discover · per-tool rate</text>
+<rect x="344" y="558" width="242" height="48" rx="7" fill="#dcefdc" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="465.0" y="578.1475" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">loop goroutine</text>
+<text x="465.0" y="595.6975" font-size="11.5" fill="#3c434d" text-anchor="middle">slot held</text>
+<rect x="630" y="240" width="270" height="390" rx="7" fill="#ffe9d1" stroke="#c07a1a" stroke-width="2.2"/>
+<text x="765.0" y="268" font-size="18" font-weight="600" fill="#111418" text-anchor="middle">session b</text>
+<text x="765.0" y="292.3" font-size="12.5" fill="#3c434d" text-anchor="middle">waiting · bob · conv 2c9</text>
+<rect x="644" y="308" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="765.0" y="333.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">ctx + cancel</text>
+<rect x="644" y="358" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="765.0" y="383.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">events chan (256)</text>
+<rect x="644" y="408" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="765.0" y="433.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">mu · phase · budget</text>
+<rect x="644" y="458" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="765.0" y="475.51" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">history []Message</text>
+<text x="765.0" y="493.06" font-size="11" fill="#3c434d" text-anchor="middle">nil after park · load on Attach</text>
+<rect x="644" y="508" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="765.0" y="525.51" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">toolSet (Registry)</text>
+<text x="765.0" y="543.06" font-size="11" fill="#3c434d" text-anchor="middle">control + Discover · per-tool rate</text>
+<rect x="644" y="558" width="242" height="48" rx="7" fill="#fff6cf" stroke="#b3901d" stroke-width="2.2"/>
+<text x="765.0" y="578.1475" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">no goroutine</text>
+<text x="765.0" y="595.6975" font-size="11.5" fill="#3c434d" text-anchor="middle">slot released</text>
+<rect x="930" y="240" width="270" height="390" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="2.2"/>
+<text x="1065.0" y="268" font-size="18" font-weight="600" fill="#111418" text-anchor="middle">session c</text>
+<text x="1065.0" y="292.3" font-size="12.5" fill="#3c434d" text-anchor="middle">running · carol · conv 91d</text>
+<rect x="944" y="308" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="333.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">ctx + cancel</text>
+<rect x="944" y="358" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="383.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">events chan (256)</text>
+<rect x="944" y="408" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="433.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">mu · phase · budget</text>
+<rect x="944" y="458" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="483.485" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">history []Message</text>
+<rect x="944" y="508" width="242" height="42" rx="7" fill="#ffffff" stroke="#9aa0a6" stroke-width="2.2"/>
+<text x="1065.0" y="525.51" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">toolSet (Registry)</text>
+<text x="1065.0" y="543.06" font-size="11" fill="#3c434d" text-anchor="middle">control + Discover · per-tool rate</text>
+<rect x="944" y="558" width="242" height="48" rx="7" fill="#dcefdc" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="1065.0" y="578.1475" font-size="13" font-weight="600" fill="#111418" text-anchor="middle">loop goroutine</text>
+<text x="1065.0" y="595.6975" font-size="11.5" fill="#3c434d" text-anchor="middle">slot held</text>
+<rect x="44" y="690" width="1152" height="144" rx="7" fill="#dcefdc" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="620.0" y="718" font-size="18" font-weight="600" fill="#111418" text-anchor="middle">store — injected interfaces, used by all</text>
+<rect x="60" y="740" width="270" height="76" rx="7" fill="#ffffff" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="195.0" y="774.4925" font-size="14" font-weight="600" fill="#111418" text-anchor="middle">ConversationStore</text>
+<text x="195.0" y="793.3924999999999" font-size="11.5" fill="#3c434d" text-anchor="middle">dialogues outlive sessions</text>
+<rect x="350" y="740" width="270" height="76" rx="7" fill="#ffffff" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="485.0" y="774.4925" font-size="14" font-weight="600" fill="#111418" text-anchor="middle">SessionStore</text>
+<text x="485.0" y="793.3924999999999" font-size="11.5" fill="#3c434d" text-anchor="middle">CommitTurn: state + history</text>
+<rect x="640" y="740" width="270" height="76" rx="7" fill="#ffffff" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="775.0" y="774.4925" font-size="14" font-weight="600" fill="#111418" text-anchor="middle">UsageSink</text>
+<text x="775.0" y="793.3924999999999" font-size="11.5" fill="#3c434d" text-anchor="middle">attempts · tool usage</text>
+<rect x="930" y="740" width="250" height="76" rx="7" fill="#ffffff" stroke="#4e8a4e" stroke-width="2.2"/>
+<text x="1055.0" y="774.4925" font-size="14" font-weight="600" fill="#111418" text-anchor="middle">PlanResolver</text>
+<text x="1055.0" y="793.3924999999999" font-size="11.5" fill="#3c434d" text-anchor="middle">budget per user</text>
+<defs>
+<marker id="ar-57606a" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#57606a"/></marker>
+</defs>
+</svg>
