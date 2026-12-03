@@ -10,8 +10,8 @@ import (
 	sdk "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/responses"
 
-	"agentygo/core"
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 type Client struct {

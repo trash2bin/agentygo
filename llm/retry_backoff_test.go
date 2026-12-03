@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/meter"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // TestRetryDelayFollowsTheRegistry: объявленные базой и потолком секунды дают

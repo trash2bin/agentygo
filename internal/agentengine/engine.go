@@ -12,12 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentygo/core"
-	"agentygo/internal/control"
-	"agentygo/llm"
-	"agentygo/meter"
-	"agentygo/store"
-	"agentygo/tools"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 // Guard политика входа: движку достаточно одного метода, остальное это дело публичной политики.

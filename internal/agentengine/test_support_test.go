@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/meter"
-	"agentygo/store"
-	"agentygo/tools"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 type fakeProvider struct {

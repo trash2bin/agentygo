@@ -3,7 +3,7 @@ package agentengine
 import (
 	"slices"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // возвращает вызовы истории без парного результата: каждый

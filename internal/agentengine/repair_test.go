@@ -7,9 +7,9 @@ import (
 	"errors"
 	"testing"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func countToolResults(history []core.Message, callID string) int {

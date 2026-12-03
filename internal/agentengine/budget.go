@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // sessionBudget ведёт расход сессии: списание и проверка ресурсов в одной точке, loop читает только вердикт.

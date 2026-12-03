@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 func TestToolTimeoutKeepsSessionRunning(t *testing.T) {

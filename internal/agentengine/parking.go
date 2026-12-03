@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // afterParkPublish это тестовый шов сразу после публикации паузы; в бою не установлен.

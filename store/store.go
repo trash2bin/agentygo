@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 type UsageRecord struct {

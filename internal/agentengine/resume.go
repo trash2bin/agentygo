@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 
-	"agentygo/core"
-	"agentygo/internal/control"
-	"agentygo/prompts"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
+	"github.com/trash2bin/agentygo/prompts"
 )
 
 // captureParked забирает запаркованную сессию в работу под мьютексом: вход,

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 func validateReply(interaction *core.Interaction, reply core.Reply) error {

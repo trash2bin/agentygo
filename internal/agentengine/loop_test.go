@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/meter"
-	"agentygo/prompts"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func droppedEvents(t *testing.T, service *Engine) float64 {

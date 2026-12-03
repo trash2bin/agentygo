@@ -5,7 +5,7 @@ package control
 import (
 	"github.com/invopop/jsonschema"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // AskUserInput — аргументы ask_user; идентификатор опроса назначает runtime из

@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"agentygo/core"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/store"
 )
 
 type attemptClient struct {

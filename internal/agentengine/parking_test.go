@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/prompts"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/prompts"
 )
 
 type jsonEntry struct {

@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/meter"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func historyHasText(messages []core.Message, text string) bool {

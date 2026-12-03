@@ -3,7 +3,7 @@ package agentengine
 import (
 	"testing"
 
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 // Частота тулов — настройка процесса: незаданные значения получают умолчание

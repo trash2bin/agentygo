@@ -3,7 +3,7 @@ package control
 import (
 	"errors"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // ErrParked — не ошибка: интерактивный тул объявил ожидаемый ввод, loop

@@ -3,7 +3,7 @@ package llm
 import (
 	"context"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 type Request struct {

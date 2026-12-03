@@ -3,11 +3,11 @@ package agent
 import (
 	"log/slog"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/meter"
-	"agentygo/store"
-	"agentygo/tools"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 // Публичные типы и ошибки, которые делят контракт и движок, объявлены в core;

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func TestLoadDefaultRegistry(t *testing.T) {

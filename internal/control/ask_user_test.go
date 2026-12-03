@@ -16,9 +16,9 @@ import (
 	jsonschema "github.com/invopop/jsonschema"
 	jsonschemav6 "github.com/santhosh-tekuri/jsonschema/v6"
 
-	"agentygo/core"
-	"agentygo/prompts"
-	"agentygo/tools"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 type fakeSession struct {

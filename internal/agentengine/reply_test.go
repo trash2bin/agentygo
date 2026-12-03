@@ -4,7 +4,7 @@ package agentengine
 import (
 	"testing"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {

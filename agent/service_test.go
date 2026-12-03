@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // Публичная фабрика: политика входа обязательна, а «ничего не проверять»

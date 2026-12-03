@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 
-	"agentygo/core"
-	"agentygo/internal/control"
-	"agentygo/prompts"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
+	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // Attach отдаёт фронту канал событий сессии. Сессия этого процесса перепривязывается

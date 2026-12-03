@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 
-	"agentygo/core"
-	"agentygo/internal/agentengine"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/agentengine"
 )
 
 // Service реализация Agent: контракт снаружи, машинерия внутри.

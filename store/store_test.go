@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 func TestResolveBudgetUsesDefaultForUnknownUser(t *testing.T) {

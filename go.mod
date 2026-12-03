@@ -1,4 +1,4 @@
-module agentygo
+module github.com/trash2bin/agentygo
 
 go 1.27.3
 

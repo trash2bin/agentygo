@@ -1,10 +1,10 @@
 // Package agentengine держит машинерию сессии: цикл, фазы, парковку, возобновление,
-// бюджет. Наружу пакет не виден: контракт и фабрика живут в agentygo/agent.
+// бюджет. Наружу пакет не виден: контракт и фабрика живут в github.com/trash2bin/agentygo/agent.
 package agentengine
 
 import (
-	"agentygo/core"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // Проводные типы и ошибки объявлены в core: их делят публичный контракт и движок.

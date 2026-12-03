@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 // delayedProvider отдаёт быстрый и медленный тулы: медленный держится до отмены

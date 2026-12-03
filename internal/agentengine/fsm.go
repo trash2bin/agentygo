@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"agentygo/core"
-	"agentygo/meter"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/meter"
 )
 
 // sessionPhase живёт только в памяти: в store уходит статус, поэтому транзиентная

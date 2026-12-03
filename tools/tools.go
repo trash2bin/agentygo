@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 
-	"agentygo/core"
-	"agentygo/prompts"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/prompts"
 )
 
 type ToolProvider interface {

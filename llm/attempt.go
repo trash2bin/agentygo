@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"agentygo/meter"
+	"github.com/trash2bin/agentygo/meter"
 )
 
 // defaultRetryBackoff пауза перед первым повтором, если провайдер её не объявил:

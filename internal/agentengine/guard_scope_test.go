@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 // Политика входа видит только текст пользователя. Системный промпт приходит

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 // Неположительные стоимость и вызовы означают «без лимита», длительность обязательна.

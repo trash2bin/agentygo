@@ -3,7 +3,7 @@ package llm
 import (
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 type Registry struct {

@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // StartRequest и Session объявлены в core: их делят контракт и движок сессии.

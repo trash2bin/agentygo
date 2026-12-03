@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"agentygo/core"
-	"agentygo/llm"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
 )
 
 const defaultBaseURL = "https://integrate.api.nvidia.com/v1"

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/internal/control"
-	"agentygo/llm"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // resumeClient: первый турн отвечает опросом, второй висит до отмены

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 func (r Registry) Validate() error {

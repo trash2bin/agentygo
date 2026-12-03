@@ -1,8 +1,8 @@
 package agentengine
 
 import (
-	"agentygo/core"
-	"agentygo/internal/control"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
 )
 
 // controlSession — реализация control.Session поверх runtimeSession.

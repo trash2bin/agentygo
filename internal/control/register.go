@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"agentygo/core"
-	"agentygo/prompts"
-	"agentygo/tools"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 // RegisterAll ставит control-тулзы агента в реестр сессии.

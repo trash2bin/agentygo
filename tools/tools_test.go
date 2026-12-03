@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/prompts"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/prompts"
 )
 
 type lookupInput struct {

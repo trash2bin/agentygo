@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"agentygo/core"
-	"agentygo/meter"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // причины переключения цели: попадают в лог LLM target switch.

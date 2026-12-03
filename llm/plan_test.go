@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"agentygo/core"
-	"agentygo/meter"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/meter"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func affinityRegistry(cacheTTL string) Registry {

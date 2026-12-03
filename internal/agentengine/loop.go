@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"agentygo/core"
-	"agentygo/internal/control"
-	"agentygo/llm"
-	"agentygo/prompts"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/internal/control"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func (s *Engine) run(session *runtimeSession, systemPrompt, initialText string) {

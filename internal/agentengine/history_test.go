@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 // Дубликат идентификатора вызова в истории: результат закрывает ровно один

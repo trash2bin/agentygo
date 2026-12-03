@@ -6,9 +6,9 @@ import (
 	"context"
 	"testing"
 
-	"agentygo/core"
-	"agentygo/llm"
-	"agentygo/store/filestore"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/llm"
+	"github.com/trash2bin/agentygo/store/filestore"
 )
 
 func openStandStore(t *testing.T, root string) *filestore.Store {

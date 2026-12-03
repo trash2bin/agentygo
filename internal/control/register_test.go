@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"agentygo/core"
+	"github.com/trash2bin/agentygo/core"
 )
 
 func TestFinishIsNotRegistered(t *testing.T) {

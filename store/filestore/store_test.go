@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentygo/core"
-	"agentygo/store"
+	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/store"
 )
 
 func testBudget() core.Budget {
