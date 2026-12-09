@@ -122,10 +122,15 @@ func newServiceWithProvider(t *testing.T, model llm.Client, provider tools.ToolP
 
 func newServiceWithGuard(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig, guard Guard) *Engine {
 	t.Helper()
-	service, err := New(Deps{
+	return newEngine(t, Deps{
 		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
 		Guard: guard, Meter: meter.NewMemory(), Loop: loop,
 	})
+}
+
+func newEngine(t *testing.T, deps Deps) *Engine {
+	t.Helper()
+	service, err := New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +297,48 @@ func commitState(t *testing.T, storage store.SessionStore, state core.SessionSta
 	if err := storage.CommitTurn(context.Background(), state, messages); err != nil {
 		t.Fatalf("commit state: %v", err)
 	}
+}
+
+// noAskEngine поднимает движок, собранный без control-тула ask_user.
+func noAskEngine(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore) *Engine {
+	t.Helper()
+	return newEngine(t, Deps{
+		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage,
+		SessionSink: storage, UsageSink: storage, Guard: passGuard{}, Meter: meter.NewMemory(),
+		Loop:    LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
+		Options: Options{DisableAskUser: true},
+	})
+}
+
+func offeredToolNames(request llm.Request) map[string]bool {
+	names := make(map[string]bool, len(request.Tools))
+	for _, definition := range request.Tools {
+		names[definition.Name] = true
+	}
+	return names
+}
+
+func assertToolNotOffered(t *testing.T, requests []llm.Request, name string) {
+	t.Helper()
+	if len(requests) == 0 {
+		t.Fatal("model was not called")
+	}
+	for i, request := range requests {
+		if offeredToolNames(request)[name] {
+			t.Fatalf("request %d offers tool %q", i, name)
+		}
+	}
+}
+
+func toolResultFor(history []core.Message, callID string) *core.ToolResult {
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && part.ToolResult.CallID == callID {
+				return part.ToolResult
+			}
+		}
+	}
+	return nil
 }
 
 const questionArgs = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`

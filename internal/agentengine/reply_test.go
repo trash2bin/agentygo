@@ -2,7 +2,10 @@
 package agentengine
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/trash2bin/agentygo/core"
 )
@@ -62,4 +65,39 @@ func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {
 			t.Fatalf("multi own words rejected: %v", err)
 		}
 	}
+}
+
+func TestDisabledAskUserRejectsAnswersWithoutPending(t *testing.T) {
+	client := &blockingClient{started: make(chan struct{})}
+	engine := noAskEngine(t, client, &fakeProvider{}, testMemoryStore())
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-no-ask-reply", Text: "hello"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	select {
+	case <-client.started:
+	case <-time.After(time.Second):
+		t.Fatal("model call did not start")
+	}
+	runtime, ok := engine.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}
+	if err := engine.Reply(context.Background(), session.ID, reply); !errors.Is(err, ErrSessionNotWaiting) {
+		t.Fatalf("reply error = %v, want %v", err, ErrSessionNotWaiting)
+	}
+	runtime.mu.Lock()
+	phase, status, pending := runtime.phase, runtime.state.Status, runtime.state.PendingInput
+	runtime.mu.Unlock()
+	if phase != phaseActive || status != core.StatusRunning || pending != nil {
+		t.Fatalf("phase=%s status=%q pending=%+v", phase, status, pending)
+	}
+	if err := engine.Stop(context.Background(), session.ID); err != nil {
+		t.Fatal(err)
+	}
+	readKind(t, session.Events, core.EventCancelled)
 }

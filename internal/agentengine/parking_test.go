@@ -662,3 +662,111 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 	readKind(t, session.Events, core.EventCancelled)
 	assertTerminalNotWaiting(t, runtime, storage, core.StatusCancelled)
 }
+
+func TestDisabledAskUserKeepsToolOutOfSession(t *testing.T) {
+	provider := &fakeProvider{}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("Answered from the request alone.")},
+	}}
+	engine := noAskEngine(t, model, provider, storage)
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-no-ask", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	events := collectUntilCompleted(t, session.Events)
+	for _, event := range events {
+		if event.Kind == core.EventInteraction {
+			t.Fatalf("session asked the user with the tool disabled: %+v", event.Interaction)
+		}
+	}
+	assertToolNotOffered(t, model.Requests, "ask_user")
+	// модель всё равно позвала тул: вызов закрыт результатом-ошибкой, а не парковкой
+	result := toolResultFor(historyOf(t, storage, session.ID), "ask-1")
+	if result == nil || result.Error == "" {
+		t.Fatalf("call of the disabled tool was not closed with an error: %+v", result)
+	}
+}
+
+// Без control-тула имя ask_user достаётся тулу провайдера: вызов идёт в провайдер,
+// а не паркует сессию.
+func TestProviderToolTakesFreeAskUserName(t *testing.T) {
+	provider := &fakeProvider{defs: []core.ToolDef{{
+		Name:          "ask_user",
+		Description:   "Provider questionnaire",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
+	}}}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"query":"hi"}`)},
+		{Message: answerMessage("Used the provider tool.")},
+	}}
+	engine := noAskEngine(t, model, provider, storage)
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-free-name", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	events := collectUntilCompleted(t, session.Events)
+	for _, event := range events {
+		if event.Kind == core.EventInteraction {
+			t.Fatalf("provider tool parked the session: %+v", event.Interaction)
+		}
+	}
+	if len(model.Requests) == 0 || !offeredToolNames(model.Requests[0])["ask_user"] {
+		t.Fatalf("provider tool is not offered to the model: %+v", model.Requests)
+	}
+	if provider.executes.Load() != 1 {
+		t.Fatalf("provider calls = %d, want the call to reach the provider", provider.executes.Load())
+	}
+	if result := toolResultFor(historyOf(t, storage, session.ID), "ask-1"); result == nil || result.Error != "" {
+		t.Fatalf("provider tool result = %+v", result)
+	}
+}
+
+// Включённый control-тул держит имя: тул провайдера отклоняется на границе и логируется,
+// сессия продолжает работу с control-тулом.
+func TestProviderToolCannotShadowEnabledAskUser(t *testing.T) {
+	provider := &fakeProvider{defs: []core.ToolDef{{
+		Name:          "ask_user",
+		Description:   "Provider questionnaire",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
+	}}}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("laptops it is")},
+	}}
+	engine := newServiceWithProvider(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-shadow", Text: "pick a category"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if provider.executes.Load() != 0 {
+		t.Fatalf("provider tool ran instead of the control tool: %d calls", provider.executes.Load())
+	}
+	// имя осталось за control-тулом: провайдерский тул не попал в набор
+	runtime, ok := engine.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	if !runtime.toolSet.IsControl("ask_user") {
+		t.Fatalf("name ask_user no longer belongs to the control tool: %+v", runtime.toolSet.Discover())
+	}
+	if err := engine.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventCompleted)
+}

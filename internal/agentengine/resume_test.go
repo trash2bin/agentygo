@@ -582,3 +582,79 @@ func TestReplyOnExternallySettledParkAbandonsRuntime(t *testing.T) {
 	}
 	readKind(t, next.Events, core.EventCompleted)
 }
+
+// Пауза, зафиксированная до смены флага, доотвечается: возобновление читает
+// состояние из store и не зависит от того, что тула больше нет в наборе.
+func TestParkedSessionAnsweredAfterAskUserDisabled(t *testing.T) {
+	ctx := context.Background()
+	storage := testMemoryStore()
+	loop := LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}}
+	before := newServiceWithProvider(t, model, testToolProvider{}, storage, loop)
+	if err := before.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := before.Start(ctx, StartRequest{FrontID: "cli", UserID: "u-flag-flip", Text: "pick a category"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	parked, err := storage.LoadState(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("load parked state: %v", err)
+	}
+
+	resumedModel := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("laptops it is")}}}
+	resumed := noAskEngine(t, resumedModel, testToolProvider{}, storage)
+	if err := resumed.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	attached, err := resumed.Attach(ctx, session.ID, "u-flag-flip")
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	readKind(t, attached.Events, core.EventInteraction)
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}
+	if err := resumed.Reply(ctx, session.ID, reply); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if terminal := readTerminal(t, attached.Events); terminal.Kind != core.EventCompleted {
+		t.Fatalf("terminal event = %q, want the resumed turn completed", terminal.Kind)
+	}
+
+	history := historyOf(t, storage, session.ID)
+	assertToolCallsHaveResults(t, history)
+	var closingResults int
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && part.ToolResult.CallID == "ask-1" {
+				closingResults++
+			}
+		}
+	}
+	if closingResults != 1 {
+		t.Fatalf("pending call closed %d times, want exactly one result", closingResults)
+	}
+	closing := toolResultFor(history, "ask-1")
+	if closing.Name != control.AskUserName || closing.Error != "" {
+		t.Fatalf("pending call closed with %+v, want the reply as output", closing)
+	}
+	var stored core.Reply
+	if err := json.Unmarshal(closing.Output, &stored); err != nil {
+		t.Fatalf("decode reply stored in the tool result: %v", err)
+	}
+	if len(stored.Answers) != 1 || stored.Answers[0].QuestionID != "category" || stored.Answers[0].Text != "laptops" {
+		t.Fatalf("stored reply = %+v, want the user's answers", stored)
+	}
+	loaded, err := storage.LoadState(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("load state after resume: %v", err)
+	}
+	if loaded.Status != core.StatusSucceeded {
+		t.Fatalf("status after resume = %q, want %q", loaded.Status, core.StatusSucceeded)
+	}
+	if loaded.Turns <= parked.Turns {
+		t.Fatalf("turns after resume = %d, want them continued past %d", loaded.Turns, parked.Turns)
+	}
+	assertToolNotOffered(t, resumedModel.Requests, "ask_user")
+}

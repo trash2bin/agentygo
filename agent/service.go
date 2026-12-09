@@ -33,6 +33,7 @@ func engineDeps(deps Dependencies) agentengine.Deps {
 		Meter:         deps.Meter,
 		Logger:        deps.Logger,
 		Loop:          deps.Loop,
+		Options:       deps.Options,
 	}
 }
 

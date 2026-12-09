@@ -36,6 +36,7 @@ func main() {
 	modelID := flag.String("model", "gpt-6-luna", "model id from the registry")
 	pool := flag.String("pool", "paid", "provider pool: free or paid")
 	userID := flag.String("user", "demo", "user id the budget is resolved for")
+	noAsk := flag.Bool("no-ask", false, "assemble the service without the ask_user control tool")
 	flag.Parse()
 
 	text := strings.TrimSpace(strings.Join(flag.Args(), " "))
@@ -43,13 +44,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, `usage: basic "your question"`)
 		os.Exit(2)
 	}
-	if err := run(*modelsPath, *baseURL, *modelID, *pool, *userID, text); err != nil {
+	if err := run(*modelsPath, *baseURL, *modelID, *pool, *userID, *noAsk, text); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run(modelsPath, baseURL, modelID, pool, userID, text string) error {
+func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -84,6 +85,7 @@ func run(modelsPath, baseURL, modelID, pool, userID, text string) error {
 		LLM: router, ToolProvider: noTools{},
 		Sessions: mem, Plans: mem, SessionSink: mem, UsageSink: mem, Conversations: mem,
 		Guard: agent.NilGuard{}, Meter: metrics, Logger: logger,
+		Options: agent.Options{DisableAskUser: noAsk},
 	})
 	if err != nil {
 		return fmt.Errorf("service: %w", err)

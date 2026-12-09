@@ -84,6 +84,10 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	if tool.Handler == nil {
 		return errors.New("tool handler is nil")
 	}
+	// занятое имя отбивается до генерации схемы: иначе оператор увидит не причину отказа
+	if err := r.nameTaken(tool.Name); err != nil {
+		return err
+	}
 	raw, err := SchemaOf[In]()
 	if err != nil {
 		return fmt.Errorf("tool %q schema generation failed: %w", tool.Name, err)
@@ -121,6 +125,10 @@ func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider
 	if provider == nil {
 		return errors.New("tool provider is nil")
 	}
+	// занятое имя отбивается до компиляции схемы: иначе оператор увидит не причину отказа
+	if err := r.nameTaken(definition.Name); err != nil {
+		return err
+	}
 	compiled, err := compileSchema(definition.InputSchema)
 	if err != nil {
 		return fmt.Errorf("tool %q has invalid JSON Schema: %w", definition.Name, err)
@@ -134,13 +142,20 @@ func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider
 	})
 }
 
+// отбивает занятое имя раньше прочих проверок; окончательное решение принимает register под блокировкой
+func (r *Registry) nameTaken(name string) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, exists := r.items[name]; exists {
+		return fmt.Errorf("tool %q is already registered", name)
+	}
+	return nil
+}
+
 func (r *Registry) register(item registeredTool) error {
 	definition := item.definition
 	if !validName.MatchString(definition.Name) {
 		return fmt.Errorf("tool name %q is invalid", definition.Name)
-	}
-	if !item.control && definition.Name == "ask_user" {
-		return fmt.Errorf("tool name %q is reserved", definition.Name)
 	}
 	if !item.control && definition.TimeoutMillis == 0 {
 		return fmt.Errorf("tool %q must declare timeout_millis", definition.Name)

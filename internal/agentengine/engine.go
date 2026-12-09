@@ -38,6 +38,8 @@ type Deps struct {
 	Meter         meter.Meter
 	Logger        *slog.Logger
 	Loop          LoopConfig
+	// Options необязательные настройки сборки; нулевое значение значит поумолчанию.
+	Options Options
 }
 
 // sessionEventBuffer ёмкость канала событий сессии: фронт читает его асинхронно.
@@ -450,8 +452,12 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 		return fmt.Errorf("discover marketplace tools: %w", err)
 	}
 	toolSet := tools.NewRegistry()
-	if err := control.RegisterAll(toolSet, controlSession{runtime: session}); err != nil {
-		return fmt.Errorf("register control tools: %w", err)
+	// порядок несущий: control-тул занимает имя раньше тулов провайдера, поэтому
+	// одноимённый тул провайдера отбивается проверкой дубликатов в register
+	if !s.deps.Options.DisableAskUser {
+		if err := control.RegisterAll(toolSet, controlSession{runtime: session}); err != nil {
+			return fmt.Errorf("register control tools: %w", err)
+		}
 	}
 	for _, definition := range definitions {
 		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {

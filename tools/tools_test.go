@@ -74,30 +74,32 @@ func TestTypedRegisterRejectsUnknownFields(t *testing.T) {
 	}
 }
 
-func TestRegistryRejectsReservedAndDuplicateNames(t *testing.T) {
+// Имя control-тула занимает набор его регистрацией: пока тул в реестре, одноимённый
+// тул провайдера отклоняется; без control-тула имя свободно.
+func TestRegistryReservesControlNamesByRegistration(t *testing.T) {
+	handler := func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil }
 	registry := NewRegistry()
-	if err := Register(registry, Typed[lookupInput, lookupOutput]{
-		Name:    "ask_user",
-		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
-	}); err == nil {
-		t.Fatal("reserved control name was accepted")
-	}
-	if err := Register(registry, Typed[lookupInput, lookupOutput]{
-		Name:    "ask_user",
-		Control: true,
-		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
-	}); err != nil {
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{Name: "ask_user", Control: true, Handler: handler}); err != nil {
 		t.Fatalf("control registration: %v", err)
 	}
-	duplicate := Typed[lookupInput, lookupOutput]{
-		Name:          "lookup",
-		TimeoutMillis: 30_000,
-		Handler:       func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+	shadow := Typed[lookupInput, lookupOutput]{Name: "ask_user", TimeoutMillis: 30_000, Handler: handler}
+	if err := Register(registry, shadow); err == nil {
+		t.Fatal("provider tool took the name of a registered control tool")
 	}
-	if err := Register(registry, duplicate); err != nil {
+
+	free := NewRegistry()
+	if err := Register(free, shadow); err != nil {
+		t.Fatalf("name is reserved without a control tool: %v", err)
+	}
+	if free.IsControl("ask_user") {
+		t.Fatal("provider tool registered as a control tool")
+	}
+
+	duplicate := Typed[lookupInput, lookupOutput]{Name: "lookup", TimeoutMillis: 30_000, Handler: handler}
+	if err := Register(free, duplicate); err != nil {
 		t.Fatal(err)
 	}
-	if err := Register(registry, duplicate); err == nil {
+	if err := Register(free, duplicate); err == nil {
 		t.Fatal("duplicate name was accepted")
 	}
 }
@@ -440,5 +442,20 @@ func TestRateLimitValuesReachTheLimiter(t *testing.T) {
 	}
 	if got := limiter.Burst(); got != 20 {
 		t.Fatalf("limiter burst = %v, want the configured 20", got)
+	}
+}
+
+// Занятое имя отбивается раньше схемы и таймаута: оператор видит причину отказа,
+// а не первую формальность, которую не прошёл тул провайдера.
+func TestRegisterRemoteReportsNameCollisionFirst(t *testing.T) {
+	registry := NewRegistry()
+	handler := func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil }
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{Name: "ask_user", Control: true, Handler: handler}); err != nil {
+		t.Fatalf("control registration: %v", err)
+	}
+	definition := core.ToolDef{Name: "ask_user", InputSchema: json.RawMessage(`{"type":"bogus"}`)}
+	err := registry.RegisterRemote(definition, &stubProvider{})
+	if err == nil || !strings.Contains(err.Error(), "already registered") {
+		t.Fatalf("collision error = %v, want the name collision to be reported first", err)
 	}
 }

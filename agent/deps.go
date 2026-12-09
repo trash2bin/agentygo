@@ -14,6 +14,7 @@ import (
 // здесь остаются имена, на которые опираются потребители.
 type (
 	LoopConfig      = core.LoopConfig
+	Options         = core.Options
 	BudgetResource  = core.BudgetResource
 	BudgetExhausted = core.BudgetExhausted
 )
@@ -51,4 +52,6 @@ type Dependencies struct {
 	Meter         meter.Meter
 	Logger        *slog.Logger
 	Loop          LoopConfig
+	// Options необязательные настройки сборки; нулевое значение значит поумолчанию
+	Options Options
 }

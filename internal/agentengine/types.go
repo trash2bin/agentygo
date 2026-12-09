@@ -12,6 +12,7 @@ type (
 	Session         = core.Session
 	StartRequest    = core.StartRequest
 	LoopConfig      = core.LoopConfig
+	Options         = core.Options
 	BudgetResource  = core.BudgetResource
 	BudgetExhausted = core.BudgetExhausted
 )

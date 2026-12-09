@@ -63,3 +63,52 @@ func (noTools) Discover(context.Context, []string) ([]core.ToolDef, error) { ret
 func (noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 	return nil, nil
 }
+
+// Публичный выключатель доходит до движка: собранный через фабрику сервис не
+// предлагает модели control-тул и не паркует сессию, даже если модель его зовёт.
+func TestServiceWithAskUserDisabledDoesNotPark(t *testing.T) {
+	deps := fullDeps(t)
+	deps.Options.DisableAskUser = true
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{
+			Kind:     "tool_call",
+			ToolCall: &core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+		}}}},
+		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Answered without asking."}}}},
+	}}
+	deps.LLM = model
+	service, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("assemble service: %v", err)
+	}
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-no-ask", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	completed := false
+	for event := range session.Events {
+		switch event.Kind {
+		case core.EventInteraction:
+			t.Fatalf("session asked the user with the tool disabled: %+v", event.Interaction)
+		case core.EventFailed:
+			t.Fatalf("session failed: %s", event.Error)
+		case core.EventCompleted:
+			completed = true
+		}
+		if completed {
+			break
+		}
+	}
+	if !completed {
+		t.Fatal("event channel closed before the session completed")
+	}
+	for i, request := range model.Requests {
+		// провайдер без тулов плюс выключенный control-тул: у сессии ноль тулов
+		if len(request.Tools) != 0 {
+			t.Fatalf("request %d offers tools with an empty set: %+v", i, request.Tools)
+		}
+	}
+}

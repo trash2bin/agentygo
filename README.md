@@ -131,12 +131,18 @@ definition has to declare `timeout_millis`; one that doesn't is logged and dropp
 at registration.
 
 `Guard` has no default on purpose: `agent.NilGuard{}` disables input checking
-visibly instead of by omission. The budget is resolved per user from `Plans` and has
-to name a model, a turn limit and a duration limit; cost and tool-call limits are
-optional, zero meaning no limit. `Pool` and `model_fallbacks` aren't validated at
-that point: the router rejects an unknown value at call time, which fails the
-session rather than the config. A `thinking` level the model doesn't declare is
-dropped silently.
+visibly instead of by omission. `Options: agent.Options{DisableAskUser: true}`
+does the same for the built-in `ask_user` tool: the tool leaves the session
+registry entirely, so the model never sees its description, sessions never park,
+and `Reply` with answers fails like any reply without a pending call. A session
+parked before the switch was flipped still resumes: the pause lives in the store,
+not in the registry. The name `ask_user` is reserved by registering the control
+tool, so with the tool disabled a provider may claim that name. The budget is
+resolved per user from `Plans` and has to name a model, a turn limit and a duration
+limit; cost and tool-call limits are optional, zero meaning no limit. `Pool` and
+`model_fallbacks` aren't validated at that point: the router rejects an unknown
+value at call time, which fails the session rather than the config. A `thinking`
+level the model doesn't declare is dropped silently.
 
 A runnable version of this wiring, with a front that answers `ask_user` from
 stdin, is in [`examples/basic`](examples/basic/main.go):
