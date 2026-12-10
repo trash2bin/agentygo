@@ -110,26 +110,28 @@ type Event struct {
 	Error       string         `json:"error,omitempty"`
 }
 
-type QuestionKind string
-
-const (
-	QuestionSingleChoice QuestionKind = "single_choice"
-	QuestionMultiChoice  QuestionKind = "multi_choice"
-	QuestionText         QuestionKind = "text"
-)
-
+// Interaction — опросник, который фронт показывает пользователю: вопросы
+// свободного текста и вопросы с выбором идут двумя списками, поэтому вид
+// вопроса — это принадлежность к списку, а не поле-дискриминатор.
 type Interaction struct {
-	ID        string     `json:"id,omitempty"`
-	Title     string     `json:"title,omitempty"`
-	Questions []Question `json:"questions" jsonschema:"minItems=1"`
+	ID       string             `json:"id,omitempty"`
+	Title    string             `json:"title,omitempty"`
+	FreeText []FreeTextQuestion `json:"free_text,omitempty" jsonschema:"minItems=1"`
+	Choices  []ChoiceQuestion   `json:"choices,omitempty" jsonschema:"minItems=1"`
 }
 
-type Question struct {
-	ID       string       `json:"id" jsonschema:"minLength=1"`
-	Kind     QuestionKind `json:"kind" jsonschema:"enum=single_choice,enum=multi_choice,enum=text"`
-	Title    string       `json:"title" jsonschema:"minLength=1"`
-	Options  []Option     `json:"options,omitempty"`
-	Required bool         `json:"required,omitempty"`
+type FreeTextQuestion struct {
+	ID       string `json:"id" jsonschema:"minLength=1"`
+	Title    string `json:"title" jsonschema:"minLength=1"`
+	Required bool   `json:"required,omitempty"`
+}
+
+type ChoiceQuestion struct {
+	ID       string   `json:"id" jsonschema:"minLength=1"`
+	Title    string   `json:"title" jsonschema:"minLength=1"`
+	Options  []Option `json:"options" jsonschema:"minItems=1"`
+	Multiple bool     `json:"multiple,omitempty"`
+	Required bool     `json:"required,omitempty"`
 }
 
 type Option struct {

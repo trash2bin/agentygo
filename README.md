@@ -147,6 +147,15 @@ limit; cost and tool-call limits are optional, zero meaning no limit. `Pool` and
 value at call time, which fails the session rather than the config. A `thinking`
 level the model doesn't declare is dropped silently.
 
+The questionnaire a session parks on is a `core.Interaction` with two lists:
+`free_text` for questions the user answers in their own words, and `choices` for
+questions answered from `options`, where `multiple` marks a multi-select. Question
+ids are unique across both lists; a `core.Reply` references them by `question_id`
+and carries `values` for a selection or `text` for free-form words. Upgrading across
+a parked session is not supported: `pending_input` written by an older version
+decodes silently and loses its choices, so finish or cancel parked sessions before
+the upgrade.
+
 A runnable version of this wiring, with a front that answers `ask_user` from
 stdin, is in [`examples/basic`](examples/basic/main.go):
 

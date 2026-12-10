@@ -503,7 +503,7 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{
 		Responses: []llm.Response{
-			{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`)},
+			{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"category","title":"Which category?","required":true}]}`)},
 			{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
 			{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Found a laptop for $42."}}}, Usage: core.Usage{InputTokens: 10, OutputTokens: 5, CostUSD: 0.01}},
 		},
@@ -518,7 +518,7 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	interaction := readKind(t, session.Events, core.EventInteraction)
-	if interaction.Interaction == nil || len(interaction.Interaction.Questions) != 1 {
+	if interaction.Interaction == nil || len(interaction.Interaction.FreeText) != 1 {
 		t.Fatalf("interaction = %+v", interaction)
 	}
 	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
@@ -577,7 +577,7 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
-	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)}}}
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"q","title":"Question?"}]}`)}}}
 	service := newServiceWithGuard(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2}, blockGuard{markers: []string{"ignore previous instructions"}})
 	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u2", Text: "hello", Sources: []string{"demo"}})

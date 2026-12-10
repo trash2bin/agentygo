@@ -19,7 +19,11 @@ func RegisterAll(r *tools.Registry, session Session) error {
 		Description: prompts.AskUserDescription(),
 		Control:     true,
 		Handler: func(_ context.Context, callID string, in AskUserInput) (core.Reply, error) {
-			session.SetPending(core.Interaction{ID: callID, Title: in.Title, Questions: in.Questions})
+			interaction, err := in.interaction(callID)
+			if err != nil {
+				return core.Reply{}, err
+			}
+			session.SetPending(interaction)
 			return core.Reply{}, ErrParked
 		},
 	}); err != nil {

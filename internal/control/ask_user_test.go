@@ -51,44 +51,67 @@ func rejected(t *testing.T, registry *tools.Registry, call string) string {
 }
 
 func TestAskUserRejectsEmptyQuestionID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"","kind":"text","title":"Title"}]}`)
-	if !strings.Contains(message, "/questions/0/id") || !strings.Contains(message, "minLength") {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"","title":"Title"}]}`)
+	if !strings.Contains(message, "/free_text/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyQuestionTitle(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"text","title":""}]}`)
-	if !strings.Contains(message, "/questions/0/title") || !strings.Contains(message, "minLength") {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"q","title":""}]}`)
+	if !strings.Contains(message, "/free_text/0/title") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"single_choice","title":"Pick","options":[{"id":"","label":"Red"}]}]}`)
-	if !strings.Contains(message, "/questions/0/options/0/id") || !strings.Contains(message, "minLength") {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"","label":"Red"}]}]}`)
+	if !strings.Contains(message, "/choices/0/options/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionLabel(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"single_choice","title":"Pick","options":[{"id":"red","label":""}]}]}`)
-	if !strings.Contains(message, "/questions/0/options/0/label") || !strings.Contains(message, "minLength") {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"red","label":""}]}]}`)
+	if !strings.Contains(message, "/choices/0/options/0/label") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
+// Обязательность вариантов у выбора выражена обычным required: отказ указывает
+// на конкретное поле списка выбора, а не на невыполненное условие.
 func TestAskUserRejectsChoiceWithoutOptions(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"color","kind":"single_choice","title":"Pick a color"}]}`)
-	if !strings.Contains(message, "missing property 'options'") {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"color","title":"Pick a color"}]}`)
+	if !strings.Contains(message, "missing property 'options'") || !strings.Contains(message, "/choices/0") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
-func TestAskUserRejectsUnknownQuestionKind(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"questions":[{"id":"q","kind":"survey","title":"Title"}]}`)
-	if !strings.Contains(message, "value must be one of") || !strings.Contains(message, "/questions/0/kind") {
+func TestAskUserRejectsEmptyQuestionnaire(t *testing.T) {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{}`)
+	if !strings.Contains(message, "anyOf") || !strings.Contains(message, "missing property 'free_text'") {
 		t.Fatalf("message = %q", message)
+	}
+}
+
+// Поле kind осталось только у старой формы: для новой это поле вне схемы.
+func TestAskUserRejectsKindField(t *testing.T) {
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"q","kind":"text","title":"Title"}]}`)
+	if !strings.Contains(message, "additional properties 'kind' not allowed") {
+		t.Fatalf("message = %q", message)
+	}
+}
+
+// Идентификаторы уникальны в пределах опросника: схема это правило не выражает,
+// поэтому отказ приходит из хендлера текстом из источника промптов.
+func TestAskUserRejectsDuplicateQuestionID(t *testing.T) {
+	session := &fakeSession{}
+	message := rejected(t, newControlRegistry(t, session), `{"free_text":[{"id":"q","title":"One"}],"choices":[{"id":"q","title":"Two","options":[{"id":"a","label":"A"}]}]}`)
+	if message != prompts.AskUserDuplicateQuestionID("q") {
+		t.Fatalf("message = %q", message)
+	}
+	if len(session.pending) != 0 {
+		t.Fatalf("rejected call parked the session: %+v", session)
 	}
 }
 
@@ -106,7 +129,7 @@ func TestAskUserRejectedCallNeverReachesHandler(t *testing.T) {
 func TestAskUserValidCallParksSession(t *testing.T) {
 	session := &fakeSession{}
 	registry := newControlRegistry(t, session)
-	_, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)})
+	_, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"free_text":[{"id":"q","title":"Question?"}]}`)})
 	if !errors.Is(err, ErrParked) {
 		t.Fatalf("valid call error = %v, want ErrParked", err)
 	}
@@ -155,29 +178,31 @@ func TestAskUserSchemaWithoutRefsCompiles(t *testing.T) {
 	_ = compiledInputSchema(t)
 }
 
-func TestAskUserSchemaCoversEnumAndChoiceCondition(t *testing.T) {
-	schema, _ := inputSchema(t)
-	questions, ok := schema.Properties.Get("questions")
-	if !ok {
-		t.Fatal("questions property missing")
+// Схема опроса не содержит условных конструкций: правило «у выбора есть варианты»
+// видно модели как обычная обязательность поля.
+func TestAskUserSchemaHasNoConditionalKeywords(t *testing.T) {
+	schema, raw := inputSchema(t)
+	for _, keyword := range []string{`"if"`, `"then"`, `"else"`, `"oneOf"`, `"not"`} {
+		if strings.Contains(string(raw), keyword) {
+			t.Fatalf("schema contains %s: %s", keyword, raw)
+		}
 	}
-	if questions.MinItems == nil || *questions.MinItems != 1 {
-		t.Fatalf("questions minItems = %v, want 1", questions.MinItems)
+	if len(schema.AnyOf) != 2 {
+		t.Fatalf("root anyOf = %+v, want two branches", schema.AnyOf)
 	}
-	item := questions.Items
-	if item == nil {
-		t.Fatal("questions items missing")
+	choices, ok := schema.Properties.Get("choices")
+	if !ok || choices.Items == nil {
+		t.Fatal("choices items missing")
 	}
-	kind, ok := item.Properties.Get("kind")
-	if !ok || len(kind.Enum) != 3 {
-		t.Fatalf("kind enum = %+v, want 3 values", kind.Enum)
+	if choices.MinItems == nil || *choices.MinItems != 1 {
+		t.Fatalf("choices minItems = %v, want 1", choices.MinItems)
 	}
-	if item.If == nil || item.Then == nil {
-		t.Fatalf("choice condition missing: if=%+v then=%+v", item.If, item.Then)
-	}
-	options, ok := item.Then.Properties.Get("options")
+	options, ok := choices.Items.Properties.Get("options")
 	if !ok || options.MinItems == nil || *options.MinItems != 1 {
-		t.Fatalf("then.options = %+v, want minItems 1", options)
+		t.Fatalf("choices.options = %+v, want minItems 1", options)
+	}
+	if !slices.Contains(choices.Items.Required, "options") {
+		t.Fatalf("choices required = %v, want options", choices.Items.Required)
 	}
 }
 
@@ -192,24 +217,25 @@ func validateInput(t *testing.T, call string) error {
 
 func TestAskUserSchemaRequiredSemantics(t *testing.T) {
 	schema, _ := inputSchema(t)
-	if len(schema.Required) != 1 || schema.Required[0] != "questions" {
-		t.Fatalf("root required = %v, want [questions]", schema.Required)
+	if len(schema.Required) != 0 {
+		t.Fatalf("root required = %v, want none: at least one list is required via anyOf", schema.Required)
 	}
 	if _, ok := schema.Properties.Get("id"); ok {
 		t.Fatal("interaction id must not be a model field: it is assigned from the call id")
 	}
-	questions, _ := schema.Properties.Get("questions")
-	item := questions.Items
-	for _, name := range []string{"id", "kind", "title"} {
-		found := slices.Contains(item.Required, name)
-		if !found {
-			t.Errorf("question required = %v, want %q", item.Required, name)
+	for _, name := range []string{"free_text", "choices"} {
+		questions, ok := schema.Properties.Get(name)
+		if !ok || questions.Items == nil {
+			t.Fatalf("%s items missing", name)
+		}
+		for _, field := range []string{"id", "title"} {
+			if !slices.Contains(questions.Items.Required, field) {
+				t.Errorf("%s required = %v, want %q", name, questions.Items.Required, field)
+			}
 		}
 	}
-	if slices.Contains(schema.Required, "id") {
-		t.Fatal("interaction id must be optional: it is filled from the call id")
-	}
-	options, _ := item.Properties.Get("options")
+	choices, _ := schema.Properties.Get("choices")
+	options, _ := choices.Items.Properties.Get("options")
 	for _, name := range []string{"id", "label"} {
 		if !slices.Contains(options.Items.Required, name) {
 			t.Errorf("option required = %v, want %q", options.Items.Required, name)
@@ -218,7 +244,7 @@ func TestAskUserSchemaRequiredSemantics(t *testing.T) {
 }
 
 func TestAskUserSchemaValidatesFixtureCall(t *testing.T) {
-	minimal := `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`
+	minimal := `{"free_text":[{"id":"q","title":"Question?"}]}`
 	if err := validateInput(t, minimal); err != nil {
 		t.Fatalf("minimal fixture call rejected: %v", err)
 	}
@@ -281,7 +307,7 @@ func jsonEqual(got, want []byte) bool {
 
 // Идентификатор опроса назначает runtime: присланное моделью поле отклоняется схемой.
 func TestAskUserRejectsModelChosenID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"id":"model-chosen","questions":[{"id":"q","kind":"text","title":"Question?"}]}`)
+	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"id":"model-chosen","free_text":[{"id":"q","title":"Question?"}]}`)
 	if !strings.Contains(message, "additional properties 'id' not allowed") {
 		t.Errorf("rejection does not point at the model-chosen field: %q", message)
 	}

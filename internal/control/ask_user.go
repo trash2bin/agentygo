@@ -3,31 +3,48 @@
 package control
 
 import (
+	"errors"
+
 	"github.com/invopop/jsonschema"
 
 	"github.com/trash2bin/agentygo/core"
+	"github.com/trash2bin/agentygo/prompts"
 )
 
 // AskUserInput — аргументы ask_user; идентификатор опроса назначает runtime из
-// идентификатора вызова, поэтому поля id в аргументах модели нет.
+// идентификатора вызова, поэтому поля id в аргументах модели нет. Вопросы идут
+// двумя списками: вид вопроса выводится из списка, а не из поля-дискриминатора.
 type AskUserInput struct {
-	Title     string          `json:"title,omitempty"`
-	Questions []core.Question `json:"questions" jsonschema:"minItems=1"`
+	Title    string                  `json:"title,omitempty"`
+	FreeText []core.FreeTextQuestion `json:"free_text,omitempty" jsonschema:"minItems=1"`
+	Choices  []core.ChoiceQuestion   `json:"choices,omitempty" jsonschema:"minItems=1"`
 }
 
-// JSONSchemaExtend добавляет условие, которое не выводится из типов:
-// вопрос с выбором обязан иметь непустой список вариантов.
+// JSONSchemaExtend требует хотя бы один вопрос: пустой опросник нечего показывать
+// фронту, а из двух необязательных списков это не выводится.
 func (AskUserInput) JSONSchemaExtend(s *jsonschema.Schema) {
-	questions, ok := s.Properties.Get("questions")
-	if !ok || questions.Items == nil || questions.Items.Properties == nil {
-		return
+	s.AnyOf = []*jsonschema.Schema{
+		{Required: []string{"free_text"}},
+		{Required: []string{"choices"}},
 	}
-	minItems := uint64(1)
-	kind := &jsonschema.Schema{Enum: []any{string(core.QuestionSingleChoice), string(core.QuestionMultiChoice)}}
-	condition := &jsonschema.Schema{Properties: jsonschema.NewProperties(), Required: []string{"kind"}}
-	condition.Properties.Set("kind", kind)
-	requireOptions := &jsonschema.Schema{Properties: jsonschema.NewProperties(), Required: []string{"options"}}
-	requireOptions.Properties.Set("options", &jsonschema.Schema{MinItems: &minItems})
-	questions.Items.If = condition
-	questions.Items.Then = requireOptions
+}
+
+// interaction собирает опросник и проверяет правило, невыразимое схемой:
+// идентификаторы вопросов уникальны в пределах опросника, иначе ответ фронта
+// неоднозначен.
+func (in AskUserInput) interaction(callID string) (core.Interaction, error) {
+	seen := make(map[string]struct{}, len(in.FreeText)+len(in.Choices))
+	for _, question := range in.FreeText {
+		if _, duplicate := seen[question.ID]; duplicate {
+			return core.Interaction{}, errors.New(prompts.AskUserDuplicateQuestionID(question.ID))
+		}
+		seen[question.ID] = struct{}{}
+	}
+	for _, question := range in.Choices {
+		if _, duplicate := seen[question.ID]; duplicate {
+			return core.Interaction{}, errors.New(prompts.AskUserDuplicateQuestionID(question.ID))
+		}
+		seen[question.ID] = struct{}{}
+	}
+	return core.Interaction{ID: callID, Title: in.Title, FreeText: in.FreeText, Choices: in.Choices}, nil
 }

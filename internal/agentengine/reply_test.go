@@ -11,10 +11,10 @@ import (
 )
 
 func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
-	interaction := &core.Interaction{Questions: []core.Question{
-		{ID: "color", Kind: core.QuestionSingleChoice, Required: true, Options: []core.Option{{ID: "red"}, {ID: "blue"}}},
-		{ID: "notes", Kind: core.QuestionText},
-	}}
+	interaction := &core.Interaction{
+		Choices:  []core.ChoiceQuestion{{ID: "color", Required: true, Options: []core.Option{{ID: "red"}, {ID: "blue"}}}},
+		FreeText: []core.FreeTextQuestion{{ID: "notes"}},
+	}
 	if err := validateReply(interaction, core.Reply{Answers: []core.Answer{{QuestionID: "color", Values: []string{"green"}}}}); err == nil {
 		t.Fatal("unknown option was accepted")
 	}
@@ -32,9 +32,9 @@ func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
 // TestValidateReplyAcceptsOwnWordsOnChoice: фронт может дать свой ответ словами —
 // вместо выбора у одиночного вопроса и вместе с ним у множественного.
 func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {
-	interaction := &core.Interaction{Questions: []core.Question{
-		{ID: "color", Kind: core.QuestionSingleChoice, Required: true, Options: []core.Option{{ID: "red"}, {ID: "blue"}}},
-	}}
+	interaction := &core.Interaction{
+		Choices: []core.ChoiceQuestion{{ID: "color", Required: true, Options: []core.Option{{ID: "red"}, {ID: "blue"}}}},
+	}
 	cases := []struct {
 		name   string
 		answer core.Answer
@@ -54,9 +54,9 @@ func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {
 			t.Fatalf("%s: accepted", test.name)
 		}
 	}
-	multi := &core.Interaction{Questions: []core.Question{
-		{ID: "tags", Kind: core.QuestionMultiChoice, Required: true, Options: []core.Option{{ID: "a"}, {ID: "b"}}},
-	}}
+	multi := &core.Interaction{
+		Choices: []core.ChoiceQuestion{{ID: "tags", Multiple: true, Required: true, Options: []core.Option{{ID: "a"}, {ID: "b"}}}},
+	}
 	for _, answer := range []core.Answer{
 		{QuestionID: "tags", Values: []string{"a"}, Text: "and c"},
 		{QuestionID: "tags", Text: "c"},

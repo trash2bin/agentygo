@@ -80,7 +80,7 @@ func resumeState() core.SessionState {
 		Usage:          core.Usage{InputTokens: 7, OutputTokens: 5, CostUSD: 0.25},
 		ActiveMillis:   1234,
 		Sources:        []string{"demo"},
-		PendingInput:   &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
+		PendingInput:   &core.Interaction{ID: "ask-1", FreeText: []core.FreeTextQuestion{{ID: "q", Title: "Question?"}}},
 		PendingCallID:  "ask-1",
 		UpdatedAtUnix:  42,
 	}

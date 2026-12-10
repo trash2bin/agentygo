@@ -27,6 +27,10 @@ func AskUserSinglePending() string {
 	return mustRender("ask_user_single_pending.tmpl", nil)
 }
 
+func AskUserDuplicateQuestionID(id string) string {
+	return mustRender("ask_user_duplicate_question_id.tmpl", struct{ ID string }{id})
+}
+
 func ToolUnknown(name string) string {
 	return mustRender("tool_unknown.tmpl", struct{ Name string }{name})
 }

@@ -354,7 +354,7 @@ func toolResultFor(history []core.Message, callID string) *core.ToolResult {
 	return nil
 }
 
-const questionArgs = `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`
+const questionArgs = `{"free_text":[{"id":"category","title":"Which category?","required":true}]}`
 
 type testToolProvider struct{}
 
@@ -588,7 +588,7 @@ func storedParkedState() core.SessionState {
 		ID: "s1", UserID: "u1", ConversationID: "c1", Status: core.StatusWaiting,
 		Budget:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:         1,
-		PendingInput:  &core.Interaction{ID: "ask-1", Questions: []core.Question{{ID: "q", Kind: core.QuestionText, Title: "Question?"}}},
+		PendingInput:  &core.Interaction{ID: "ask-1", FreeText: []core.FreeTextQuestion{{ID: "q", Title: "Question?"}}},
 		PendingCallID: "ask-1",
 	}
 }

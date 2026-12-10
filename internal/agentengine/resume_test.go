@@ -375,7 +375,7 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"category","kind":"text","title":"Which category?","required":true}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"category","title":"Which category?","required":true}]}`)},
 		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "Found a laptop for $42."}}}},
 	}}
@@ -424,7 +424,7 @@ func TestAskUserReplyWriteFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := &failReplyResultAppendStore{Memory: testMemoryStore()}
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"q","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
 	_ = service.RegisterFront("cli")
@@ -451,7 +451,7 @@ func TestAskUserCommitSaveFailureEndsTurn(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := &failNextSaveStore{Memory: testMemoryStore()}
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"q","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
 	_ = service.RegisterFront("cli")

@@ -261,7 +261,7 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"color","kind":"single_choice","title":"Pick a color"}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"choices":[{"id":"color","title":"Pick a color"}]}`)},
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
 	}}
 	service := newTestService(t, model, provider, storage)

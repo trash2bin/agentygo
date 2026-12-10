@@ -135,7 +135,18 @@ func answer(ctx context.Context, service *agent.Service, session agent.Session,
 ) error {
 	interaction := event.Interaction
 	reply := core.Reply{}
-	for _, question := range interaction.Questions {
+	for _, question := range interaction.FreeText {
+		fmt.Printf("\n%s\n", question.Title)
+		line, err := stdin.ReadString('\n')
+		if err != nil {
+			return fmt.Errorf("read answer: %w", err)
+		}
+		reply.Answers = append(reply.Answers, core.Answer{
+			QuestionID: question.ID,
+			Text:       strings.TrimSpace(line),
+		})
+	}
+	for _, question := range interaction.Choices {
 		fmt.Printf("\n%s\n", question.Title)
 		for _, option := range question.Options {
 			fmt.Printf("  %s) %s\n", option.ID, option.Label)

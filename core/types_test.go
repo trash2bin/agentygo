@@ -10,7 +10,7 @@ func TestInteractionEventRoundTripPreservesFields(t *testing.T) {
 	want := Event{
 		SessionID:   "session-1",
 		Kind:        EventInteraction,
-		Interaction: &Interaction{ID: "interaction-1", Title: "Choose", Questions: []Question{{ID: "q1", Kind: QuestionSingleChoice, Title: "Color?", Required: true, Options: []Option{{ID: "red", Label: "Red"}}}}},
+		Interaction: &Interaction{ID: "interaction-1", Title: "Choose", Choices: []ChoiceQuestion{{ID: "q1", Title: "Color?", Required: true, Options: []Option{{ID: "red", Label: "Red"}}}}},
 	}
 	data, err := json.Marshal(want)
 	if err != nil {
@@ -20,7 +20,7 @@ func TestInteractionEventRoundTripPreservesFields(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.SessionID != want.SessionID || got.Interaction.Questions[0].Options[0].Label != "Red" {
+	if got.SessionID != want.SessionID || got.Interaction.Choices[0].Options[0].Label != "Red" {
 		t.Fatalf("round trip = %+v", got)
 	}
 }
@@ -33,7 +33,7 @@ func waitingState() SessionState {
 		ID: "s1", UserID: "u1", ConversationID: "c1", Status: StatusWaiting,
 		Budget:        Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 		Turns:         1,
-		PendingInput:  &Interaction{ID: "ask-1", Questions: []Question{{ID: "q", Kind: QuestionText, Title: "Question?"}}},
+		PendingInput:  &Interaction{ID: "ask-1", FreeText: []FreeTextQuestion{{ID: "q", Title: "Question?"}}},
 		PendingCallID: "ask-1",
 	}
 }

@@ -22,7 +22,7 @@ func TestPromptTexts(t *testing.T) {
 		{
 			name: "AskUserDescription",
 			got:  AskUserDescription(),
-			want: "Ask the user for missing information and wait for a reply.",
+			want: "Ask the user for missing information and wait for a reply. Put questions answered from a list of options into choices, and questions answered in the user's own words into free_text.",
 		},
 		{
 			name: "ToolUnknown",
@@ -92,19 +92,20 @@ func TestPromptTexts(t *testing.T) {
 // Модель читает эти тексты как есть: кириллица или пустой вывод регрессия контракта.
 func TestModelTextsHaveNoCyrillic(t *testing.T) {
 	accessors := map[string]string{
-		"WrapUp":                WrapUp(),
-		"AskUserDescription":    AskUserDescription(),
-		"AskUserDeclined":       AskUserDeclined(),
-		"AskUserSinglePending":  AskUserSinglePending(),
-		"ToolUnknown":           ToolUnknown("name"),
-		"ToolBudgetReached":     ToolBudgetReached(),
-		"ToolCallLimit":         ToolCallLimit("name"),
-		"ToolArgumentsTooLarge": ToolArgumentsTooLarge("name", 1024),
-		"ToolUnavailableFinal":  ToolUnavailableFinal(),
-		"ToolArgsInvalidJson":   ToolArgsInvalidJson("snippet"),
-		"ToolTimeout":           ToolTimeout("name", 30*time.Second),
-		"ToolCallInterrupted":   ToolCallInterrupted(),
-		"ToolCallCancelled":     ToolCallCancelled(),
+		"WrapUp":                     WrapUp(),
+		"AskUserDescription":         AskUserDescription(),
+		"AskUserDeclined":            AskUserDeclined(),
+		"AskUserSinglePending":       AskUserSinglePending(),
+		"AskUserDuplicateQuestionID": AskUserDuplicateQuestionID("q"),
+		"ToolUnknown":                ToolUnknown("name"),
+		"ToolBudgetReached":          ToolBudgetReached(),
+		"ToolCallLimit":              ToolCallLimit("name"),
+		"ToolArgumentsTooLarge":      ToolArgumentsTooLarge("name", 1024),
+		"ToolUnavailableFinal":       ToolUnavailableFinal(),
+		"ToolArgsInvalidJson":        ToolArgsInvalidJson("snippet"),
+		"ToolTimeout":                ToolTimeout("name", 30*time.Second),
+		"ToolCallInterrupted":        ToolCallInterrupted(),
+		"ToolCallCancelled":          ToolCallCancelled(),
 	}
 	for name, text := range accessors {
 		t.Run(name, func(t *testing.T) {
@@ -126,5 +127,8 @@ func TestToolTextsSubstituteInput(t *testing.T) {
 	}
 	if snippet := ToolArgsInvalidJson("snippet-marker"); !strings.Contains(snippet, "snippet-marker") {
 		t.Fatalf("snippet is not substituted: %q", snippet)
+	}
+	if message := AskUserDuplicateQuestionID("question-marker"); !strings.Contains(message, "question-marker") {
+		t.Fatalf("question id is not substituted: %q", message)
 	}
 }

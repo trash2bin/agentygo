@@ -114,8 +114,8 @@ func TestParkingStateInStore(t *testing.T) {
 		if state.PendingInput.ID != "ask-1" {
 			t.Errorf("pending input id = %q, want call id %q", state.PendingInput.ID, "ask-1")
 		}
-		if len(state.PendingInput.Questions) != 1 {
-			t.Errorf("pending input questions = %d, want 1", len(state.PendingInput.Questions))
+		if len(state.PendingInput.FreeText) != 1 {
+			t.Errorf("pending input questions = %d, want 1", len(state.PendingInput.FreeText))
 		}
 	}
 	history, err := storage.LoadHistory(context.Background(), state.ConversationID)
@@ -608,7 +608,7 @@ func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := &failWaitingStore{Memory: testMemoryStore()}
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"q","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
 	_ = service.RegisterFront("cli")
@@ -637,7 +637,7 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 	provider := &fakeProvider{}
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
-		{Message: toolMessage("ask_user", "ask-1", `{"questions":[{"id":"q","kind":"text","title":"Question?"}]}`)},
+		{Message: toolMessage("ask_user", "ask-1", `{"free_text":[{"id":"q","title":"Question?"}]}`)},
 	}}
 	service := newTestService(t, model, provider, storage)
 	_ = service.RegisterFront("cli")
