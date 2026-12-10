@@ -5,6 +5,7 @@
 #   ./scripts/check.sh            всё, кроме уязвимостей
 #   ./scripts/check.sh fmt        gofmt + gofumpt
 #   ./scripts/check.sh lint       go.mod + go vet + staticcheck + golangci-lint
+#   ./scripts/check.sh api        публичная поверхность против последнего тега
 #   ./scripts/check.sh test       go test -race
 #   ./scripts/check.sh vuln       govulncheck (медленно: тянет базу уязвимостей)
 #
@@ -19,6 +20,7 @@ GOFUMPT=mvdan.cc/gofumpt@v0.12.0
 STATICCHECK=honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOLANGCI=github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 GOVULNCHECK=golang.org/x/vuln/cmd/govulncheck@v1.9.0
+APIDIFF=golang.org/x/exp/cmd/apidiff@v0.0.0-20261206190424-7640f1e0f9bf
 
 skip=${CHECK_SKIP:-}
 wants() { case ",${skip}," in *",$1,"*) return 1 ;; *) return 0 ;; esac; }
@@ -82,6 +84,47 @@ lint_step() {
 	"$(tool golangci-lint "$GOLANGCI")" run
 }
 
+# сверяет экспортируемую поверхность с последним тегом: ломающее изменение
+# допустимо только при минорном VERSION, иначе прогон падает.
+api_step() {
+	step api
+	if [ ! -f VERSION ]; then
+		printf 'нет файла VERSION\n' >&2
+		return 1
+	fi
+	local last pending module tmp tree diff apidiff
+	last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+	if [ -z "$last" ]; then
+		printf 'тегов нет: сравнивать не с чем\n'
+		return 0
+	fi
+	if ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+		printf 'коммит %s недоступен (мелкий клон): шаг пропущен\n' "$last"
+		return 0
+	fi
+	pending=$(tr -d '[:space:]' <VERSION)
+	module=$(go list -m)
+	tmp=$(mktemp -d)
+	tree=$tmp/tree
+	apidiff=$(tool apidiff "$APIDIFF")
+	git worktree add --detach --quiet "$tree" "$last"
+	(cd "$tree" && "$apidiff" -m -w "$tmp/base.api" "$module")
+	git worktree remove "$tree" 2>/dev/null || rm -rf "$tree"
+	git worktree prune
+	diff=$("$apidiff" -m -incompatible "$tmp/base.api" "$module" || true)
+	rm -rf "$tmp"
+	if [ -z "$diff" ]; then
+		printf 'совместимо с %s\n' "$last"
+		return 0
+	fi
+	printf '%s\n' "$diff"
+	if [ "${pending%.*}" = "${last%.*}" ]; then
+		printf '\n%s ломает публичную поверхность, а %s — патч: подними VERSION до минора\n' "$pending" "$last" >&2
+		return 1
+	fi
+	printf '\nломающее изменение объявлено: %s -> %s\n' "$last" "$pending"
+}
+
 test_step() {
 	step test
 	# shellcheck disable=SC2086 # CHECK_TEST_FLAGS задаётся набором флагов через пробел
@@ -97,14 +140,16 @@ case "${1:-all}" in
 all)
 	fmt_step
 	lint_step
+	api_step
 	test_step
 	;;
 fmt) fmt_step ;;
 lint) lint_step ;;
+api) api_step ;;
 test) test_step ;;
 vuln) vuln_step ;;
 *)
-	printf 'usage: %s [all|fmt|lint|test|vuln]\n' "$0" >&2
+	printf 'usage: %s [all|fmt|lint|api|test|vuln]\n' "$0" >&2
 	exit 2
 	;;
 esac

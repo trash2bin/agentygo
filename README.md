@@ -209,6 +209,35 @@ are the reasons for the shape of the kernel.
   primitives. If your use case is a demo for a handful of users, most of this
   machinery is overkill.
 
+## Versioning
+
+The module is pre-1.0, and Go defines what that means: a v0 release carries no
+stability promise. A breaking change therefore only ever lands in a minor bump —
+no matter how small it looks — and a patch bump stays compatible. The release under
+development is declared in `VERSION`, and the gate compares the exported surface
+against the last tag with `apidiff` (`./scripts/check.sh api`), so a patch that
+drops a name fails here instead of in your build.
+
+Pin the exact version, because `go get -u` walks straight across v0 minor bumps:
+
+```
+go get github.com/trash2bin/agentygo@v0.1.0
+```
+
+- `v0.2.0` may remove or rename a package, type or field, shrink the surface,
+  change the meaning of a config field, change `tools.Register` behaviour, change
+  the model registry JSON shape, or raise the `go` directive.
+- `v0.1.1` only adds API and fixes bugs, and an addition leaves exported interfaces
+  alone: a new method breaks every implementer.
+- A release candidate carries a pre-release suffix (`v0.2.0-rc.1`) and is never
+  picked up by `@latest`; you have to ask for it by name.
+
+Published tags are immutable, because Go authenticates a download against the first
+copy it saw: a broken release is retracted in the next patch, never re-tagged.
+Crossing to `v1.0.0` freezes the surface — after that, a breaking change needs a
+`/v2` module path. The tag annotation is the release note, and the archived changes
+under [`openspec/changes/archive/`](openspec/changes/archive/) are the changelog.
+
 ## Specs
 
 Requirements live in [`openspec/specs/`](openspec/specs/), one directory per
@@ -221,8 +250,9 @@ itself is [OpenSpec](https://github.com/Fission-AI/OpenSpec).
 ## Checks
 
 `./scripts/check.sh` runs the gate locally and in CI: formatting, vet, staticcheck,
-golangci-lint, module tidiness and `go test -race`. The script installs the tools it
-needs, so tool versions live there; only the linter image tag is pinned in CI.
+golangci-lint, module tidiness, the API diff against the last tag and `go test -race`.
+The script installs the tools it needs, so tool versions live there; only the linter
+image tag is pinned in CI.
 
 ## License
 

@@ -44,6 +44,14 @@ static:
   script:
     - CHECK_SKIP=golangci-lint ./scripts/check.sh lint
 
+# apidiff сверяется с последним тегом, поэтому нужен полный клон с тегами
+api:
+  stage: lint
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - ./scripts/check.sh api
+
 golangci-lint:
   stage: lint
   image:
