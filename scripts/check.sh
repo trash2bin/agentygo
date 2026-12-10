@@ -11,6 +11,7 @@
 #
 # CHECK_SKIP=golangci-lint — пропустить шаг (в CI линтер идёт своим образом).
 # CHECK_TEST_FLAGS — дополнительные флаги go test (например -coverprofile=cover.out).
+# CHECK_ALLOW_NO_TAG=1 — пропустить шаг api, когда предыдущего тега нет (тарбол, мелкий клон).
 #
 # Версии тулов живут только здесь; GOLANGCI_IMAGE в .gitlab-ci.yml меняется вместе с GOLANGCI_LINT.
 set -euo pipefail
@@ -23,6 +24,7 @@ GOVULNCHECK=golang.org/x/vuln/cmd/govulncheck@v1.9.0
 APIDIFF=golang.org/x/exp/cmd/apidiff@v0.0.0-20261206190424-7640f1e0f9bf
 
 skip=${CHECK_SKIP:-}
+unchecked=
 wants() { case ",${skip}," in *",$1,"*) return 1 ;; *) return 0 ;; esac; }
 step() { printf '\n== %s\n' "$1"; }
 
@@ -109,7 +111,19 @@ version_is_release() {
 	[ -z "$pending_pre" ] && [ -n "$last_pre" ]
 }
 
-# сверяет экспортируемую поверхность с последним тегом: ломающее изменение
+# api_unchecked решает, что делать без базы для сравнения: пропуск только по явной
+# ручке, иначе провал. Проверка, которая выключается сама, хуже отсутствующей.
+api_unchecked() {
+	if [ -n "${CHECK_ALLOW_NO_TAG:-}" ]; then
+		unchecked=' (api не проверялся)'
+		printf '%s: шаг пропущен по CHECK_ALLOW_NO_TAG\n' "$1"
+		return 0
+	fi
+	printf '\n%s.\n%s\nПропустить шаг явно: CHECK_ALLOW_NO_TAG=1 %s api\n' "$1" "$2" "$0" >&2
+	return 1
+}
+
+# api_step сверяет экспортируемую поверхность с последним тегом: ломающее изменение
 # допустимо только объявленным: минорным VERSION или маркером BREAKING с версией релиза.
 api_step() {
 	step api
@@ -120,11 +134,11 @@ api_step() {
 	local last pending module tmp tree diff apidiff
 	last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
 	if [ -z "$last" ]; then
-		printf 'тегов нет: сравнивать не с чем\n'
+		api_unchecked 'тегов нет: сравнивать поверхность не с чем' 'Доставь теги: git fetch --tags' || return 1
 		return 0
 	fi
 	if ! git cat-file -e "$last^{commit}" 2>/dev/null; then
-		printf 'коммит %s недоступен (мелкий клон): шаг пропущен\n' "$last"
+		api_unchecked "коммита $last нет в клоне: мелкий клон" 'Доставь историю с тегами: git fetch --tags --unshallow' || return 1
 		return 0
 	fi
 	pending=$(tr -d '[:space:]' <VERSION)
@@ -210,4 +224,4 @@ vuln) vuln_step ;;
 	;;
 esac
 
-printf '\nOK\n'
+printf '\nOK%s\n' "$unchecked"
