@@ -60,6 +60,11 @@ type SessionSink interface {
 // SessionStore — единственная дверь записи: состояние сессии и дописанные
 // сообщения фиксируются атомарно. Отдельной записи состояния без сообщений нет:
 // старт, пауза и финализация идут той же дверью с пустым списком.
+//
+// Фиксация применяется только если `CommitSeq` больше сохранённого: равный номер
+// — повтор той же фиксации, меньший — отставший снимок. В обоих случаях не
+// пишется ни состояние, ни сообщения, а возвращается успех: повтор не должен
+// выглядеть ошибкой, иначе вызывающий будет повторять его бесконечно.
 type SessionStore interface {
 	CommitTurn(context.Context, core.SessionState, []core.Message) error
 	LoadState(context.Context, string) (core.SessionState, error)
@@ -175,7 +180,8 @@ func (m *Memory) ResolveBudget(_ context.Context, userID string) (core.Budget, e
 }
 
 // CommitTurn применяет состояние и сообщения под одной блокировкой: читатель
-// видит либо предыдущую фиксацию целиком, либо новую.
+// видит либо предыдущую фиксацию целиком, либо новую. Фиксация с номером не
+// больше сохранённого — повтор или отставший снимок — не применяется целиком.
 func (m *Memory) CommitTurn(_ context.Context, state core.SessionState, messages []core.Message) error {
 	if err := state.Validate(); err != nil {
 		return err
@@ -184,6 +190,9 @@ func (m *Memory) CommitTurn(_ context.Context, state core.SessionState, messages
 	messages = cloneMessages(messages)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if stored, ok := m.states[state.ID]; ok && state.CommitSeq <= stored.CommitSeq {
+		return nil
+	}
 	m.states[state.ID] = state
 	if len(messages) > 0 {
 		m.history[state.ConversationID] = append(m.history[state.ConversationID], messages...)

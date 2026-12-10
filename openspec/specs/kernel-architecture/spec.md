@@ -45,7 +45,7 @@
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
 | `agent` | `NewService`, `Dependencies`, `Agent`, `InputGuard`, `NilGuard` | единственная точка сборки сессии |
-| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
+| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
 | `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf` | тулы потребителя |
@@ -59,6 +59,12 @@
 `LoopConfig`, `Options`, `BudgetResource`, сентинелы): тип адреса доступен из фасада,
 а сборка дополнительно требует `tools` — его возвращает фабрика.
 `ErrConversationOwned` остаётся алиасом `store.ErrConversationOwned`.
+
+Состояние сессии потребитель читает из store (`SessionState`), а пишет только ядро.
+Оно же ведёт номер фиксации `CommitSeq`: store применяет фиксацию только с номером
+больше сохранённого, поэтому повтор и отставший снимок не пишут ничего (см.
+`session-store`). Поле аддитивное: состояние из хранилища без него читается как
+ноль, и первая же фиксация продолжает нумерацию.
 
 Встроенный control-тул `ask_user` включён по умолчанию; `Options.DisableAskUser`
 собирает сессию без него. Имя тула резервируется его регистрацией, а не литералом

@@ -360,10 +360,12 @@ func (s *Engine) appendMessageCtx(ctx context.Context, session *runtimeSession, 
 	return nil
 }
 
-// stateSnapshot: состояние с обновлёнными счётчиками под session.mu.
+// состояние с обновлёнными счётчиками под session.mu. Зовётся
+// только перед фиксацией, поэтому номер здесь и растёт — по одному на запись.
 func (s *Engine) stateSnapshot(session *runtimeSession) core.SessionState {
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	session.state.CommitSeq++
 	session.state.UpdatedAtUnix = time.Now().Unix()
 	session.state.Turns = session.budget.turns
 	session.state.ToolCalls = session.budget.toolCalls

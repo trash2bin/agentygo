@@ -110,6 +110,10 @@ func (s *Store) CommitTurn(ctx context.Context, state core.SessionState, message
 	if current.Sessions == nil {
 		current.Sessions = make(map[string]core.SessionState)
 	}
+	// повтор или отставший снимок: не трогаем ни состояние, ни историю, ни файл
+	if stored, ok := current.Sessions[state.ID]; ok && state.CommitSeq <= stored.CommitSeq {
+		return nil
+	}
 	current.Sessions[state.ID] = state
 	if len(messages) > 0 {
 		current.Messages = append(current.Messages, messages...)

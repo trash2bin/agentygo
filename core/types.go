@@ -219,6 +219,11 @@ type SessionState struct {
 	// ExpiresAtUnixMillis момент, после которого пауза не возобновляется; 0 бессрочно.
 	ExpiresAtUnixMillis int64 `json:"expires_at_unix_ms,omitempty"`
 	UpdatedAtUnix       int64 `json:"updated_at_unix"`
+	// CommitSeq номер записи состояния: растёт на единицу с каждой фиксацией и
+	// продолжается с прочитанного из store значения. Store применяет только номер
+	// больше сохранённого — так отличаются повтор и отставший снимок. 0 у состояния,
+	// записанного до появления поля.
+	CommitSeq int64 `json:"commit_seq"`
 }
 
 // Validate отсекает состояние, которого не хватает для продолжения: нули вместо

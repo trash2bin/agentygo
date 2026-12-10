@@ -296,9 +296,17 @@ func (s *failNextSaveStore) CommitTurn(ctx context.Context, state core.SessionSt
 }
 
 // commitState раскладывает фикстуру той же дверью, что и агент: состояние и
-// сообщения одной фиксацией.
+// сообщения одной фиксацией. Как и агент, фикстура приносит номер больше
+// сохранённого — иначе store отклонил бы её как повтор.
 func commitState(t *testing.T, storage store.SessionStore, state core.SessionState, messages []core.Message) {
 	t.Helper()
+	stored, err := storage.LoadState(context.Background(), state.ID)
+	switch {
+	case err == nil && stored.CommitSeq >= state.CommitSeq:
+		state.CommitSeq = stored.CommitSeq + 1
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		t.Fatalf("load stored state: %v", err)
+	}
 	if err := storage.CommitTurn(context.Background(), state, messages); err != nil {
 		t.Fatalf("commit state: %v", err)
 	}

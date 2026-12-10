@@ -29,7 +29,7 @@ func openStore(t *testing.T, root string) *Store {
 func testState(sessionID, conversationID string) core.SessionState {
 	return core.SessionState{
 		ID: sessionID, UserID: "u1", ConversationID: conversationID, Status: core.StatusRunning,
-		Budget: testBudget(), Turns: 1,
+		Budget: testBudget(), Turns: 1, CommitSeq: 1,
 	}
 }
 
@@ -90,6 +90,7 @@ func TestFailedCommitKeepsPreviousVersion(t *testing.T) {
 	}
 	advanced := state
 	advanced.Turns = 2
+	advanced.CommitSeq = 2
 	storage.failNextCommit()
 	if err := storage.CommitTurn(context.Background(), advanced, []core.Message{userMessage("second")}); err == nil {
 		t.Fatal("commit marked as failing succeeded")
@@ -267,5 +268,180 @@ func TestCorruptedDialogIsReported(t *testing.T) {
 	}
 	if _, err := storage.LoadHistory(context.Background(), "c-broken"); err == nil {
 		t.Fatal("corrupted dialog read as empty history")
+	}
+}
+
+// Фиксация с номером не больше сохранённого — повтор или отставший снимок — не
+// применяется целиком: ни состояние, ни сообщения, ни время активности диалога,
+// ни сам файл. Кейсы «повтор» и «отставший снимок» продублированы с теми же
+// именами в store/store_test.go: расхождение трактовки видно сразу. Переживание
+// рестарта у Memory проверить нечем, поэтому этот кейс только здесь.
+func TestCommitSequenceRejectsRepeatAndStaleSnapshot(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	ctx := context.Background()
+	if err := storage.CreateConversation(ctx, core.Conversation{ID: "c1", UserID: "u1"}); err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	state := testState("s1", "c1")
+	state.CommitSeq = 2
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	path := filepath.Join(root, "conversations", "c1.json")
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read dialog: %v", err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat dialog: %v", err)
+	}
+	activityBefore, err := storage.LoadConversation(ctx, "c1")
+	if err != nil {
+		t.Fatalf("load conversation: %v", err)
+	}
+
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("repeat commit = %v, want a silent no-op", err)
+	}
+	// отставший снимок без сообщений: пауза или финализация из прошлого
+	stale := state
+	stale.CommitSeq = 1
+	stale.Turns = 0
+	if err := storage.CommitTurn(ctx, stale, nil); err != nil {
+		t.Fatalf("stale commit = %v, want a silent no-op", err)
+	}
+
+	loaded, err := storage.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Turns != state.Turns || loaded.CommitSeq != state.CommitSeq {
+		t.Fatalf("state after the rejected commits = %+v, want the committed one", loaded)
+	}
+	history, err := storage.LoadHistory(ctx, state.ConversationID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 1 || history[0].Parts[0].Text != "hi" {
+		t.Fatalf("history after the rejected commits = %+v, want the committed one", history)
+	}
+	activityAfter, err := storage.LoadConversation(ctx, "c1")
+	if err != nil {
+		t.Fatalf("load conversation: %v", err)
+	}
+	if activityAfter.UpdatedAtUnixMillis != activityBefore.UpdatedAtUnixMillis {
+		t.Fatalf("conversation activity moved to %d by a rejected commit, want %d",
+			activityAfter.UpdatedAtUnixMillis, activityBefore.UpdatedAtUnixMillis)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read dialog: %v", err)
+	}
+	if string(after) != string(committed) {
+		t.Fatal("rejected commit rewrote the dialog file")
+	}
+	// атомарная замена идентичным содержимым тоже была бы записью
+	current, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat dialog: %v", err)
+	}
+	if !os.SameFile(before, current) || !current.ModTime().Equal(before.ModTime()) {
+		t.Fatal("rejected commit replaced the dialog file")
+	}
+}
+
+// Сохранённого состояния ещё нет: применяется первая же фиксация, даже если
+// она пришла с нулевым номером — так выглядит снимок из хранилища без поля. Она
+// же заводит запись состояния: сообщение не может оказаться без неё.
+func TestCommitSequenceAppliesFirstCommit(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	state := testState("s1", "c1")
+	state.CommitSeq = 0
+	if err := storage.CommitTurn(context.Background(), state, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+	loaded, err := storage.LoadState(context.Background(), state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Turns != state.Turns || loaded.CommitSeq != state.CommitSeq {
+		t.Fatalf("state after the first commit = %+v, want the committed one", loaded)
+	}
+	history, err := storage.LoadHistory(context.Background(), state.ConversationID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 1 || history[0].Parts[0].Text != "hi" {
+		t.Fatalf("history after the first commit = %+v, want the single message", history)
+	}
+}
+
+// Повтор фиксации после рестарта процесса: новый Store на том же каталоге читает
+// сохранённое состояние, и повтор с тем же номером не даёт второй копии.
+func TestCommitSequenceSurvivesReopenAndRejectsRepeat(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	storage := openStore(t, root)
+	state := testState("s1", "c1")
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	reopened := openStore(t, root)
+	if err := reopened.CommitTurn(ctx, state, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("repeat after reopen = %v, want a silent no-op", err)
+	}
+	history, err := reopened.LoadHistory(ctx, state.ConversationID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 1 {
+		t.Fatalf("history after the repeat = %+v, want the single original", history)
+	}
+	loaded, err := reopened.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.CommitSeq != state.CommitSeq {
+		t.Fatalf("seq after the repeat = %d, want %d", loaded.CommitSeq, state.CommitSeq)
+	}
+}
+
+// Неудачная фиксация сжигает номер: следующая приходит с большим и применяется,
+// хотя между ними номера нет.
+func TestCommitSequenceAppliesAfterAFailedCommit(t *testing.T) {
+	storage := openStore(t, t.TempDir())
+	ctx := context.Background()
+	state := testState("s1", "c1")
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("first")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	lost := state
+	lost.Turns = 2
+	lost.CommitSeq = 2
+	storage.failNextCommit()
+	if err := storage.CommitTurn(ctx, lost, []core.Message{userMessage("lost")}); err == nil {
+		t.Fatal("commit marked as failing succeeded")
+	}
+	advanced := lost
+	advanced.Turns = 3
+	advanced.CommitSeq = 3
+	if err := storage.CommitTurn(ctx, advanced, []core.Message{userMessage("second")}); err != nil {
+		t.Fatalf("commit after the gap: %v", err)
+	}
+	loaded, err := storage.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Turns != advanced.Turns || loaded.CommitSeq != advanced.CommitSeq {
+		t.Fatalf("state after the gap = %+v, want %+v", loaded, advanced)
+	}
+	history, err := storage.LoadHistory(ctx, state.ConversationID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	if len(history) != 2 || history[1].Parts[0].Text != "second" {
+		t.Fatalf("history = %+v, want the failed commit absent and the next one appended", history)
 	}
 }
