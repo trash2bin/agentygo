@@ -84,8 +84,33 @@ lint_step() {
 	"$(tool golangci-lint "$GOLANGCI")" run
 }
 
+# core_version печатает major.minor без предрелиза: v0.1.1-rc.1 -> v0.1.
+core_version() {
+	local version=${1%%-*}
+	printf '%s' "${version%.*}"
+}
+
+# version_is_release: $1 новее $2 или выпускает его предрелиз. Сравнение числовое:
+# sort -V ведёт себя по-разному в разных системах и путает предрелиз с релизом.
+version_is_release() {
+	local pending=${1#v} last=${2#v}
+	local pending_core=${pending%%-*} last_core=${last%%-*}
+	local pending_pre="" last_pre=""
+	[ "$pending_core" != "$pending" ] && pending_pre=${pending#*-}
+	[ "$last_core" != "$last" ] && last_pre=${last#*-}
+	local a b i
+	IFS=. read -r -a a <<<"$pending_core"
+	IFS=. read -r -a b <<<"$last_core"
+	for i in 0 1 2; do
+		[ "${a[i]:-0}" -gt "${b[i]:-0}" ] && return 0
+		[ "${a[i]:-0}" -lt "${b[i]:-0}" ] && return 1
+	done
+	# номера равны: предрелиз выпускается, а второй предрелиз той же версии — нет
+	[ -z "$pending_pre" ] && [ -n "$last_pre" ]
+}
+
 # сверяет экспортируемую поверхность с последним тегом: ломающее изменение
-# допустимо только при минорном VERSION, иначе прогон падает.
+# допустимо только объявленным: минорным VERSION или маркером BREAKING с версией релиза.
 api_step() {
 	step api
 	if [ ! -f VERSION ]; then
@@ -111,16 +136,47 @@ api_step() {
 	(cd "$tree" && "$apidiff" -m -w "$tmp/base.api" "$module")
 	git worktree remove "$tree" 2>/dev/null || rm -rf "$tree"
 	git worktree prune
-	diff=$("$apidiff" -m -incompatible "$tmp/base.api" "$module" || true)
+	diff=$("$apidiff" -m -incompatible "$tmp/base.api" "$module") || {
+		# apidiff различает исходы кодом: несовместимости он отдаёт с нулём, а код 1
+		# значит, что сравнить не удалось, — это сбой гейта, а не совместимость
+		rm -rf "$tmp"
+		printf 'apidiff не смог сравнить поверхность с %s\n' "$last" >&2
+		return 1
+	}
 	rm -rf "$tmp"
 	if [ -z "$diff" ]; then
 		printf 'совместимо с %s\n' "$last"
 		return 0
 	fi
 	printf '%s\n' "$diff"
-	if [ "${pending%.*}" = "${last%.*}" ]; then
-		printf '\n%s ломает публичную поверхность, а %s — патч: подними VERSION до минора\n' "$pending" "$last" >&2
+	if [ "$pending" = "$last" ]; then
+		printf '\nVERSION не поднят после релиза %s: ломающее изменение объявлять нечем\n' "$last" >&2
 		return 1
+	fi
+	if ! version_is_release "$pending" "$last"; then
+		printf '\nVERSION %s не новее последнего тега %s\n' "$pending" "$last" >&2
+		return 1
+	fi
+	if [ "$(core_version "$pending")" = "$(core_version "$last")" ]; then
+		local declared=""
+		if [ -f BREAKING ]; then
+			declared=$(head -n1 BREAKING | tr -d '[:space:]')
+		fi
+		if [ "$declared" != "$pending" ]; then
+			printf '\n%s ломает публичную поверхность, а %s — патч: подними VERSION до минора или объяви ломающее маркером BREAKING\n' "$pending" "$last" >&2
+			return 1
+		fi
+		# локальный прогон видит файл на диске, CI — только закоммиченный
+		if ! git ls-files --error-unmatch BREAKING >/dev/null 2>&1; then
+			printf '\nмаркер BREAKING не в индексе git: CI его не увидит\n' >&2
+			return 1
+		fi
+		printf '\nломающее изменение объявлено маркером BREAKING: %s\n' "$pending"
+		return 0
+	fi
+	if [ -f BREAKING ]; then
+		printf '\nмаркер BREAKING называет %s, а релиз объявлен как %s: удали маркер\n' \
+			"$(head -n1 BREAKING | tr -d '[:space:]')" "$pending" >&2
 	fi
 	printf '\nломающее изменение объявлено: %s -> %s\n' "$last" "$pending"
 }

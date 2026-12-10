@@ -13,7 +13,7 @@
         <mxCell id="f2" value="PER-SESSION STATE ×3" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#c9d1d9;verticalAlign=top;align=left;spacingLeft=14;spacingTop=8;fontSize=12;fontColor=#5f6773;dashed=0;" vertex="1" parent="1">
           <mxGeometry x="322" y="120" width="878" height="520" as="geometry"/>
         </mxCell>
-        <mxCell id="deps" value="Dependencies&#10;llm.Router · ToolProvider&#10;stores · Guard · Meter · Loop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="deps" value="Dependencies&#10;llm.Router · Tools(ref)&#10;stores · Guard · Meter · Loop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="58" y="160" width="232" height="84" as="geometry"/>
         </mxCell>
         <mxCell id="service" value="agent.Service&#10;RegisterFront · Start · Attach&#10;Reply · Stop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#dbe8fb;strokeColor=#4a7ebb;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">

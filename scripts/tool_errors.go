@@ -83,7 +83,7 @@ func runCase(index int, c toolCase) (caseLog, error) {
 		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
 	})
 	service, err := agent.NewService(agent.Dependencies{
-		LLM: model, ToolProvider: emptyProvider{}, Sessions: storage, Plans: storage,
+		LLM: model, Tools: singleProvider(emptyProvider{}), Sessions: storage, Plans: storage,
 		SessionSink: storage, UsageSink: storage, Guard: agent.NilGuard{}, Meter: meter.NewMemory(),
 		Loop: agent.LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
@@ -161,4 +161,10 @@ func writeLogs(logs []caseLog) error {
 		fmt.Fprintf(&text, "[%s] %s\n%s\n\n%s\n\n", entry.Case, entry.Tool, entry.Arguments, entry.Error)
 	}
 	return os.WriteFile(outDir+"/tool-errors.txt", []byte(text.String()), 0o644)
+}
+
+// singleProvider отдаёт один и тот же провайдер любой сессии: процесс обслуживает
+// одного владельца, адрес сессии провайдеру не нужен.
+func singleProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
+	return func(core.SessionRef) tools.ToolProvider { return provider }
 }

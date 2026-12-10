@@ -6,11 +6,12 @@ import (
 	"github.com/trash2bin/agentygo/core"
 )
 
-// StartRequest и Session объявлены в core: их делят контракт и движок сессии.
+// StartRequest, Session и SessionRef объявлены в core: их делят контракт и движок.
 // Алиасы сохраняют привычные имена для потребителей.
 type (
 	StartRequest = core.StartRequest
 	Session      = core.Session
+	SessionRef   = core.SessionRef
 )
 
 type Agent interface {

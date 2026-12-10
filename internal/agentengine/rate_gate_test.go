@@ -11,7 +11,7 @@ import (
 func TestEngineAppliesDefaultToolRateGate(t *testing.T) {
 	storage := testMemoryStore()
 	engine, err := New(Deps{
-		LLM: &llm.ScriptedClient{}, ToolProvider: &fakeProvider{},
+		LLM: &llm.ScriptedClient{}, Tools: staticProvider(&fakeProvider{}),
 		Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: passGuard{},
 	})
@@ -29,7 +29,7 @@ func TestEngineAppliesDefaultToolRateGate(t *testing.T) {
 func TestEngineKeepsConfiguredToolRateGate(t *testing.T) {
 	storage := testMemoryStore()
 	engine, err := New(Deps{
-		LLM: &llm.ScriptedClient{}, ToolProvider: &fakeProvider{},
+		LLM: &llm.ScriptedClient{}, Tools: staticProvider(&fakeProvider{}),
 		Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: passGuard{},
 		Loop: LoopConfig{ToolRatePerSecond: 50, ToolRateBurst: 20},

@@ -27,7 +27,7 @@
 <text x="1162" y="666.0" font-size="12.5" fill="#4a5158" text-anchor="end">Attach</text>
 <rect x="58" y="160" width="232" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="2.2"/>
 <text x="174.0" y="190.465" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">Dependencies</text>
-<text x="174.0" y="213.41500000000002" font-size="12" fill="#3c434d" text-anchor="middle">llm.Router · ToolProvider</text>
+<text x="174.0" y="213.41500000000002" font-size="12" fill="#3c434d" text-anchor="middle">llm.Router · Tools(ref)</text>
 <text x="174.0" y="230.81500000000003" font-size="12" fill="#3c434d" text-anchor="middle">stores · Guard · Meter · Loop</text>
 <rect x="58" y="268" width="232" height="88" rx="7" fill="#dbe8fb" stroke="#4a7ebb" stroke-width="2.2"/>
 <text x="174.0" y="300.465" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">agent.Service</text>

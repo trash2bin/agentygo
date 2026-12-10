@@ -419,7 +419,7 @@ func TestPanicDuringStartReleasesAdmissionSlot(t *testing.T) {
 	storage := testMemoryStore()
 	guard := passGuard{}
 	service, err := New(Deps{
-		LLM: &blockingClient{started: make(chan struct{})}, ToolProvider: &fakeProvider{},
+		LLM: &blockingClient{started: make(chan struct{})}, Tools: staticProvider(&fakeProvider{}),
 		Sessions: storage, Plans: panicPlans{storage}, Conversations: storage,
 		SessionSink: storage, UsageSink: storage,
 		Guard: guard, Meter: meter.NewMemory(),

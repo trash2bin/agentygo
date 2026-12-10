@@ -45,7 +45,7 @@
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
 | `agent` | `NewService`, `Dependencies`, `Agent`, `InputGuard`, `NilGuard` | единственная точка сборки сессии |
-| `core` | `Message`, `Part`, `Event`, `Session`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
+| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
 | `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf` | тулы потребителя |
@@ -55,15 +55,22 @@
 | `prompts` | `WrapUp()` и тексты ошибок тулов | проза для модели |
 | `cache` | `NewMemory`, `Cache` | утилита, к механике агента не относится |
 
-`agent` экспортирует алиасы `core` (`StartRequest`, `Session`, `LoopConfig`,
-`Options`, `BudgetResource`, сентинелы), чтобы потребителю хватало одного импорта
-для сборки.
+`agent` экспортирует алиасы `core` (`StartRequest`, `Session`, `SessionRef`,
+`LoopConfig`, `Options`, `BudgetResource`, сентинелы): тип адреса доступен из фасада,
+а сборка дополнительно требует `tools` — его возвращает фабрика.
 `ErrConversationOwned` остаётся алиасом `store.ErrConversationOwned`.
 
 Встроенный control-тул `ask_user` включён по умолчанию; `Options.DisableAskUser`
 собирает сессию без него. Имя тула резервируется его регистрацией, а не литералом
 в `tools`: пока control-тул в наборе, одноимённый тул провайдера отклоняется на
 границе, а без control-тула имя свободно.
+
+Провайдер тулов не общий на процесс: `Dependencies.Tools` — фабрика, которой ядро
+передаёт `core.SessionRef` (сессия, пользователь, диалог) при сборке набора тулов.
+Экземпляр живёт, пока сессия живёт в процессе, и между сессиями ядро его не
+переиспользует; сколько экземпляров разделяют общее состояние — решает фабрика,
+поэтому гарантия адреса держится на том, что экземпляр собран для одной сессии.
+Тот же приём уже работает для control-тулов: хендлер замыкается на сессию.
 
 ### Точки замены
 
@@ -72,7 +79,7 @@
 | `llm.Client` (один метод `Stream`) | `llm.Router`; `llm.ScriptedClient` для демо и тестов | да |
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
 | `store.UsageReader`, `store.SessionIndex` (только чтение для фронта) | те же реализации | нет для ядра, да для фронта с живым usage и `:attach` по диалогу |
-| `tools.ToolProvider` (Discover, Execute) | своего нет: `tools.Registry` — заготовка для потребителя | да |
+| `tools.ToolProvider` (Discover, Execute), выданный фабрикой `agent.Dependencies.Tools` на сессию | своего нет: `tools.Registry` — заготовка для потребителя | да |
 | `agent.InputGuard` (Validate) | `agent.NilGuard` (проверок нет); правила проверки ввода — приложение | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |
 | `*slog.Logger` | `slog.Default()` | нет |
@@ -89,6 +96,9 @@
 - `tools.Registry` совмещает публичную регистрацию тулов и методы только для движка
   (`ExecuteAllWithHook`, rate limits, control-метки). Разделить их на `tools` и `internal` —
   возможно, в будущем.
+- Кеш выдачи тулов в ядре не планируется: ключ «те же источники» без адреса сессии
+  смешал бы наборы разных пользователей, поэтому кеш — дело провайдера (см.
+  `tool-management`).
 - `llm.ErrRateLimited` различает состояние роутера, но `agent` не реэкспортирует его,
   а в `core.Event` нет типизированной причины сбоя. Фронту, которому нужно реагировать
   на лимиты без разбора прозы, потребуется изменение протокола — возможно, в будущем.

@@ -28,7 +28,7 @@ def main():
     d.edge("", "", "", [(646, 232), (578, 232)])
     impls = [("impl_llm", "llm.Client", "Router, or yours"),
              ("impl_store", "store.*", "Memory / filestore"),
-             ("impl_tools", "ToolProvider", "no default: yours"),
+             ("impl_tools", "ToolProvider", "no default: Tools(ref)"),
              ("impl_meter", "meter.Meter", "Noop by default"),
              ("impl_guard", "InputGuard", "no default: yours")]
     for i, (nid, title, sub) in enumerate(impls):

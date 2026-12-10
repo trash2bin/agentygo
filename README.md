@@ -88,7 +88,7 @@ if err != nil {
 
 service, err := agent.NewService(agent.Dependencies{
 	LLM:           router,
-	ToolProvider:  myTools{},
+	Tools:         func(ref core.SessionRef) tools.ToolProvider { return myTools{ref} },
 	Sessions:      mem,
 	Plans:         mem,
 	SessionSink:   mem,
@@ -124,9 +124,12 @@ here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both s
 in `llm/`, and the registry decides which model goes to which provider.
 
 `myTools` is yours and it is two methods: `Discover(ctx, sources)` returns the tool
-definitions, `Execute(ctx, name, args)` runs one call. The engine builds a
-per-session registry from those definitions, so schema validation, timeouts and
-per-tool rate limits stay inside the kernel and the provider only executes. Each
+definitions, `Execute(ctx, name, args)` runs one call. The factory receives a
+`core.SessionRef` — session, user and conversation — and builds one instance per
+session, so `myTools` keeps that address and uses it in `Execute`; that is what lets a
+stateful tool write to the right user. The engine builds a per-session registry from
+those definitions, so schema validation, timeouts and per-tool rate limits stay inside
+the kernel and the provider only executes. Each
 definition has to declare `timeout_millis`; one that doesn't is logged and dropped
 at registration.
 
@@ -212,11 +215,13 @@ are the reasons for the shape of the kernel.
 ## Versioning
 
 The module is pre-1.0, and Go defines what that means: a v0 release carries no
-stability promise. A breaking change therefore only ever lands in a minor bump —
-no matter how small it looks — and a patch bump stays compatible. The release under
-development is declared in `VERSION`, and the gate compares the exported surface
-against the last tag with `apidiff` (`./scripts/check.sh api`), so a patch that
-drops a name fails here instead of in your build.
+stability promise. A breaking change therefore lands in a minor bump — no matter how
+small it looks — and a patch bump stays compatible. The release under development is
+declared in `VERSION`, and the gate compares the exported surface against the last tag
+with `apidiff` (`./scripts/check.sh api`), so a patch that drops a name fails here
+instead of in your build. The single exception is a fix to the contract itself: such a
+patch ships only with a `BREAKING` marker naming that version, and the marker is
+removed with the next release.
 
 Pin the exact version, because `go get -u` walks straight across v0 minor bumps:
 
@@ -227,8 +232,10 @@ go get github.com/trash2bin/agentygo@v0.1.0
 - `v0.2.0` may remove or rename a package, type or field, shrink the surface,
   change the meaning of a config field, change `tools.Register` behaviour, change
   the model registry JSON shape, or raise the `go` directive.
-- `v0.1.1` only adds API and fixes bugs, and an addition leaves exported interfaces
-  alone: a new method breaks every implementer.
+- `v0.1.1` is the declared exception above: it fixes the tool-provider contract, so
+  `Dependencies.ToolProvider` becomes the per-session factory `Tools`. Pin `v0.1.0`
+  if you cannot move yet. Other patches only add API and fix bugs, and an addition
+  leaves exported interfaces alone: a new method breaks every implementer.
 - A release candidate carries a pre-release suffix (`v0.2.0-rc.1`) and is never
   picked up by `@latest`; you have to ask for it by name.
 

@@ -8,6 +8,7 @@ import (
 	"github.com/trash2bin/agentygo/core"
 	"github.com/trash2bin/agentygo/llm"
 	"github.com/trash2bin/agentygo/store"
+	"github.com/trash2bin/agentygo/tools"
 )
 
 // Публичная фабрика: политика входа обязательна, а «ничего не проверять»
@@ -41,6 +42,15 @@ func TestNewServiceReturnsAgent(t *testing.T) {
 	}
 }
 
+// Адрес сессии выдаёт фабрика провайдера: без неё сервис не собирается.
+func TestNewServiceRequiresToolFactory(t *testing.T) {
+	deps := fullDeps(t)
+	deps.Tools = nil
+	if _, err := NewService(deps); err == nil {
+		t.Fatal("service was assembled without a tool provider factory")
+	}
+}
+
 func fullDeps(t *testing.T) Dependencies {
 	t.Helper()
 	storage := store.NewMemory(core.Budget{
@@ -48,9 +58,9 @@ func fullDeps(t *testing.T) Dependencies {
 		Thinking: core.ThinkingMedium, Model: "fake", Pool: "free",
 	})
 	return Dependencies{
-		LLM:          &llm.ScriptedClient{},
-		ToolProvider: noTools{},
-		Sessions:     storage, Plans: storage, SessionSink: storage,
+		LLM:      &llm.ScriptedClient{},
+		Tools:    singleProvider(noTools{}),
+		Sessions: storage, Plans: storage, SessionSink: storage,
 		UsageSink: storage, Conversations: storage,
 		Guard: NilGuard{},
 	}
@@ -62,6 +72,12 @@ func (noTools) Discover(context.Context, []string) ([]core.ToolDef, error) { ret
 
 func (noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 	return nil, nil
+}
+
+// singleProvider отдаёт один и тот же провайдер любой сессии: процесс обслуживает
+// одного владельца, адрес сессии провайдеру не нужен.
+func singleProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
+	return func(core.SessionRef) tools.ToolProvider { return provider }
 }
 
 // Публичный выключатель доходит до движка: собранный через фабрику сервис не

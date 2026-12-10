@@ -218,7 +218,10 @@ func (s *Engine) countTransition(from sessionPhase, to sessionPhase) {
 // detachedSession: у сессии без исполнителя фаза выводится из статуса, чтобы
 // снятие паузы проверялось той же таблицей.
 func detachedSession(state core.SessionState) *runtimeSession {
-	return &runtimeSession{id: state.ID, userID: state.UserID, state: state, phase: phaseOfStatus(state.Status)}
+	return &runtimeSession{
+		id: state.ID, userID: state.UserID, conversationID: state.ConversationID,
+		state: state, phase: phaseOfStatus(state.Status),
+	}
 }
 
 func phaseOfStatus(status core.SessionStatus) sessionPhase {

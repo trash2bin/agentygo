@@ -770,3 +770,47 @@ func TestProviderToolCannotShadowEnabledAskUser(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventCompleted)
 }
+
+// Замещение в окне после публикации паузы: поток событий закрыт замещением, и это
+// не сбой прогона — исходом сессии остаётся замещение, записи о падении нет.
+func TestSupersedeInPublishWindowKeepsSupersededOutcome(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("the superseding session")},
+	}}
+	service := newServiceWithSink(t, model, testToolProvider{}, storage, storage)
+	var parkedID string
+	setParkHook(t, func(session *runtimeSession) {
+		parkedID = session.id
+		if _, err := service.Start(context.Background(), StartRequest{
+			FrontID: "cli", UserID: "u-publish-window", Text: "another",
+		}); err != nil {
+			t.Errorf("superseding start: %v", err)
+		}
+	})
+	session, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-publish-window", Text: "first",
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if !awaitCondition(5*time.Second, func() bool {
+		_, exists := service.session(session.ID)
+		return !exists
+	}) {
+		t.Fatal("superseded session stayed captured")
+	}
+	state, err := storage.LoadState(context.Background(), parkedID)
+	if err != nil {
+		t.Fatalf("load superseded state: %v", err)
+	}
+	if state.Status != core.StatusSuperseded {
+		t.Fatalf("superseded session status = %q, want %q", state.Status, core.StatusSuperseded)
+	}
+	for _, record := range storage.SessionRecords() {
+		if record.ID == parkedID {
+			t.Fatalf("superseded session got a result record: %+v", record)
+		}
+	}
+}

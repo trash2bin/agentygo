@@ -19,7 +19,7 @@ def main():
 
     # --- one per process: dependencies go into Service, Service builds one Engine
     d.node("deps", 58, 160, 232, 84, "Dependencies",
-           "llm.Router · ToolProvider\nstores · Guard · Meter · Loop",
+           "llm.Router · Tools(ref)\nstores · Guard · Meter · Loop",
            GREY, GREY_S, 17, 12, sw=SW)
     d.node("service", 58, 268, 232, 88, "agent.Service",
            "RegisterFront · Start · Attach\nReply · Stop", BLUE, BLUE_S, 17, 12, sw=SW)

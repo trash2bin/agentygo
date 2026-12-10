@@ -74,6 +74,8 @@ func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Ses
 	session.toolCounts = copyCounts(state.ToolCounts)
 	session.mu.Unlock()
 	if err := s.registerShell(session); err != nil {
+		// оболочка не опубликована: её контекст никто больше не отменит
+		session.cancel(nil)
 		return Session{}, err
 	}
 	// вопрос был отправлен прежнему каналу: новый фронт иначе не узнает, что ответа ждут
@@ -115,7 +117,7 @@ func (s *Engine) attachInterrupted(ctx context.Context, state core.SessionState)
 
 func (s *Engine) resumeInterrupted(session *runtimeSession) {
 	s.execute(session, func() error {
-		if err := s.buildTools(session.ctx, session, session.state.Sources); err != nil {
+		if err := s.buildTools(session.ctx, session, session.sourcesSnapshot()); err != nil {
 			return err
 		}
 		// оборванный вызов тула закрывается как прерванный, а не переисполняется:

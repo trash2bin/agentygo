@@ -218,7 +218,12 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 				return "", err
 			}
 			interaction := *pending
+			// поток мог закрыть заместивший паузу Start: сессия уже улажена замещением,
+			// и закрытый поток — не сбой прогона, пауза остаётся исходом без финализации
 			if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
+				if errors.Is(err, errEventStreamClosed) {
+					return "", control.ErrParked
+				}
 				return "", err
 			}
 			return "", control.ErrParked

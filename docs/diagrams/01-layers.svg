@@ -48,7 +48,7 @@
 <text x="771.0" y="351.39" font-size="13" fill="#3c434d" text-anchor="middle">Memory / filestore</text>
 <rect x="662" y="390" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
 <text x="771.0" y="428.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">ToolProvider</text>
-<text x="771.0" y="451.39" font-size="13" fill="#3c434d" text-anchor="middle">no default: yours</text>
+<text x="771.0" y="451.39" font-size="13" fill="#3c434d" text-anchor="middle">no default: Tools(ref)</text>
 <rect x="662" y="490" width="218" height="84" rx="7" fill="#f2f3f5" stroke="#9aa0a6" stroke-width="1.5"/>
 <text x="771.0" y="528.44" font-size="17" font-weight="600" fill="#111418" text-anchor="middle">meter.Meter</text>
 <text x="771.0" y="551.3900000000001" font-size="13" fill="#3c434d" text-anchor="middle">Noop by default</text>

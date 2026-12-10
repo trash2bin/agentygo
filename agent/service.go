@@ -23,7 +23,7 @@ func NewService(deps Dependencies) (*Service, error) {
 func engineDeps(deps Dependencies) agentengine.Deps {
 	return agentengine.Deps{
 		LLM:           deps.LLM,
-		ToolProvider:  deps.ToolProvider,
+		Tools:         deps.Tools,
 		Sessions:      deps.Sessions,
 		Plans:         deps.Plans,
 		SessionSink:   deps.SessionSink,

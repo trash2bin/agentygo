@@ -41,8 +41,12 @@ var (
 )
 
 type Dependencies struct {
-	LLM           llm.Client
-	ToolProvider  tools.ToolProvider
+	LLM llm.Client
+	// Tools выдаёт провайдера тулов на сессию: адрес сессии — часть контракта с
+	// провайдером. Фабрика обычно замыкается на общий клиент и хранилище, а возвращает
+	// лёгкую обёртку с адресом. Экземпляр живёт, пока сессия живёт в процессе (включая
+	// паузу), и ядро его не освобождает: у провайдера нет Close.
+	Tools         func(core.SessionRef) tools.ToolProvider
 	Sessions      store.SessionStore
 	Plans         store.PlanResolver
 	SessionSink   store.SessionSink

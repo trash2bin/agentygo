@@ -37,7 +37,7 @@
         <mxCell id="impl_store" value="store.*&#10;Memory / filestore" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=1.5;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="662" y="290" width="218" height="84" as="geometry"/>
         </mxCell>
-        <mxCell id="impl_tools" value="ToolProvider&#10;no default: yours" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=1.5;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="impl_tools" value="ToolProvider&#10;no default: Tools(ref)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=1.5;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="662" y="390" width="218" height="84" as="geometry"/>
         </mxCell>
         <mxCell id="impl_meter" value="meter.Meter&#10;Noop by default" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=1.5;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">

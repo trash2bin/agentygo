@@ -82,7 +82,7 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 	}
 
 	service, err := agent.NewService(agent.Dependencies{
-		LLM: router, ToolProvider: noTools{},
+		LLM: router, Tools: func(ref core.SessionRef) tools.ToolProvider { return noTools{ref: ref} },
 		Sessions: mem, Plans: mem, SessionSink: mem, UsageSink: mem, Conversations: mem,
 		Guard: agent.NilGuard{}, Meter: metrics, Logger: logger,
 		Options: agent.Options{DisableAskUser: noAsk},
@@ -153,12 +153,16 @@ func answer(ctx context.Context, service *agent.Service, session agent.Session,
 }
 
 // noTools: the kernel has no default provider, so the demo supplies an empty one.
-type noTools struct{}
+// It keeps the session address the way a real provider does: the factory hands one
+// instance per session, so Execute already knows which user and conversation it serves.
+type noTools struct {
+	ref core.SessionRef
+}
 
 var _ tools.ToolProvider = noTools{}
 
 func (noTools) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
 
-func (noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-	return nil, errors.New("no tools in this demo")
+func (t noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, fmt.Errorf("no tools in this demo (session %s)", t.ref.SessionID)
 }

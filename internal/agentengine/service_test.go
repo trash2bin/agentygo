@@ -346,7 +346,7 @@ func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
 	savedBefore := len(storage.savedStates())
 
 	blocker := &blockingDiscoverProvider{started: make(chan struct{})}
-	service.deps.ToolProvider = blocker
+	service.deps.Tools = staticProvider(blocker)
 	ctx, cancel := context.WithCancel(context.Background())
 	startDone := make(chan error, 1)
 	go func() {
@@ -374,7 +374,7 @@ func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
 		t.Fatalf("slot after a cancelled start = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
 	}
 
-	service.deps.ToolProvider = testToolProvider{}
+	service.deps.Tools = staticProvider(testToolProvider{})
 	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply to a parked session after a cancelled start: %v", err)
 	}
@@ -1031,7 +1031,7 @@ func TestReplyGuardCountsTheWholeReply(t *testing.T) {
 	}}
 	guard := limitGuard{runes: 40}
 	service, err := New(Deps{
-		LLM: model, ToolProvider: &fakeProvider{}, Sessions: storage, Plans: storage, Conversations: storage,
+		LLM: model, Tools: staticProvider(&fakeProvider{}), Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})

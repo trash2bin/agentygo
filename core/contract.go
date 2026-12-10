@@ -13,6 +13,14 @@ type StartRequest struct {
 	Sources      []string `json:"sources"`
 }
 
+// SessionRef адрес сессии, в которой исполняется вызов тула: идентификаторы выдаёт
+// ядро при сборке набора тулов, модель на них не влияет.
+type SessionRef struct {
+	SessionID      string `json:"session_id"`
+	UserID         string `json:"user_id"`
+	ConversationID string `json:"conversation_id"`
+}
+
 // Session это ручка фронта на исполняющуюся сессию: идентификаторы плюс поток событий.
 type Session struct {
 	ID             string       `json:"id"`

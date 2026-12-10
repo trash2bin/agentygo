@@ -27,8 +27,9 @@ type Guard interface {
 
 // Deps это зависимости движка. Публичный пакет отображает в них agent.Dependencies.
 type Deps struct {
-	LLM           llm.Client
-	ToolProvider  tools.ToolProvider
+	LLM llm.Client
+	// Tools выдаёт провайдера тулов на сессию: адрес сессии входит в контракт провайдера.
+	Tools         func(core.SessionRef) tools.ToolProvider
 	Sessions      store.SessionStore
 	Plans         store.PlanResolver
 	SessionSink   store.SessionSink
@@ -84,14 +85,18 @@ type runtimeSession struct {
 	budget        sessionBudget
 	toolCounts    map[string]int
 	toolSet       *tools.Registry
-	finalText     string
-	guard         *budgetGuard
-	slot          atomic.Bool // слот приёма занят этой сессией
-	finalize      sync.Once
+	// toolProvider и toolSet пишет только горутина, владеющая текущим прогоном, и только
+	// до первого чтения: смена владельца идёт через дверь (evCapture), поэтому мьютекс им
+	// не нужен. Фабрика зовётся один раз за жизнь сессии в процессе.
+	toolProvider tools.ToolProvider
+	finalText    string
+	guard        *budgetGuard
+	slot         atomic.Bool // слот приёма занят этой сессией
+	finalize     sync.Once
 }
 
 func New(deps Deps) (*Engine, error) {
-	if deps.LLM == nil || deps.ToolProvider == nil || deps.Sessions == nil ||
+	if deps.LLM == nil || deps.Tools == nil || deps.Sessions == nil ||
 		deps.Plans == nil || deps.SessionSink == nil || deps.UsageSink == nil ||
 		deps.Conversations == nil || deps.Guard == nil {
 		return nil, errors.New("agent dependencies are incomplete")
@@ -447,7 +452,11 @@ func newRuntimeSession(userID, conversationID string) (*runtimeSession, error) {
 // buildTools собирает набор тулов сессии: control-тулы плюс тулы маркетплейсов
 // из сохранённого списка, возобновление собирает тот же набор, что и старт.
 func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, sources []string) error {
-	definitions, err := s.deps.ToolProvider.Discover(ctx, sources)
+	provider, err := s.sessionProvider(session)
+	if err != nil {
+		return err
+	}
+	definitions, err := provider.Discover(ctx, sources)
 	if err != nil {
 		return fmt.Errorf("discover marketplace tools: %w", err)
 	}
@@ -460,7 +469,7 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 		}
 	}
 	for _, definition := range definitions {
-		if err := toolSet.RegisterRemote(definition, s.deps.ToolProvider); err != nil {
+		if err := toolSet.RegisterRemote(definition, provider); err != nil {
 			s.deps.Logger.Error("register parser tool", "session_id", session.id, "tool", definition.Name, "error", err)
 			continue
 		}
@@ -470,6 +479,32 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 	}
 	session.toolSet = toolSet
 	return nil
+}
+
+// sessionProvider выдаёт провайдера тулов сессии: фабрика зовётся один раз за жизнь
+// сессии в процессе, поэтому возобновление из паузы переиспользует экземпляр.
+func (s *Engine) sessionProvider(session *runtimeSession) (tools.ToolProvider, error) {
+	if session.toolProvider != nil {
+		return session.toolProvider, nil
+	}
+	provider := s.deps.Tools(session.ref())
+	if provider == nil {
+		return nil, errors.New("tool provider factory returned nil")
+	}
+	session.toolProvider = provider
+	return provider, nil
+}
+
+// ref адрес сессии в контракте с провайдером тулов.
+func (session *runtimeSession) ref() core.SessionRef {
+	return core.SessionRef{SessionID: session.id, UserID: session.userID, ConversationID: session.conversationID}
+}
+
+// sourcesSnapshot: состояние читается под mu, как и остальные его поля.
+func (session *runtimeSession) sourcesSnapshot() []string {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return append([]string(nil), session.state.Sources...)
 }
 
 func (s *Engine) Reply(ctx context.Context, sessionID string, reply core.Reply) error {

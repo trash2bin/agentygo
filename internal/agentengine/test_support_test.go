@@ -123,9 +123,14 @@ func newServiceWithProvider(t *testing.T, model llm.Client, provider tools.ToolP
 func newServiceWithGuard(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, loop LoopConfig, guard Guard) *Engine {
 	t.Helper()
 	return newEngine(t, Deps{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
+		LLM: model, Tools: staticProvider(provider), Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
 		Guard: guard, Meter: meter.NewMemory(), Loop: loop,
 	})
+}
+
+// staticProvider фабрика для тестов: одна и та же реализация обслуживает любую сессию.
+func staticProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
+	return func(core.SessionRef) tools.ToolProvider { return provider }
 }
 
 func newEngine(t *testing.T, deps Deps) *Engine {
@@ -303,7 +308,7 @@ func commitState(t *testing.T, storage store.SessionStore, state core.SessionSta
 func noAskEngine(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore) *Engine {
 	t.Helper()
 	return newEngine(t, Deps{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage,
+		LLM: model, Tools: staticProvider(provider), Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: passGuard{}, Meter: meter.NewMemory(),
 		Loop:    LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 		Options: Options{DisableAskUser: true},
@@ -370,7 +375,7 @@ func newStoreService(t *testing.T, storage testStore, model llm.Client) *Engine 
 	t.Helper()
 	guard := passGuard{}
 	service, err := New(Deps{
-		LLM: model, ToolProvider: testToolProvider{}, Sessions: storage, Plans: storage, Conversations: storage,
+		LLM: model, Tools: staticProvider(testToolProvider{}), Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: storage, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
@@ -435,7 +440,7 @@ func newServiceWithSink(t *testing.T, model llm.Client, provider tools.ToolProvi
 	t.Helper()
 	guard := passGuard{}
 	service, err := New(Deps{
-		LLM: model, ToolProvider: provider, Sessions: storage, Plans: storage, Conversations: storage,
+		LLM: model, Tools: staticProvider(provider), Sessions: storage, Plans: storage, Conversations: storage,
 		SessionSink: sink, UsageSink: storage, Guard: guard,
 		Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2},
 	})
