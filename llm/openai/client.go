@@ -54,6 +54,13 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 			if err := emit(llm.StreamEvent{Kind: core.EventThinking, Text: delta.Delta}); err != nil {
 				return llm.Response{}, err
 			}
+		case "response.reasoning_text.delta":
+			// модели без summary отдают сам reasoning-текст: без этой ветки thinking
+			// до фронта не доходит, хотя провайдер его начислил
+			delta := event.AsResponseReasoningTextDelta()
+			if err := emit(llm.StreamEvent{Kind: core.EventThinking, Text: delta.Delta}); err != nil {
+				return llm.Response{}, err
+			}
 		case "response.output_item.added":
 			item := event.AsResponseOutputItemAdded()
 			if item.Item.Type == "function_call" {
@@ -93,7 +100,7 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 		case "response.failed":
 			response := event.AsResponseFailed().Response
 			usage = usageFrom(response)
-			return llm.Response{Usage: usage}, fmt.Errorf("OpenAI response failed: %s", failureMessage(response))
+			return llm.Response{Usage: usage, ProviderRequestID: response.ID}, fmt.Errorf("OpenAI response failed: %s", failureMessage(response))
 		case "error":
 			message := strings.TrimSpace(event.Message)
 			if message == "" {

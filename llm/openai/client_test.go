@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,41 @@ func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 	}
 }
 
+func TestResponsesStreamsReasoningAsThinking(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// модели без reasoning summary отдают сам текст рассуждений
+		_, _ = fmt.Fprint(w, "event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"We need\",\"sequence_number\":1,\"item_id\":\"rs_1\",\"output_index\":0,\"content_index\":0}\n\n")
+		_, _ = fmt.Fprint(w, "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\" to check\",\"sequence_number\":2,\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0}\n\n")
+		_, _ = fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\",\"sequence_number\":3,\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0}\n\n")
+		_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{\"id\":\"resp_4\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n")
+	}))
+	defer server.Close()
+	sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"))
+	client, err := New(&sdkClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chunks []llm.StreamEvent
+	if _, err := client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "ping"}}}},
+	}, func(event llm.StreamEvent) error {
+		chunks = append(chunks, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []llm.StreamEvent{
+		{Kind: core.EventThinking, Text: "We need"},
+		{Kind: core.EventThinking, Text: " to check"},
+		{Kind: core.EventText, Text: "pong"},
+	}
+	if !reflect.DeepEqual(chunks, want) {
+		t.Fatalf("stream chunks = %+v, want %+v", chunks, want)
+	}
+}
+
 func TestResponsesStreamsFunctionCallArgumentDeltas(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -250,6 +286,9 @@ func TestResponsesFailedEventReturnsSpentUsage(t *testing.T) {
 	want := core.Usage{InputTokens: 30, OutputTokens: 12, ReasoningTokens: 2, CacheReadTokens: 4}
 	if response.Usage != want {
 		t.Fatalf("usage with failure = %+v, want spent %+v", response.Usage, want)
+	}
+	if response.ProviderRequestID != "resp_3" {
+		t.Fatalf("provider request id on failure = %q, want resp_3", response.ProviderRequestID)
 	}
 }
 
