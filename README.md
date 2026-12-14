@@ -111,6 +111,8 @@ for event := range session.Events {
 		// the whole answer, sent once when the run succeeds
 	case core.EventToolStarted:
 		// a tool is running
+	case core.EventToolFinished:
+		// the call closed; event.Failure names the cause when it failed
 	case core.EventInteraction:
 		// ask_user paused the session; answer with Reply
 	case core.EventCompleted, core.EventFailed:
@@ -118,6 +120,16 @@ for event := range session.Events {
 	}
 }
 ```
+
+A tool call is a pair of events: `tool_started` names the call, `tool_finished` closes
+it with an empty `failure` on success. A failed call closes with diagnostics in
+`error` and the cause in `failure`: `unknown_tool`, `arguments_too_large`,
+`arguments_invalid_json`, `schema_violation`, `call_limit`, `budget`, `timeout`,
+`cancelled`, `interrupted`, `unavailable`, `tool_error`. The last one is whatever
+the tool handler returned: the kernel does not classify domain errors. `warning` is
+not a failure: it means the input was not accepted, which today is a rejected
+`Reply`. The prose the model receives stays in the tool result in the history;
+`Text` on an event is display text and never that prose.
 
 The clients map is keyed by provider name, so one router can carry several: `openai`
 here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both ship

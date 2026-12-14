@@ -87,27 +87,74 @@ const (
 	EventToolArgsDelta EventKind = "tool_args_delta"
 	EventStatus        EventKind = "status"
 	EventToolStarted   EventKind = "tool_started"
-	EventToolFinished  EventKind = "tool_finished"
-	EventBudget        EventKind = "budget"
-	EventInteraction   EventKind = "interaction"
-	EventCompleted     EventKind = "completed"
-	EventFinalText     EventKind = "final_text"
-	EventFailed        EventKind = "failed"
-	EventCancelled     EventKind = "cancelled"
-	EventSuperseded    EventKind = "superseded"
-	EventExpired       EventKind = "expired"
-	EventWarning       EventKind = "warning"
+	// EventToolFinished закрывает вызов: успех без Failure, провал несёт Failure и Error.
+	EventToolFinished EventKind = "tool_finished"
+	EventBudget       EventKind = "budget"
+	EventInteraction  EventKind = "interaction"
+	EventCompleted    EventKind = "completed"
+	EventFinalText    EventKind = "final_text"
+	EventFailed       EventKind = "failed"
+	EventCancelled    EventKind = "cancelled"
+	EventSuperseded   EventKind = "superseded"
+	EventExpired      EventKind = "expired"
+	// EventWarning предупреждение о входе, не принятом ядром (отклонённый Reply); провал вызова этот вид не несёт.
+	EventWarning EventKind = "warning"
 )
 
 type Event struct {
-	SessionID   string         `json:"session_id"`
-	Kind        EventKind      `json:"kind"`
+	SessionID string    `json:"session_id"`
+	Kind      EventKind `json:"kind"`
+	// Text текст для отображения пользователю; фронт его не разбирает.
 	Text        string         `json:"text,omitempty"`
 	ToolCallID  string         `json:"tool_call_id,omitempty"`
 	ToolName    string         `json:"tool_name,omitempty"`
 	Interaction *Interaction   `json:"interaction,omitempty"`
 	Result      *SessionResult `json:"result,omitempty"`
-	Error       string         `json:"error,omitempty"`
+	// Error диагностика провала; текст для модели сюда не попадает.
+	Error string `json:"error,omitempty"`
+	// Failure типизированная причина провала вызова тула.
+	Failure ToolFailure `json:"failure,omitempty"`
+}
+
+// типизированная причина провала вызова тула: фронт различает исходы
+// по значению перечисления, а не разбором текста ошибки. tool_error — всё, что
+// вернул хендлер тула: классифицировать его причину ядру нечем.
+type ToolFailure string
+
+const (
+	ToolFailureUnknownTool          ToolFailure = "unknown_tool"
+	ToolFailureArgumentsTooLarge    ToolFailure = "arguments_too_large"
+	ToolFailureArgumentsInvalidJSON ToolFailure = "arguments_invalid_json"
+	ToolFailureSchemaViolation      ToolFailure = "schema_violation"
+	ToolFailureCallLimit            ToolFailure = "call_limit"
+	ToolFailureBudget               ToolFailure = "budget"
+	ToolFailureTimeout              ToolFailure = "timeout"
+	ToolFailureCancelled            ToolFailure = "cancelled"
+	ToolFailureInterrupted          ToolFailure = "interrupted"
+	ToolFailureUnavailable          ToolFailure = "unavailable"
+	ToolFailureToolError            ToolFailure = "tool_error"
+)
+
+// ToolFailureError несёт типизированную причину рядом с текстом для модели: Error()
+// остаётся диагностикой результата вызова и в событие полем Text не попадает.
+type ToolFailureError struct {
+	Failure ToolFailure
+	Err     error
+}
+
+func (e *ToolFailureError) Error() string { return e.Err.Error() }
+
+func (e *ToolFailureError) Unwrap() error { return e.Err }
+
+// достаёт причину, привязанную к ошибке; ошибка, которую ядро не классифицировало, отказ хендлера тула.
+func FailureOf(err error) ToolFailure {
+	if err == nil {
+		return ""
+	}
+	if typed, ok := errors.AsType[*ToolFailureError](err); ok {
+		return typed.Failure
+	}
+	return ToolFailureToolError
 }
 
 // Interaction — опросник, который фронт показывает пользователю: вопросы

@@ -271,23 +271,16 @@ func TestAskUserRejectsChoiceQuestionWithoutOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := collectUntilCompleted(t, session.Events)
-	var completed, warning core.Event
-	var interaction bool
+	var completed core.Event
 	for _, event := range events {
 		switch event.Kind {
 		case core.EventCompleted:
 			completed = event
-		case core.EventWarning:
-			warning = event
 		case core.EventInteraction:
-			interaction = true
+			t.Fatal("questionnaire without options reached the front")
+		case core.EventWarning, core.EventToolFinished, core.EventToolStarted:
+			t.Fatalf("control tool rejection reached the front: %+v", event)
 		}
-	}
-	if interaction {
-		t.Fatal("questionnaire without options reached the front")
-	}
-	if warning.Kind != core.EventWarning || warning.ToolName != "ask_user" {
-		t.Fatalf("warning = %+v", warning)
 	}
 	if completed.Result.Status != core.StatusSucceeded || completed.Result.Turns != 2 {
 		t.Fatalf("completion = %+v", completed.Result)

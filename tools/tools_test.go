@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -171,9 +172,11 @@ func TestExecuteAllWithHookIsolatesToolPanic(t *testing.T) {
 		{ID: "c2", Name: "explode", Arguments: json.RawMessage(`{"trigger":true}`)},
 	}
 	panicResult := make(chan core.ToolResult, 1)
-	results := registry.ExecuteAllWithHook(context.Background(), calls, 2, func(index int, result core.ToolResult, _ time.Duration) {
+	panicFailure := make(chan core.ToolFailure, 1)
+	results := registry.ExecuteAllWithHook(context.Background(), calls, 2, func(index int, result core.ToolResult, failure core.ToolFailure, _ time.Duration) {
 		if result.Name == "explode" {
 			panicResult <- result
+			panicFailure <- failure
 		}
 	})
 	if len(results) != 2 {
@@ -190,6 +193,9 @@ func TestExecuteAllWithHookIsolatesToolPanic(t *testing.T) {
 	if results[1].CallID != "c2" || results[1].Name != "explode" || !strings.Contains(results[1].Error, "panic:") {
 		t.Fatalf("panic result = %+v, want populated error result", results[1])
 	}
+	if failure := <-panicFailure; failure != core.ToolFailureToolError {
+		t.Fatalf("panic failure = %q, want %q", failure, core.ToolFailureToolError)
+	}
 	if results[0].Error != "" || len(results[0].Output) == 0 {
 		t.Fatalf("healthy tool result = %+v, want collected output", results[0])
 	}
@@ -204,7 +210,7 @@ func TestExecuteAllWithHookUnknownToolReportsFailure(t *testing.T) {
 	}
 	var mu sync.Mutex
 	hookFailures := map[int]string{}
-	results := registry.ExecuteAllWithHook(context.Background(), calls, 2, func(index int, result core.ToolResult, _ time.Duration) {
+	results := registry.ExecuteAllWithHook(context.Background(), calls, 2, func(index int, result core.ToolResult, _ core.ToolFailure, _ time.Duration) {
 		if result.Error != "" {
 			mu.Lock()
 			hookFailures[index] = result.Error
@@ -457,5 +463,120 @@ func TestRegisterRemoteReportsNameCollisionFirst(t *testing.T) {
 	err := registry.RegisterRemote(definition, &stubProvider{})
 	if err == nil || !strings.Contains(err.Error(), "already registered") {
 		t.Fatalf("collision error = %v, want the name collision to be reported first", err)
+	}
+}
+
+type funcProvider func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+
+func (f funcProvider) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
+
+func (f funcProvider) Execute(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+	return f(ctx, name, args)
+}
+
+// Причину провала решает ядро: фронт различает исходы по перечислению, а текст
+// ошибки остаётся текстом для модели и в причину не превращается.
+func TestExecuteCarriesTypedFailure(t *testing.T) {
+	definition := core.ToolDef{
+		Name:              "lookup",
+		Description:       "Lookup",
+		InputSchema:       json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":2}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis:     20,
+		MaxArgumentsBytes: 24,
+	}
+	registry := func(t *testing.T, provider ToolProvider) *Registry {
+		t.Helper()
+		r := NewRegistry()
+		if err := r.RegisterRemote(definition, provider); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	ok := funcProvider(func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true}`), nil
+	})
+	cases := []struct {
+		name  string
+		call  core.ToolCall
+		build func(t *testing.T) (*Registry, context.Context)
+		want  core.ToolFailure
+	}{
+		{
+			name: "unknown tool",
+			call: core.ToolCall{ID: "c1", Name: "ghost", Arguments: json.RawMessage(`{}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, ok), context.Background()
+			},
+			want: core.ToolFailureUnknownTool,
+		},
+		{
+			name: "arguments above the declared limit",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"` + strings.Repeat("a", 32) + `"}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, ok), context.Background()
+			},
+			want: core.ToolFailureArgumentsTooLarge,
+		},
+		{
+			name: "invalid json arguments",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, ok), context.Background()
+			},
+			want: core.ToolFailureArgumentsInvalidJSON,
+		},
+		{
+			name: "schema violation",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"x"}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, ok), context.Background()
+			},
+			want: core.ToolFailureSchemaViolation,
+		},
+		{
+			name: "declared timeout",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, &slowProvider{delay: time.Second}), context.Background()
+			},
+			want: core.ToolFailureTimeout,
+		},
+		{
+			name: "handler error",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				return registry(t, funcProvider(func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+					return nil, errors.New("warehouse is closed")
+				})), context.Background()
+			},
+			want: core.ToolFailureToolError,
+		},
+		{
+			name: "cancelled session context",
+			call: core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"query":"laptop"}`)},
+			build: func(t *testing.T) (*Registry, context.Context) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return registry(t, funcProvider(func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+					return nil, ctx.Err()
+				})), ctx
+			},
+			want: core.ToolFailureCancelled,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ctx := tc.build(t)
+			result, err := r.Execute(ctx, tc.call)
+			if err == nil {
+				t.Fatalf("call succeeded, want failure %q", tc.want)
+			}
+			if result.Error == "" {
+				t.Fatal("result has no error text for the model")
+			}
+			if got := core.FailureOf(err); got != tc.want {
+				t.Fatalf("failure = %q, want %q (error: %v)", got, tc.want, err)
+			}
+		})
 	}
 }

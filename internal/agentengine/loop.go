@@ -157,6 +157,12 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 		if finalCall {
 			for _, call := range calls {
 				rejected := core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolUnavailableFinal()}
+				if emitErr := s.emit(session, core.Event{
+					Kind: core.EventToolFinished, ToolCallID: call.ID, ToolName: call.Name,
+					Error: rejected.Error, Failure: core.ToolFailureUnavailable,
+				}); emitErr != nil {
+					return "", emitErr
+				}
 				if appendErr := s.appendMessage(session, core.Message{
 					Role:  core.RoleTool,
 					Parts: []core.Part{{Kind: "tool_result", ToolResult: &rejected}},
@@ -193,12 +199,8 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 				}
 				s.deps.Logger.Warn("control tool rejected", "session_id", session.id, "tool", call.Name, "error", err)
 			}
+			// отказ контрольного тула фронту событием не излучается: он остаётся в истории результатом-ошибкой для модели
 			results[i] = result
-			if result.Error != "" {
-				if err := s.emit(session, core.Event{Kind: core.EventWarning, ToolName: call.Name, Text: result.Error}); err != nil {
-					return "", err
-				}
-			}
 		}
 		if parkIndex >= 0 {
 			// порядок обязательный: результаты турна в историю, затем park() одним
@@ -234,7 +236,8 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 	}
 }
 
-// appendToolResults пишет результаты турна одним сообщением; skip исключает
+//	пишет результаты турна одним сообщением; skip исключает
+//
 // висящий вызов, который закроется при возобновлении. Вызов не донёс собственный
 // исход, если его прервала отмена сессии: такой вызов получает текст об отмене, а
 // сама запись идёт на отвязанном контексте — исход уже произошёл, отмена его не стирает.
@@ -261,7 +264,20 @@ func (s *Engine) appendToolResults(session *runtimeSession, results []core.ToolR
 	return s.appendMessage(session, message)
 }
 
-// executeToolCalls выполняет неинтерактивные вызовы турна: недоступный фронт
+// отклоняет вызов до исполнения: модель получает результат-ошибку, а фронт — завершение вызова с причиной.
+// События начала у такого вызова нет.
+func (s *Engine) rejectToolCall(
+	session *runtimeSession, results []core.ToolResult, index int, call core.ToolCall, failure core.ToolFailure, message string,
+) error {
+	result := core.ToolResult{CallID: call.ID, Name: call.Name, Error: message}
+	results[index] = result
+	return s.emit(session, core.Event{
+		Kind: core.EventToolFinished, ToolCallID: call.ID, ToolName: call.Name,
+		Error: result.Error, Failure: failure,
+	})
+}
+
+// выполняет неинтерактивные вызовы турна: недоступный фронт
 // обрывает турн до запуска оставшихся вызовов.
 func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall) ([]core.ToolResult, error) {
 	results := make([]core.ToolResult, len(calls))
@@ -273,7 +289,9 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 		}
 		definition, exists := session.toolSet.Definition(call.Name)
 		if !exists {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolUnknown(call.Name)}
+			if err := s.rejectToolCall(session, results, i, call, core.ToolFailureUnknownTool, prompts.ToolUnknown(call.Name)); err != nil {
+				return results, err
+			}
 			continue
 		}
 		limit := session.budget.turnLimit()
@@ -282,11 +300,15 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 		}
 		// лимит конкретного тула проверяется до списания: отклонённый вызов не расходует общий лимит вызовов
 		if limit > 0 && session.toolCounts[call.Name]+1 > limit {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolCallLimit(call.Name)}
+			if err := s.rejectToolCall(session, results, i, call, core.ToolFailureCallLimit, prompts.ToolCallLimit(call.Name)); err != nil {
+				return results, err
+			}
 			continue
 		}
 		if err := session.budget.chargeToolCall(); err != nil {
-			results[i] = core.ToolResult{CallID: call.ID, Name: call.Name, Error: prompts.ToolBudgetReached()}
+			if rejectErr := s.rejectToolCall(session, results, i, call, core.ToolFailureBudget, prompts.ToolBudgetReached()); rejectErr != nil {
+				return results, rejectErr
+			}
 			continue
 		}
 		session.toolCounts[call.Name]++
@@ -304,19 +326,17 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 	var hookErr error
 	executed := session.toolSet.ExecuteAllWithHook(
 		session.ctx, eligible, s.deps.Loop.MaxToolParallelism,
-		func(index int, result core.ToolResult, duration time.Duration) {
+		func(index int, result core.ToolResult, failure core.ToolFailure, duration time.Duration) {
 			_ = s.deps.UsageSink.AppendToolUsage(context.Background(), store.ToolUsageRecord{
 				At: time.Now(), SessionID: session.id, ToolName: eligible[index].Name,
 				DurationMS: duration.Milliseconds(), Succeeded: result.Error == "",
 			})
 			s.deps.Meter.Add("tool_calls", 1)
-			kind := core.EventToolFinished
-			text := ""
-			if result.Error != "" {
-				kind = core.EventWarning
-				text = result.Error
+			event := core.Event{
+				Kind: core.EventToolFinished, ToolCallID: result.CallID, ToolName: result.Name,
+				Error: result.Error, Failure: failure,
 			}
-			if err := s.emit(session, core.Event{Kind: kind, ToolCallID: result.CallID, ToolName: result.Name, Text: text}); err != nil {
+			if err := s.emit(session, event); err != nil {
 				hookMu.Lock()
 				if hookErr == nil {
 					hookErr = err
@@ -334,7 +354,7 @@ func (s *Engine) appendMessage(session *runtimeSession, message core.Message) er
 	return s.appendMessageCtx(session.ctx, session, message)
 }
 
-// appendMessageDetached дописывает сообщение по отвязанному контексту: отмена
+// дописывает сообщение по отвязанному контексту: отмена
 // сессии не отменяет уже произошедший исход.
 func (s *Engine) appendMessageDetached(session *runtimeSession, message core.Message) error {
 	ctx, cancel := s.detachedContext()
@@ -375,10 +395,10 @@ func (s *Engine) stateSnapshot(session *runtimeSession) core.SessionState {
 	return session.state
 }
 
-// errEventStreamClosed поток сессии уже закрыт финалом или снятием паузы.
+// поток сессии уже закрыт финалом или снятием паузы.
 var errEventStreamClosed = errors.New("session event stream is closed")
 
-// emit держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
+// держит sendMu на всё время ожидания фронта: поток закрывает другая горутина.
 // Недоставка не ошибка: работа сессии не зависит от того, читает ли фронт.
 func (s *Engine) emit(session *runtimeSession, event core.Event) error {
 	event.SessionID = session.id
@@ -387,8 +407,19 @@ func (s *Engine) emit(session *runtimeSession, event core.Event) error {
 	if session.eventsClosed {
 		return errEventStreamClosed
 	}
+	// свободный буфер принимает событие и после отмены сессии: фронт должен
+	// увидеть, чем закрылся уже начатый вызов
+	select {
+	case session.events <- event:
+		session.frontStalled.Store(false)
+		return nil
+	default:
+	}
 	if session.frontStalled.Load() {
 		return s.dropUnlessRead(session, event)
+	}
+	if err := session.ctx.Err(); err != nil {
+		return err
 	}
 	timer := time.NewTimer(time.Duration(s.deps.Loop.EventSendTimeoutMillis) * time.Millisecond)
 	defer timer.Stop()
@@ -404,8 +435,7 @@ func (s *Engine) emit(session *runtimeSession, event core.Event) error {
 	}
 }
 
-// dropUnlessRead короткий путь для уже вставшего фронта: без ожидания таймаута
-// на каждом событии.
+// короткий путь для уже вставшего фронта: без ожидания таймаута на каждом событии.
 func (s *Engine) dropUnlessRead(session *runtimeSession, event core.Event) error {
 	if err := session.ctx.Err(); err != nil {
 		return err
@@ -419,7 +449,7 @@ func (s *Engine) dropUnlessRead(session *runtimeSession, event core.Event) error
 	return nil
 }
 
-// dropEvent единственная точка записи метрики events_dropped: ненулевое значение
+// единственная точка записи метрики events_dropped: ненулевое значение
 // в проде означает баг транспорта, а не норму (релей читает канал всегда).
 func (s *Engine) dropEvent(session *runtimeSession, event core.Event) {
 	s.deps.Meter.Add("events_dropped", 1)
@@ -485,7 +515,7 @@ func (s *Engine) finalize(session *runtimeSession, status core.SessionStatus, ru
 	})
 }
 
-// sendTerminal доставляет события финала с тем же ограничением по времени,
+// доставляет события финала с тем же ограничением по времени,
 // что и обычный emit: фронт мог перестать читать канал. Недоставка факт для лога,
 // исход работы к этому моменту уже записан.
 // failureCause: у отменённой сессии причина это сама отмена, сообщать нечего.
@@ -547,7 +577,7 @@ func cloneHistory(messages []core.Message) []core.Message {
 	return cloned
 }
 
-// appendSystemPrompt пишет системный промпт фронта до первого сообщения пользователя.
+// пишет системный промпт фронта до первого сообщения пользователя.
 // История только растёт, поэтому совпадающий с последним записанным промпт не дублируется,
 // а отличающийся дописывается как новое системное сообщение.
 func (s *Engine) appendSystemPrompt(session *runtimeSession, prompt string) error {
@@ -560,7 +590,7 @@ func (s *Engine) appendSystemPrompt(session *runtimeSession, prompt string) erro
 	})
 }
 
-// lastSystemPrompt возвращает текст последнего системного сообщения истории.
+// возвращает текст последнего системного сообщения истории.
 func (session *runtimeSession) lastSystemPrompt() string {
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -579,7 +609,7 @@ func (session *runtimeSession) lastSystemPrompt() string {
 	return ""
 }
 
-// historySnapshot копия среза для отправки провайдеру: сообщения неизменяемы после
+// копия среза для отправки провайдеру: сообщения неизменяемы после
 // записи (дописывается только срез), поэтому хватает копии заголовков. Правило
 // держится на том, что сообщение не правится после appendMessage — новые данные
 // это новое сообщение.

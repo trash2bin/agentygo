@@ -112,6 +112,10 @@ func follow(ctx context.Context, service *agent.Service, session agent.Session) 
 			streamed = true
 		case core.EventToolStarted:
 			fmt.Printf("\n[tool] %s\n", event.ToolName)
+		case core.EventToolFinished:
+			if event.Failure != "" {
+				fmt.Printf("\n[tool] %s failed: %s\n", event.ToolName, event.Failure)
+			}
 		case core.EventInteraction:
 			if err := answer(ctx, service, session, event, stdin); err != nil {
 				return err
