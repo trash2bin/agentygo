@@ -27,7 +27,7 @@
    ├── llm                            Client, Request, Router, Registry
    │      ├── llm/openai              адаптер провайдера
    │      └── llm/nvidia              адаптер провайдера
-   ├── tools                          ToolProvider, Registry, типизированные тулы
+   ├── tools                          ToolProvider, Registry, типизированные тулы, Provider
    ├── meter                          Meter, Noop, Memory
    ├── prompts                        тексты для модели, только функции
    └── cache                          LRU-утилита; ядро её не использует
@@ -48,7 +48,7 @@
 | `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
-| `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf` | тулы потребителя |
+| `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |
 | `store` | интерфейсы хранилищ, `UsageReader`, `SessionIndex`, `NewMemory`, `LoadDefaultBudget` | хранилища, чтение для фронта и их дефолт |
 | `store/filestore` | `Open(cfg)` | прод-хранилище на диске |
 | `meter` | `Meter`, `NewMemory`, `Noop` | метрики |
@@ -69,7 +69,9 @@
 Встроенный control-тул `ask_user` включён по умолчанию; `Options.DisableAskUser`
 собирает сессию без него. Имя тула резервируется его регистрацией, а не литералом
 в `tools`: пока control-тул в наборе, одноимённый тул провайдера отклоняется на
-границе, а без control-тула имя свободно.
+границе, а без control-тула имя свободно. Невалидный тул провайдера (битая схема,
+имя control-тула, отсутствие `timeout_millis`) роняет запуск сессии;
+`Options.SkipInvalidProviderTools` возвращает прежнее поведение — лог и пропуск.
 
 Провайдер тулов не общий на процесс: `Dependencies.Tools` — фабрика, которой ядро
 передаёт `core.SessionRef` (сессия, пользователь, диалог) при сборке набора тулов.
@@ -77,6 +79,10 @@
 переиспользует; сколько экземпляров разделяют общее состояние — решает фабрика,
 поэтому гарантия адреса держится на том, что экземпляр собран для одной сессии.
 Тот же приём уже работает для control-тулов: хендлер замыкается на сессию.
+Потребителю без своего слоя ядро отдаёт готовый `tools.Provider` — адаптер
+`tools.Registry` к `tools.ToolProvider`: описания в порядке имени и исполнение по
+имени и аргументам. Реестр собирается на сессию: повторная сборка набора на том же
+реестре отбивается занятым именем.
 
 ### Точки замены
 
@@ -85,15 +91,16 @@
 | `llm.Client` (один метод `Stream`) | `llm.Router`; `llm.ScriptedClient` для демо и тестов | да |
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
 | `store.UsageReader`, `store.SessionIndex` (только чтение для фронта) | те же реализации | нет для ядра, да для фронта с живым usage и `:attach` по диалогу |
-| `tools.ToolProvider` (Discover, Execute), выданный фабрикой `agent.Dependencies.Tools` на сессию | своего нет: `tools.Registry` — заготовка для потребителя | да |
+| `tools.ToolProvider` (Discover, Execute), выданный фабрикой `agent.Dependencies.Tools` на сессию | `tools.Provider` поверх `tools.Registry`, реестр собирает потребитель | да |
 | `agent.InputGuard` (Validate) | `agent.NilGuard` (проверок нет); правила проверки ввода — приложение | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |
 | `*slog.Logger` | `slog.Default()` | нет |
 | `cache.Cache` | `cache.NewMemory(capacity)` (LRU) | нет, ядро его не зовёт |
 
 `LoopConfig` и `Options` — значения, а не интерфейсы: ноль означает «взять
-умолчание». `Options` держит выключатели встроенного поведения (`DisableAskUser`),
-поэтому новая такая настройка не добавляет плоское поле в `Dependencies`.
+умолчание». `Options` держит выключатели встроенного поведения (`DisableAskUser`,
+`SkipInvalidProviderTools`), поэтому новая такая настройка не добавляет плоское
+поле в `Dependencies`.
 
 ### Отложено
 
@@ -108,6 +115,9 @@
 - `llm.ErrRateLimited` различает состояние роутера, но `agent` не реэкспортирует его,
   а в `core.Event` нет типизированной причины сбоя. Фронту, которому нужно реагировать
   на лимиты без разбора прозы, потребуется изменение протокола — возможно, в будущем.
+- `store.UsageReader` объявлен, но потребителя внутри ядра у него нет: чтение usage
+  нужно фронту. Удаление или перенос имени — ломающее изменение публичной поверхности,
+  отдельным change'ем (возможно, в будущем).
 - `llm.ScriptedClient` — тест-дабл в продакшн-пакете, публичен ради демо-режима приложений.
 - SDK OpenAI повторяет 429 собственными задержками (по умолчанию две попытки), поэтому на
   этом адаптере ретраи двухслойные: политика ядра и политика SDK. Решение
@@ -227,6 +237,10 @@ SHALL Поведение, которое ядро включает по умол
 #### Scenario: Настройки не заданы
 - **WHEN** приложение не трогает группу настроек
 - **THEN** действует поведение по умолчанию: встроенный тул в наборе сессии
+
+#### Scenario: Пропуск невалидного тула провайдера
+- **WHEN** приложение включило в `Options` пропуск невалидных тулов провайдера
+- **THEN** сборка набора логирует невалидный тул и продолжает работу, а без выключателя запуск сессии отклоняется
 
 #### Scenario: Карта ядра отражает выключатель
 - **WHEN** выключатель встроенного поведения появляется в публичной поверхности

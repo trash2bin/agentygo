@@ -295,8 +295,8 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 			continue
 		}
 		limit := session.budget.turnLimit()
-		if definition.CallLimit != nil {
-			limit = *definition.CallLimit
+		if definition.CallLimit > 0 {
+			limit = definition.CallLimit
 		}
 		// лимит конкретного тула проверяется до списания: отклонённый вызов не расходует общий лимит вызовов
 		if limit > 0 && session.toolCounts[call.Name]+1 > limit {

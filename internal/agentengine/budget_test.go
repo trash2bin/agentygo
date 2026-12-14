@@ -238,13 +238,12 @@ func TestPerToolLimitDoesNotSpendGlobalToolBudget(t *testing.T) {
 	storage.SetBudget("u1", core.Budget{
 		MaxTurns: 5, MaxToolCalls: 1, MaxDurationMillis: 60_000, Model: "fake", Pool: "free",
 	})
-	perTool := 1
 	provider := &fakeProvider{defs: []core.ToolDef{{
 		Name:          "search_market",
 		Description:   "Search",
 		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
 		TimeoutMillis: 30_000,
-		CallLimit:     &perTool,
+		CallLimit:     1,
 	}}}
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: toolMessage("search_market", "t-1", `{"query":"first"}`)},

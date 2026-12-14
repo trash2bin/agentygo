@@ -91,7 +91,7 @@ func TestToolFailureComesAsFinishedEventWithCause(t *testing.T) {
 		},
 		{
 			name:      "tool call limit",
-			provider:  &fakeProvider{defs: searchDefinition(func(d *core.ToolDef) { d.CallLimit = &perTool })},
+			provider:  &fakeProvider{defs: searchDefinition(func(d *core.ToolDef) { d.CallLimit = perTool })},
 			responses: []llm.Response{{Message: twoCalls}, {Message: answerMessage("done")}},
 			want:      map[string]core.ToolFailure{"c2": core.ToolFailureCallLimit},
 		},

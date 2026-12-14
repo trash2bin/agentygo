@@ -10,7 +10,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,7 +81,7 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 	}
 
 	service, err := agent.NewService(agent.Dependencies{
-		LLM: router, Tools: func(ref core.SessionRef) tools.ToolProvider { return noTools{ref: ref} },
+		LLM: router, Tools: func(ref core.SessionRef) tools.ToolProvider { return demoTools(ref, logger) },
 		Sessions: mem, Plans: mem, SessionSink: mem, UsageSink: mem, Conversations: mem,
 		Guard: agent.NilGuard{}, Meter: metrics, Logger: logger,
 		Options: agent.Options{DisableAskUser: noAsk},
@@ -167,17 +166,29 @@ func answer(ctx context.Context, service *agent.Service, session agent.Session,
 	return service.Reply(ctx, session.ID, reply)
 }
 
-// noTools: the kernel has no default provider, so the demo supplies an empty one.
-// It keeps the session address the way a real provider does: the factory hands one
-// instance per session, so Execute already knows which user and conversation it serves.
-type noTools struct {
-	ref core.SessionRef
+// demoTools собирает набор реестром типизированных тулов, как это делает приложение:
+// реестр живёт столько же, сколько сессия, а адаптер отдаёт его движку провайдером.
+type wordCountInput struct {
+	Text string `json:"text" jsonschema:"minLength=1"`
 }
 
-var _ tools.ToolProvider = noTools{}
+type wordCountOutput struct {
+	Words int `json:"words"`
+}
 
-func (noTools) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
-
-func (t noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-	return nil, fmt.Errorf("no tools in this demo (session %s)", t.ref.SessionID)
+func demoTools(ref core.SessionRef, logger *slog.Logger) tools.ToolProvider {
+	registry := tools.NewRegistry()
+	err := tools.Register(registry, tools.Typed[wordCountInput, wordCountOutput]{
+		Name:          "count_words",
+		Description:   "Count words in the text.",
+		TimeoutMillis: 5_000,
+		CallLimit:     3,
+		Handler: func(_ context.Context, _ string, in wordCountInput) (wordCountOutput, error) {
+			return wordCountOutput{Words: len(strings.Fields(in.Text))}, nil
+		},
+	})
+	if err != nil {
+		logger.Error("register demo tool", "session_id", ref.SessionID, "error", err)
+	}
+	return tools.NewProvider(registry)
 }

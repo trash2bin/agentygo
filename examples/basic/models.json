@@ -95,8 +95,8 @@
       "capabilities": {
         "streaming": true,
         "tool_calling": true,
-        "thinking_levels": ["low", "medium", "high"],
-        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high"}}
+        "thinking_levels": ["low", "medium", "high", "max"],
+        "thinking": {"effort": {"low": "low", "medium": "medium", "high": "high", "max": "high"}}
       },
       "pricing": {
         "input_per_million": 0.07147305,

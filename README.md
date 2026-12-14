@@ -87,8 +87,22 @@ if err != nil {
 }
 
 service, err := agent.NewService(agent.Dependencies{
-	LLM:           router,
-	Tools:         func(ref core.SessionRef) tools.ToolProvider { return myTools{ref} },
+	LLM: router,
+	Tools: func(core.SessionRef) tools.ToolProvider {
+		registry := tools.NewRegistry()
+		if err := tools.Register(registry, tools.Typed[SearchIn, SearchOut]{
+			Name:          "search_offers",
+			Description:   "Find offers by query.",
+			TimeoutMillis: 30_000,
+			CallLimit:     5,
+			Handler: func(ctx context.Context, callID string, in SearchIn) (SearchOut, error) {
+				return SearchOut{}, nil
+			},
+		}); err != nil {
+			return nil
+		}
+		return tools.NewProvider(registry)
+	},
 	Sessions:      mem,
 	Plans:         mem,
 	SessionSink:   mem,
@@ -135,15 +149,29 @@ The clients map is keyed by provider name, so one router can carry several: `ope
 here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both ship
 in `llm/`, and the registry decides which model goes to which provider.
 
-`myTools` is yours and it is two methods: `Discover(ctx, sources)` returns the tool
-definitions, `Execute(ctx, name, args)` runs one call. The factory receives a
-`core.SessionRef` — session, user and conversation — and builds one instance per
-session, so `myTools` keeps that address and uses it in `Execute`; that is what lets a
-stateful tool write to the right user. The engine builds a per-session registry from
-those definitions, so schema validation, timeouts and per-tool rate limits stay inside
-the kernel and the provider only executes. Each
-definition has to declare `timeout_millis`; one that doesn't is logged and dropped
-at registration.
+Tools you have in the process need no provider of their own: `tools.Register` puts a
+`tools.Typed` tool into a `tools.Registry`, and `tools.NewProvider` hands that
+registry to the kernel as a `tools.ToolProvider`. `Discover` then returns the
+descriptions sorted by name (sources are ignored: the set is whoever built the
+registry) and `Execute` runs the call by name and arguments, so schema, decoding and
+sorting stay in the kernel. Build the registry per session: the factory is called once
+per session and a second registration in the same registry is rejected. `Typed` takes
+the schema from `In` reflectively, `TimeoutMillis`, `MaxArgumentsBytes` and
+`CallLimit` — a `CallLimit` of zero or less means "not declared", and the session
+turn limit applies instead.
+
+Write your own `ToolProvider` — `Discover(ctx, sources)` returning the definitions and
+`Execute(ctx, name, args)` running one call — when the tools live somewhere else, for
+example behind an MCP wrapper. The factory receives a `core.SessionRef` — session, user
+and conversation — and builds one instance per session, so a stateful provider keeps
+that address and uses it in `Execute`; that is what lets it write to the right user.
+The engine builds a per-session registry from those definitions, so schema validation,
+timeouts and per-tool rate limits stay inside the kernel and the provider only
+executes. Every definition has to declare `timeout_millis`; a provider tool that is
+invalid — broken schema, missing `timeout_millis`, or a name taken by a control tool —
+refuses the start of the session, so the model never silently gets a set that lost a
+tool. `Options: agent.Options{SkipInvalidProviderTools: true}` restores the old
+behaviour: the tool is logged and skipped, the session runs with the rest.
 
 `Guard` has no default on purpose: `agent.NilGuard{}` disables input checking
 visibly instead of by omission. `Options: agent.Options{DisableAskUser: true}`

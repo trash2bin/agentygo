@@ -90,7 +90,6 @@ func TestStreamTranslatesDeltasToolCallsAndUsage(t *testing.T) {
 }
 
 func TestMakeRequestMapsToolsHistoryAndFinalTurn(t *testing.T) {
-	callLimit := 2
 	request := llm.Request{
 		Model: "nvidia/nemotron-3.5-lightning-30b-a3b",
 		Messages: []core.Message{
@@ -98,7 +97,7 @@ func TestMakeRequestMapsToolsHistoryAndFinalTurn(t *testing.T) {
 			{Role: core.RoleAssistant, Parts: []core.Part{{ToolCall: &core.ToolCall{ID: "c1", Name: "lookup", Arguments: json.RawMessage(`{"id":1}`)}}}},
 			{Role: core.RoleTool, Parts: []core.Part{{ToolResult: &core.ToolResult{CallID: "c1", Name: "lookup", Output: json.RawMessage(`{"ok":true}`)}}}},
 		},
-		Tools: []core.ToolDef{{Name: "lookup", Description: "find a record", InputSchema: json.RawMessage(`{"type":"object"}`), CallLimit: &callLimit}},
+		Tools: []core.ToolDef{{Name: "lookup", Description: "find a record", InputSchema: json.RawMessage(`{"type":"object"}`), CallLimit: 2}},
 	}
 	body, err := makeRequest(request)
 	if err != nil {

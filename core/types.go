@@ -55,7 +55,8 @@ type ToolDef struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
-	CallLimit   *int            `json:"call_limit,omitempty"`
+	// CallLimit лимит вызовов тула в сессии: > 0 предел, ≤ 0 не объявлен и действует лимит турнов сессии.
+	CallLimit int `json:"call_limit,omitempty"`
 	// TimeoutMillis переопределяет таймаут исполнения: > 0 предел, < 0 без ограничения,
 	// 0 время не объявлено (тул не регистрируется, поставщик может подставить своё).
 	TimeoutMillis int `json:"timeout_millis,omitempty"`

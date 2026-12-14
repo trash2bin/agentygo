@@ -580,3 +580,104 @@ func TestExecuteCarriesTypedFailure(t *testing.T) {
 		})
 	}
 }
+
+// Лимит вызовов типизированного тула доезжает до описания, а неположительное значение
+// означает «не объявлен».
+func TestTypedCallLimitReachesDefinition(t *testing.T) {
+	handler := func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil }
+	registry := NewRegistry()
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{Name: "limited", TimeoutMillis: 30_000, CallLimit: 3, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Register(registry, Typed[lookupInput, lookupOutput]{Name: "unlimited", TimeoutMillis: 30_000, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]int{}
+	for _, definition := range registry.Discover() {
+		limits[definition.Name] = definition.CallLimit
+	}
+	if limits["limited"] != 3 || limits["unlimited"] != 0 {
+		t.Fatalf("call limits = %v, want 3 and an undeclared zero", limits)
+	}
+}
+
+// Provider отдаёт описания в порядке имени независимо от порядка регистрации и исполняет
+// вызов через реестр; реестр собирается на сессию, поэтому повторная регистрация в тот же
+// реестр отбивается, а сборка набора из провайдера повторяема.
+func TestProviderAdapterDiscoversSortedAndExecutes(t *testing.T) {
+	handler := func(_ context.Context, _ string, in lookupInput) (lookupOutput, error) {
+		return lookupOutput{Echo: in.Query}, nil
+	}
+	consumer := NewRegistry()
+	for _, name := range []string{"zeta", "alpha"} {
+		if err := Register(consumer, Typed[lookupInput, lookupOutput]{Name: name, TimeoutMillis: 30_000, Handler: handler}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Register(consumer, Typed[lookupInput, lookupOutput]{Name: "alpha", TimeoutMillis: 30_000, Handler: handler}); err == nil {
+		t.Fatal("a second registration in the same registry was accepted: the registry is per session")
+	}
+	provider := NewProvider(consumer)
+	for range 2 {
+		definitions, err := provider.Discover(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(definitions))
+		for _, definition := range definitions {
+			names = append(names, definition.Name)
+		}
+		if strings.Join(names, ",") != "alpha,zeta" {
+			t.Fatalf("discovered names = %v, want sorted by name", names)
+		}
+	}
+	output, err := provider.Execute(context.Background(), "alpha", json.RawMessage(`{"query":"laptop"}`))
+	if err != nil || string(output) != `{"echo":"laptop"}` {
+		t.Fatalf("execute = %s, %v", output, err)
+	}
+}
+
+// Набор движка поверх Provider сохраняет типизированную причину провала: адаптер ошибку
+// не переупаковывает.
+func TestProviderAdapterCarriesTypedFailure(t *testing.T) {
+	consumer := NewRegistry()
+	if err := Register(consumer, Typed[lookupInput, lookupOutput]{
+		Name: "lookup", TimeoutMillis: 30_000,
+		Handler: func(context.Context, string, lookupInput) (lookupOutput, error) { return lookupOutput{}, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	provider := NewProvider(consumer)
+	definitions, err := provider.Discover(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engineSet := NewRegistry()
+	for _, definition := range definitions {
+		if err := engineSet.RegisterRemote(definition, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name string
+		call core.ToolCall
+		want core.ToolFailure
+	}{
+		{name: "unknown tool", call: core.ToolCall{ID: "c1", Name: "missing"}, want: core.ToolFailureUnknownTool},
+		{name: "schema violation", call: core.ToolCall{ID: "c2", Name: "lookup", Arguments: json.RawMessage(`{"query":"x"}`)}, want: core.ToolFailureSchemaViolation},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := engineSet.Execute(context.Background(), tc.call)
+			if err == nil {
+				t.Fatalf("call succeeded, want failure %q", tc.want)
+			}
+			if result.Error == "" {
+				t.Fatal("result has no error text for the model")
+			}
+			if got := core.FailureOf(err); got != tc.want {
+				t.Fatalf("failure = %q, want %q (error: %v)", got, tc.want, err)
+			}
+		})
+	}
+}

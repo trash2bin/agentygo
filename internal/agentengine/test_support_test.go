@@ -128,6 +128,15 @@ func newServiceWithGuard(t *testing.T, model llm.Client, provider tools.ToolProv
 	})
 }
 
+// newServiceWithOptions тот же движок, но с настройками сборки сервиса.
+func newServiceWithOptions(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, options Options) *Engine {
+	t.Helper()
+	return newEngine(t, Deps{
+		LLM: model, Tools: staticProvider(provider), Sessions: storage, Plans: storage, Conversations: storage, SessionSink: storage, UsageSink: storage,
+		Guard: passGuard{}, Meter: meter.NewMemory(), Loop: LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2}, Options: options,
+	})
+}
+
 // staticProvider фабрика для тестов: одна и та же реализация обслуживает любую сессию.
 func staticProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
 	return func(core.SessionRef) tools.ToolProvider { return provider }

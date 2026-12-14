@@ -75,7 +75,9 @@ type Typed[In, Out any] struct {
 	// MaxArgumentsBytes сколько терпят аргументы вызова: ≤ 0 не объявлено, ядро не
 	// ограничивает.
 	MaxArgumentsBytes int
-	Handler           func(ctx context.Context, callID string, in In) (Out, error)
+	// CallLimit лимит вызовов тула в сессии: ≤ 0 не объявлен и действует лимит турнов сессии.
+	CallLimit int
+	Handler   func(ctx context.Context, callID string, in In) (Out, error)
 }
 
 // Register добавляет typed-тулз: схема компилируется один раз при регистрации,
@@ -99,7 +101,7 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	return r.register(registeredTool{
 		definition: core.ToolDef{
 			Name: tool.Name, Description: tool.Description, InputSchema: raw,
-			TimeoutMillis: tool.TimeoutMillis, MaxArgumentsBytes: tool.MaxArgumentsBytes,
+			CallLimit: tool.CallLimit, TimeoutMillis: tool.TimeoutMillis, MaxArgumentsBytes: tool.MaxArgumentsBytes,
 		},
 		schema:  compiled,
 		control: tool.Control,
@@ -119,6 +121,26 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 			return encoded, nil
 		},
 	})
+}
+
+// Provider адаптер реестра типизированных тулов к ToolProvider: набор принадлежит
+// тому, кто собрал реестр, поэтому контекст и источники ему не нужны, а описания
+// отдаются в порядке имени. Реестр собирается на сессию: повторная сборка набора на
+// том же реестре отбивается занятым именем.
+type Provider struct{ registry *Registry }
+
+func NewProvider(registry *Registry) Provider { return Provider{registry: registry} }
+
+func (p Provider) Discover(context.Context, []string) ([]core.ToolDef, error) {
+	return p.registry.Discover(), nil
+}
+
+func (p Provider) Execute(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
+	result, err := p.registry.Execute(ctx, core.ToolCall{Name: name, Arguments: arguments})
+	if err != nil {
+		return nil, err
+	}
+	return result.Output, nil
 }
 
 func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider) error {

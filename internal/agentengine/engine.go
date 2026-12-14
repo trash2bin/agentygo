@@ -470,6 +470,9 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 	}
 	for _, definition := range definitions {
 		if err := toolSet.RegisterRemote(definition, provider); err != nil {
+			if !s.deps.Options.SkipInvalidProviderTools {
+				return fmt.Errorf("register tool %q: %w", definition.Name, err)
+			}
 			s.deps.Logger.Error("register parser tool", "session_id", session.id, "tool", definition.Name, "error", err)
 			continue
 		}

@@ -6,4 +6,7 @@ package core
 type Options struct {
 	// DisableAskUser убирает control-тул ask_user из набора сессии: модель его не видит, сессии не паркуются.
 	DisableAskUser bool
+	// SkipInvalidProviderTools пропускает невалидный тул провайдера с логом вместо
+	// отказа запуска сессии: модель не увидит объявленный тул, но сессия стартует.
+	SkipInvalidProviderTools bool
 }

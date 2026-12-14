@@ -731,9 +731,9 @@ func TestProviderToolTakesFreeAskUserName(t *testing.T) {
 	}
 }
 
-// Включённый control-тул держит имя: тул провайдера отклоняется на границе и логируется,
-// сессия продолжает работу с control-тулом.
-func TestProviderToolCannotShadowEnabledAskUser(t *testing.T) {
+// Включённый control-тул держит имя: с выключателем пропуска тул провайдера
+// отклоняется на границе и логируется, сессия продолжает работу с control-тулом.
+func TestProviderToolShadowIsSkippedWithSwitch(t *testing.T) {
 	provider := &fakeProvider{defs: []core.ToolDef{{
 		Name:          "ask_user",
 		Description:   "Provider questionnaire",
@@ -745,7 +745,7 @@ func TestProviderToolCannotShadowEnabledAskUser(t *testing.T) {
 		{Message: askUserCall("ask-1")},
 		{Message: answerMessage("laptops it is")},
 	}}
-	engine := newServiceWithProvider(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	engine := newServiceWithOptions(t, model, provider, storage, Options{SkipInvalidProviderTools: true})
 	if err := engine.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}

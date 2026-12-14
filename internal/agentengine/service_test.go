@@ -458,7 +458,48 @@ func TestStartAfterFailedDiscoverySucceeds(t *testing.T) {
 	}
 }
 
-func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
+// Невалидный тул провайдера роняет запуск: модель не должна получить набор, молча
+// потерявший объявленный тул, и следов сессии в store не остаётся.
+func TestProviderToolRefusesStartByDefault(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)
+	cases := []struct {
+		name string
+		defs []core.ToolDef
+	}{
+		{name: "broken schema", defs: []core.ToolDef{{Name: "broken_tool", Description: "Broken", InputSchema: json.RawMessage(`{"type":"object"`), TimeoutMillis: 30_000}}},
+		{name: "missing timeout_millis", defs: []core.ToolDef{{Name: "search_market", Description: "Search", InputSchema: schema}}},
+		{name: "control tool name taken", defs: []core.ToolDef{{Name: "ask_user", Description: "Provider questionnaire", InputSchema: schema, TimeoutMillis: 30_000}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			storage := testMemoryStore()
+			provider := &fakeProvider{defs: c.defs}
+			model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("never requested")}}}
+			service := newTestService(t, model, provider, storage)
+			if err := service.RegisterFront("cli"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-refuse", Text: "find"}); err == nil {
+				t.Fatal("start accepted an invalid provider tool")
+			}
+			if len(model.Requests) != 0 {
+				t.Fatalf("model was called with a set that lost a tool: %+v", model.Requests)
+			}
+			if records := storage.SessionRecords(); len(records) != 0 {
+				t.Fatalf("a refused start wrote a result record: %+v", records)
+			}
+			conversations, err := storage.ListConversations(context.Background(), "u-refuse")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(conversations) != 0 {
+				t.Fatalf("a refused start created a conversation: %+v", conversations)
+			}
+		})
+	}
+}
+
+func TestInvalidParserToolIsSkippedWithSwitch(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)
 	provider := &fakeProvider{defs: []core.ToolDef{
 		{Name: "search_market", Description: "Search", InputSchema: schema, TimeoutMillis: 30_000},
@@ -470,7 +511,7 @@ func TestServiceSkipsInvalidParserToolAndContinues(t *testing.T) {
 		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
 		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
 	}}
-	service := newTestService(t, model, provider, storage)
+	service := newServiceWithOptions(t, model, provider, storage, Options{SkipInvalidProviderTools: true})
 	_ = service.RegisterFront("cli")
 	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find"})
 	if err != nil {
