@@ -129,3 +129,26 @@ func TestSessionStateValidateRejectsUnknownStatus(t *testing.T) {
 		t.Fatalf("unknown status accepted: %v", err)
 	}
 }
+
+func TestSessionStateSerializationKeepsSystemPrompt(t *testing.T) {
+	state := waitingState()
+	state.SystemPrompt = "PERSONA"
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got SessionState
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SystemPrompt != "PERSONA" {
+		t.Fatalf("system prompt after round trip = %q, want %q", got.SystemPrompt, "PERSONA")
+	}
+	bare, err := json.Marshal(waitingState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bare), "system_prompt") {
+		t.Fatalf("empty system prompt reached the wire: %s", bare)
+	}
+}

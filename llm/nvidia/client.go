@@ -75,7 +75,10 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 }
 
 func makeRequest(request llm.Request) ([]byte, error) {
-	messages := make([]chatMessage, 0, len(request.Messages))
+	messages := make([]chatMessage, 0, len(request.Messages)+1)
+	if request.SystemPrompt != "" {
+		messages = append(messages, chatMessage{Role: "system", Content: request.SystemPrompt})
+	}
 	for _, message := range request.Messages {
 		var text strings.Builder
 		toolCalls := make([]chatToolCall, 0)

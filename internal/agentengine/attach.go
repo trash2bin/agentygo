@@ -60,7 +60,14 @@ func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Ses
 	if err != nil {
 		return Session{}, fmt.Errorf("load parked conversation history: %w", err)
 	}
-	if err := validatePause(state, history); err != nil {
+	contextMessages, err := s.deps.Sessions.LoadContext(ctx, state.ConversationID)
+	if err != nil {
+		return Session{}, fmt.Errorf("load parked conversation context: %w", err)
+	}
+	// старый висящий вызов не должен мешать возобновлению: закрывается до проверки
+	repairs := interruptedResults(history, state.PendingCallID)
+	repaired := append(append([]core.Message{}, history...), repairs...)
+	if err := validatePause(state, repaired); err != nil {
 		return Session{}, fmt.Errorf("parked session state is incomplete: %w", err)
 	}
 	session, err := detachedShell(state)
@@ -70,9 +77,16 @@ func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Ses
 	session.mu.Lock()
 	session.state = state
 	session.history = history
+	session.context = contextMessages
 	session.budget = budgetFromState(state)
 	session.toolCounts = copyCounts(state.ToolCounts)
 	session.mu.Unlock()
+	for _, message := range repairs {
+		if err := s.appendMessage(session, message); err != nil {
+			session.cancel(nil)
+			return Session{}, err
+		}
+	}
 	if err := s.registerShell(session); err != nil {
 		// оболочка не опубликована: её контекст никто больше не отменит
 		session.cancel(nil)
@@ -97,6 +111,10 @@ func (s *Engine) attachInterrupted(ctx context.Context, state core.SessionState)
 	if err != nil {
 		return Session{}, fmt.Errorf("load interrupted conversation history: %w", err)
 	}
+	contextMessages, err := s.deps.Sessions.LoadContext(ctx, state.ConversationID)
+	if err != nil {
+		return Session{}, fmt.Errorf("load interrupted conversation context: %w", err)
+	}
 	session, err := detachedShell(state)
 	if err != nil {
 		return Session{}, err
@@ -105,7 +123,7 @@ func (s *Engine) attachInterrupted(ctx context.Context, state core.SessionState)
 		session.cancel(nil)
 		return Session{}, err
 	}
-	s.adopt(session, state, history)
+	s.adopt(session, state, history, contextMessages)
 	if err := s.registerShell(session); err != nil {
 		s.dropSlot(session)
 		session.cancel(nil)
@@ -141,7 +159,7 @@ func (s *Engine) resumeInterrupted(session *runtimeSession) {
 // closeInterruptedCalls дописывает прерванные вызовы: продолжать прогон с висящим
 // вызовом нельзя, провайдер требует результат на каждый tool_call.
 func (s *Engine) closeInterruptedCalls(session *runtimeSession) error {
-	messages := interruptedResults(session.historySnapshot())
+	messages := interruptedResults(session.historySnapshot(), "")
 	if len(messages) == 0 {
 		return nil
 	}
@@ -222,11 +240,15 @@ func (session *runtimeSession) rebindEvents() <-chan core.Event {
 	return session.events
 }
 
-// interruptedResults: по сообщению на каждый вызов без результата.
-func interruptedResults(history []core.Message) []core.Message {
+// interruptedResults: по сообщению на каждый вызов без результата, кроме
+// keepCallID — ожидаемый паузой вызов ремонтом не закрывается; пусто — закрыть все.
+func interruptedResults(history []core.Message, keepCallID string) []core.Message {
 	dangling := DanglingCalls(history)
 	closed := make([]core.Message, 0, len(dangling))
 	for _, call := range dangling {
+		if call.ID == keepCallID {
+			continue
+		}
 		closed = append(closed, core.Message{
 			Role: core.RoleTool,
 			Parts: []core.Part{{Kind: "tool_result", ToolResult: &core.ToolResult{

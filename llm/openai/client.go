@@ -206,6 +206,9 @@ func makeRequest(request llm.Request) ([]byte, error) {
 		"tools": tools,
 		"store": false,
 	}
+	if request.SystemPrompt != "" {
+		wire["instructions"] = request.SystemPrompt
+	}
 	if request.Final {
 		wire["tool_choice"] = "none"
 	}

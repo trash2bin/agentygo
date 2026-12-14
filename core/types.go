@@ -271,15 +271,17 @@ type Conversation struct {
 }
 
 type SessionState struct {
-	ID             string         `json:"id"`
-	UserID         string         `json:"user_id"`
-	ConversationID string         `json:"conversation_id"`
-	Status         SessionStatus  `json:"status"`
-	Budget         Budget         `json:"budget"`
-	Turns          int            `json:"turns"`
-	ToolCalls      int            `json:"tool_calls"`
-	ToolCounts     map[string]int `json:"tool_counts,omitempty"`
-	Usage          Usage          `json:"usage"`
+	ID             string        `json:"id"`
+	UserID         string        `json:"user_id"`
+	ConversationID string        `json:"conversation_id"`
+	Status         SessionStatus `json:"status"`
+	Budget         Budget        `json:"budget"`
+	// SystemPrompt инструкция прогона: в историю не пишется, переживает паузу и рестарт.
+	SystemPrompt string         `json:"system_prompt,omitempty"`
+	Turns        int            `json:"turns"`
+	ToolCalls    int            `json:"tool_calls"`
+	ToolCounts   map[string]int `json:"tool_counts,omitempty"`
+	Usage        Usage          `json:"usage"`
 	// ActiveMillis накопленное активное время loop; пауза его не расходует.
 	ActiveMillis int64        `json:"active_millis"`
 	Sources      []string     `json:"sources"`

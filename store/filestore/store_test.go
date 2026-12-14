@@ -478,3 +478,39 @@ func TestResultAndUsageDoNotNeedSessionState(t *testing.T) {
 		t.Fatalf("sessions.jsonl misses the result record: %s", data)
 	}
 }
+
+// Контекст модели переживает реопен и по умолчанию совпадает с историей;
+// системный промпт хранится в состоянии.
+func TestContextAndSystemPromptSurviveReopen(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	ctx := context.Background()
+	state := testState("s1", "c1")
+	state.SystemPrompt = "PERSONA"
+	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("hello")}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	reopened := openStore(t, root)
+	loaded, err := reopened.LoadState(ctx, "s1")
+	if err != nil {
+		t.Fatalf("load state after reopen: %v", err)
+	}
+	if loaded.SystemPrompt != "PERSONA" {
+		t.Fatalf("system prompt after reopen = %q, want %q", loaded.SystemPrompt, "PERSONA")
+	}
+	history, err := reopened.LoadHistory(ctx, "c1")
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	contextMessages, err := reopened.LoadContext(ctx, "c1")
+	if err != nil {
+		t.Fatalf("load context: %v", err)
+	}
+	if len(contextMessages) != len(history) || len(contextMessages) != 1 || contextMessages[0].Parts[0].Text != "hello" {
+		t.Fatalf("context after reopen = %+v, history = %+v", contextMessages, history)
+	}
+	empty, err := reopened.LoadContext(ctx, "missing")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("context of an unknown dialogue = %+v, %v, want empty", empty, err)
+	}
+}

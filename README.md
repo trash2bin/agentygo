@@ -204,6 +204,21 @@ rebinding the event channel or resuming anything; `service.Active(conversationID
 tells whether a loop is running in that conversation right now — a pause is not
 active.
 
+`SystemPrompt` in the start request is the run's instruction, not a dialogue
+message: it goes into `SessionState.SystemPrompt` (so a pause resumed after a
+restart keeps it) and travels to the model as `llm.Request.SystemPrompt` — the
+Responses adapter sends it as `instructions`, the Chat Completions adapter opens
+with a system message. The message history never contains it.
+
+`SessionStore` has two reads of a dialogue: `LoadHistory` is the raw append-only log
+that checks, dangling-call repair and the front read, and `LoadContext` is what goes
+to the model, which a consumer may shorten or summarise. Both built-in stores return
+the same messages from `LoadContext`; repair records and new turn messages are
+appended to both. Stale dangling calls are closed before pause validation, and a
+start in a dialogue supersedes a stored pause when `Dependencies.Index` is wired
+(`store.Memory` and `filestore` implement `store.SessionIndex`); a failed
+preparation leaves the pause untouched.
+
 The questionnaire a session parks on is a `core.Interaction` with two lists:
 `free_text` for questions the user answers in their own words, and `choices` for
 questions answered from `options`, where `multiple` marks a multi-select. Question

@@ -35,10 +35,12 @@ type Deps struct {
 	SessionSink   store.SessionSink
 	UsageSink     store.UsageSink
 	Conversations store.ConversationStore
-	Guard         Guard
-	Meter         meter.Meter
-	Logger        *slog.Logger
-	Loop          LoopConfig
+	// Index необязателен: находит сохранённую паузу диалога после рестарта процесса.
+	Index  store.SessionIndex
+	Guard  Guard
+	Meter  meter.Meter
+	Logger *slog.Logger
+	Loop   LoopConfig
 	// Options необязательные настройки сборки; нулевое значение значит поумолчанию.
 	Options Options
 }
@@ -81,7 +83,8 @@ type runtimeSession struct {
 	// отдельную ошибку. Фаза этого не помнит, обе сессии в phaseActive.
 	pauseAnswered bool
 	state         core.SessionState
-	history       []core.Message // под mu: append-only контекст прогона
+	history       []core.Message // под mu: сырой append-only лог диалога
+	context       []core.Message // под mu: то, что уходит модели; потребитель вправе сжать
 	budget        sessionBudget
 	toolCounts    map[string]int
 	toolSet       *tools.Registry
@@ -209,6 +212,7 @@ func (s *Engine) Start(ctx context.Context, request StartRequest) (Session, erro
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
+	storedPause := s.latestStoredPause(ctx, runtime)
 	if !request.Ephemeral {
 		if err := s.deps.Sessions.CommitTurn(ctx, s.stateSnapshot(runtime), repair); err != nil {
 			s.discardStart(runtime, superseded)
@@ -223,11 +227,14 @@ func (s *Engine) Start(ctx context.Context, request StartRequest) (Session, erro
 		}
 		s.settleParked(superseded, status)
 	}
+	if storedPause != nil {
+		s.settleStoredPause(*storedPause, superseded)
+	}
 	runtime.mu.Lock()
 	runtime.budget.startActive()
 	runtime.mu.Unlock()
 	s.startBudgetGuard(runtime)
-	go s.run(runtime, request.SystemPrompt, request.Text)
+	go s.run(runtime, request.Text)
 	return Session{ID: runtime.id, ConversationID: runtime.conversationID, Events: runtime.events}, nil
 }
 
@@ -345,9 +352,9 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 	if err := validateBudget(budget); err != nil {
 		return err
 	}
-	var history []core.Message
+	var history, contextMessages []core.Message
 	if !request.Ephemeral {
-		history, err = s.openHistory(ctx, conversation)
+		history, contextMessages, err = s.openHistory(ctx, conversation)
 		if err != nil {
 			return err
 		}
@@ -361,11 +368,13 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 	// под mu, как и договорено полем: сессия ещё не в map, но правило одно для всех
 	session.mu.Lock()
 	session.history = history
+	session.context = contextMessages
 	session.state = core.SessionState{
 		ID:             session.id,
 		UserID:         session.userID,
 		ConversationID: session.conversationID,
 		Budget:         budget,
+		SystemPrompt:   request.SystemPrompt,
 		Sources:        append([]string{}, request.Sources...),
 	}
 	session.mu.Unlock()
@@ -376,25 +385,62 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 }
 
 func (s *Engine) closeDanglingCalls(session *runtimeSession) []core.Message {
-	closed := interruptedResults(session.history)
+	closed := interruptedResults(session.history, "")
 	if len(closed) == 0 {
 		return nil
 	}
 	session.history = append(session.history, closed...)
+	session.context = append(session.context, closed...)
 	s.deps.Logger.Warn("closed dangling tool calls of an interrupted run",
 		"conversation_id", session.conversationID, "calls", len(closed))
 	return closed
 }
 
-func (s *Engine) openHistory(ctx context.Context, conversation conversationPlan) ([]core.Message, error) {
+// openHistory читает диалог дважды: сырой лог для проверок и контекст для модели.
+func (s *Engine) openHistory(ctx context.Context, conversation conversationPlan) ([]core.Message, []core.Message, error) {
 	if conversation.create {
-		return nil, nil
+		return nil, nil, nil
 	}
 	history, err := s.deps.Sessions.LoadHistory(ctx, conversation.id)
 	if err != nil {
-		return nil, fmt.Errorf("load conversation history: %w", err)
+		return nil, nil, fmt.Errorf("load conversation history: %w", err)
 	}
-	return history, nil
+	contextMessages, err := s.deps.Sessions.LoadContext(ctx, conversation.id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load conversation context: %w", err)
+	}
+	return history, contextMessages, nil
+}
+
+// latestStoredPause ищет сохранённую паузу диалога: в памяти процесса её нет после рестарта.
+func (s *Engine) latestStoredPause(ctx context.Context, session *runtimeSession) *core.SessionState {
+	if s.deps.Index == nil || session.ephemeral {
+		return nil
+	}
+	state, err := s.deps.Index.LatestSession(ctx, session.conversationID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.deps.Logger.Error("load stored session of the conversation",
+				"conversation_id", session.conversationID, "error", err)
+		}
+		return nil
+	}
+	if phaseOfStatus(state.Status) != phasePaused || state.ID == session.id {
+		return nil
+	}
+	return &state
+}
+
+// settleStoredPause помечает замещённой сохранённую паузу, которой нет в памяти процесса.
+func (s *Engine) settleStoredPause(state core.SessionState, superseded *runtimeSession) {
+	if superseded != nil && superseded.id == state.ID {
+		return
+	}
+	status := core.StatusSuperseded
+	if expiredAt(state) {
+		status = core.StatusExpired
+	}
+	s.settleDetached(state, status)
 }
 
 // createConversation идёт последним шагом подготовки: отказ запуска выше не оставляет

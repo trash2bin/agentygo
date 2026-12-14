@@ -43,6 +43,7 @@ func TestTransitionTable(t *testing.T) {
 		{phaseActive, evSucceed}:         phaseDone,
 		{phaseActive, evFail}:            phaseDone,
 		{phasePausing, evFail}:           phaseDone,
+		{phaseCaptured, evFail}:          phaseDone,
 		{phaseActive, evCancel}:          phaseDone,
 		{phasePausing, evCancel}:         phaseDone,
 		{phasePaused, evCancel}:          phaseDone,

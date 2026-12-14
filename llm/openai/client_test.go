@@ -465,3 +465,46 @@ func TestAPIErrorCarriesTheStatedWait(t *testing.T) {
 		})
 	}
 }
+
+// Системный промпт уходит инструкцией запроса, а не сообщением истории.
+func TestSystemPromptTravelsAsInstructions(t *testing.T) {
+	body, err := makeRequest(llm.Request{
+		Model:        "gpt-6-luna",
+		SystemPrompt: "PERSONA",
+		Messages: []core.Message{
+			{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: "legacy system"}}},
+			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Instructions string           `json:"instructions"`
+		Input        []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Instructions != "PERSONA" {
+		t.Fatalf("instructions = %q, want %q", wire.Instructions, "PERSONA")
+	}
+	if len(wire.Input) != 2 || wire.Input[0]["role"] != "system" || wire.Input[0]["content"] != "legacy system" {
+		t.Fatalf("legacy system message was not kept as history: %+v", wire.Input)
+	}
+
+	empty, err := makeRequest(llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bare map[string]any
+	if err := json.Unmarshal(empty, &bare); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bare["instructions"]; ok {
+		t.Fatalf("empty prompt was sent as instructions: %s", empty)
+	}
+}

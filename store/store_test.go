@@ -82,6 +82,7 @@ func resumeState() core.SessionState {
 		Sources:        []string{"demo"},
 		PendingInput:   &core.Interaction{ID: "ask-1", FreeText: []core.FreeTextQuestion{{ID: "q", Title: "Question?"}}},
 		PendingCallID:  "ask-1",
+		SystemPrompt:   "PERSONA",
 		UpdatedAtUnix:  42,
 	}
 }
@@ -156,6 +157,9 @@ func TestStateRoundTripKeepsResumeFields(t *testing.T) {
 	}
 	if got.PendingCallID != want.PendingCallID || got.PendingInput == nil {
 		t.Fatalf("pending call lost: %+v", got)
+	}
+	if got.SystemPrompt != want.SystemPrompt {
+		t.Fatalf("system prompt lost: %q, want %q", got.SystemPrompt, want.SystemPrompt)
 	}
 
 	got.ToolCounts["search_market"] = 99
@@ -375,5 +379,37 @@ func TestResultAndUsageDoNotNeedSessionState(t *testing.T) {
 	}
 	if _, err := storage.LoadState(ctx, "s1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("state of a session without state = %v, want ErrNotFound", err)
+	}
+}
+
+// Контекст модели по умолчанию совпадает с историей; чтение неизвестного диалога пусто.
+func TestLoadContextReturnsHistory(t *testing.T) {
+	storage := NewMemory(core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"})
+	ctx := context.Background()
+	state := resumeState()
+	state.Status = core.StatusRunning
+	state.PendingInput = nil
+	state.PendingCallID = ""
+	messages := []core.Message{
+		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
+		{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "looking"}}},
+	}
+	if err := storage.CommitTurn(ctx, state, messages); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	history, err := storage.LoadHistory(ctx, state.ConversationID)
+	if err != nil {
+		t.Fatalf("load history: %v", err)
+	}
+	contextMessages, err := storage.LoadContext(ctx, state.ConversationID)
+	if err != nil {
+		t.Fatalf("load context: %v", err)
+	}
+	if len(contextMessages) != len(history) || len(contextMessages) != 2 {
+		t.Fatalf("context = %+v, history = %+v, want the same two messages", contextMessages, history)
+	}
+	empty, err := storage.LoadContext(ctx, "missing")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("context of an unknown dialogue = %+v, %v, want empty", empty, err)
 	}
 }

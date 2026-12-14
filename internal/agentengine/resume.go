@@ -104,12 +104,24 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 		if err != nil {
 			return fmt.Errorf("load parked conversation history: %w", err)
 		}
-		if err := validatePause(state, history); err != nil {
+		contextMessages, err := s.deps.Sessions.LoadContext(session.ctx, state.ConversationID)
+		if err != nil {
+			return fmt.Errorf("load parked conversation context: %w", err)
+		}
+		// старый висящий вызов не должен мешать возобновлению: закрывается до проверки
+		repairs := interruptedResults(history, state.PendingCallID)
+		repaired := append(append([]core.Message{}, history...), repairs...)
+		if err := validatePause(state, repaired); err != nil {
 			return fmt.Errorf("parked session state is incomplete: %w", err)
 		}
-		s.adopt(session, state, history)
+		s.adopt(session, state, history, contextMessages)
 		if err := s.transition(session, evResume); err != nil {
 			return err
+		}
+		for _, message := range repairs {
+			if err := s.appendMessage(session, message); err != nil {
+				return err
+			}
 		}
 		if err := s.buildTools(session.ctx, session, state.Sources); err != nil {
 			return err
@@ -157,12 +169,13 @@ func (s *Engine) abandonStalePark(session *runtimeSession, state core.SessionSta
 
 // adopt переносит сохранённое состояние в runtime-сессию: счётчики продолжаются,
 // а не начинаются с начала.
-func (s *Engine) adopt(session *runtimeSession, state core.SessionState, history []core.Message) {
+func (s *Engine) adopt(session *runtimeSession, state core.SessionState, history, contextMessages []core.Message) {
 	session.mu.Lock()
 	state.PendingInput = nil
 	state.PendingCallID = ""
 	session.state = state
 	session.history = history
+	session.context = contextMessages
 	session.budget = budgetFromState(state)
 	session.toolCounts = copyCounts(state.ToolCounts)
 	if session.toolCounts == nil {
@@ -208,7 +221,7 @@ func (s *Engine) stopParked(session *runtimeSession) {
 		if err != nil {
 			s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
 		} else {
-			s.adopt(session, state, nil)
+			s.adopt(session, state, nil, nil)
 		}
 		s.finalize(session, core.StatusCancelled, nil)
 		return

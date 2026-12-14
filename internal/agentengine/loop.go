@@ -16,11 +16,8 @@ import (
 	"github.com/trash2bin/agentygo/store"
 )
 
-func (s *Engine) run(session *runtimeSession, systemPrompt, initialText string) {
+func (s *Engine) run(session *runtimeSession, initialText string) {
 	s.execute(session, func() error {
-		if err := s.appendSystemPrompt(session, systemPrompt); err != nil {
-			return err
-		}
 		if err := s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: initialText}}}); err != nil {
 			return err
 		}
@@ -123,6 +120,7 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 		if finalCall {
 			definitions = nil
 		}
+		systemPrompt, contextMessages := session.modelInput()
 		request := llm.Request{
 			SessionID:      session.id,
 			ConversationID: session.conversationID,
@@ -130,7 +128,8 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 			Model:          session.budget.limit.Model,
 			ModelFallbacks: append([]string(nil), session.budget.limit.ModelFallbacks...),
 			Pool:           session.budget.limit.Pool,
-			Messages:       session.historySnapshot(),
+			SystemPrompt:   systemPrompt,
+			Messages:       contextMessages,
 			Tools:          definitions,
 			Thinking:       session.budget.limit.Thinking,
 			Final:          finalCall,
@@ -378,6 +377,7 @@ func (s *Engine) appendMessageCtx(ctx context.Context, session *runtimeSession, 
 	}
 	session.mu.Lock()
 	session.history = append(session.history, message)
+	session.context = append(session.context, message)
 	session.mu.Unlock()
 	return nil
 }
@@ -592,38 +592,6 @@ func cloneHistory(messages []core.Message) []core.Message {
 	return cloned
 }
 
-// пишет системный промпт фронта до первого сообщения пользователя.
-// История только растёт, поэтому совпадающий с последним записанным промпт не дублируется,
-// а отличающийся дописывается как новое системное сообщение.
-func (s *Engine) appendSystemPrompt(session *runtimeSession, prompt string) error {
-	if prompt == "" || session.lastSystemPrompt() == prompt {
-		return nil
-	}
-	return s.appendMessage(session, core.Message{
-		Role:  core.RoleSystem,
-		Parts: []core.Part{{Kind: "text", Text: prompt}},
-	})
-}
-
-// возвращает текст последнего системного сообщения истории.
-func (session *runtimeSession) lastSystemPrompt() string {
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	for i := len(session.history) - 1; i >= 0; i-- {
-		message := session.history[i]
-		if message.Role != core.RoleSystem {
-			continue
-		}
-		for _, part := range message.Parts {
-			if part.Kind == "text" {
-				return part.Text
-			}
-		}
-		return ""
-	}
-	return ""
-}
-
 // копия среза для отправки провайдеру: сообщения неизменяемы после
 // записи (дописывается только срез), поэтому хватает копии заголовков. Правило
 // держится на том, что сообщение не правится после appendMessage — новые данные
@@ -632,6 +600,13 @@ func (session *runtimeSession) historySnapshot() []core.Message {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return cloneHistory(session.history)
+}
+
+// modelInput собирает вход модели: промпт из состояния и контекст, который потребитель вправе сжать.
+func (session *runtimeSession) modelInput() (string, []core.Message) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.state.SystemPrompt, cloneHistory(session.context)
 }
 
 func toolCallID(call *core.ToolCall) string {

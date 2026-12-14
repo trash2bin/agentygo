@@ -475,3 +475,43 @@ func statedWait(err error) (time.Duration, bool) {
 	}
 	return reported.ProviderWait(), true
 }
+
+// Системный промпт уходит первым системным сообщением, история остаётся как есть.
+func TestSystemPromptOpensChatMessages(t *testing.T) {
+	body, err := makeRequest(llm.Request{
+		Model:        "nvidia/nemotron-3.5-lightning-30b-a3b",
+		SystemPrompt: "PERSONA",
+		Messages: []core.Message{
+			{Role: core.RoleSystem, Parts: []core.Part{{Kind: "text", Text: "legacy system"}}},
+			{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got chatRequest
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 3 || got.Messages[0].Role != "system" || got.Messages[0].Content != "PERSONA" {
+		t.Fatalf("messages = %+v, want the prompt as the first system message", got.Messages)
+	}
+	if got.Messages[1].Role != "system" || got.Messages[1].Content != "legacy system" || got.Messages[2].Role != "user" {
+		t.Fatalf("history was rewritten around the prompt: %+v", got.Messages)
+	}
+
+	empty, err := makeRequest(llm.Request{
+		Model:    "nvidia/nemotron-3.5-lightning-30b-a3b",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bare chatRequest
+	if err := json.Unmarshal(empty, &bare); err != nil {
+		t.Fatal(err)
+	}
+	if len(bare.Messages) != 1 || bare.Messages[0].Role != "user" {
+		t.Fatalf("empty prompt added a message: %+v", bare.Messages)
+	}
+}

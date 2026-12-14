@@ -102,6 +102,8 @@ func buildTransitions() map[transitionKey]transition {
 		{phaseActive, evSucceed}: {to: phaseDone, status: core.StatusSucceeded},
 		{phaseActive, evFail}:    {to: phaseDone, status: core.StatusFailed},
 		{phasePausing, evFail}:   {to: phaseDone, status: core.StatusFailed},
+		// провал после захвата паузы: возобновление не началось, ожидание не остаётся
+		{phaseCaptured, evFail}: {to: phaseDone, status: core.StatusFailed},
 		// отмена доходит до паузы и до захваченной паузы
 		{phaseActive, evCancel}:   {to: phaseDone, status: core.StatusCancelled},
 		{phasePausing, evCancel}:  {to: phaseDone, status: core.StatusCancelled},

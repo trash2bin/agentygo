@@ -29,6 +29,7 @@ func engineDeps(deps Dependencies) agentengine.Deps {
 		SessionSink:   deps.SessionSink,
 		UsageSink:     deps.UsageSink,
 		Conversations: deps.Conversations,
+		Index:         deps.Index,
 		Guard:         deps.Guard,
 		Meter:         deps.Meter,
 		Logger:        deps.Logger,

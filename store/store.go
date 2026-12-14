@@ -68,7 +68,10 @@ type SessionSink interface {
 type SessionStore interface {
 	CommitTurn(context.Context, core.SessionState, []core.Message) error
 	LoadState(context.Context, string) (core.SessionState, error)
+	// LoadHistory сырой append-only лог диалога: по нему идут проверки и ремонт.
 	LoadHistory(context.Context, string) ([]core.Message, error)
+	// LoadContext то, что уходит модели: потребитель вправе отдать сжатый контекст.
+	LoadContext(context.Context, string) ([]core.Message, error)
 }
 
 // находит последнюю сессию диалога: фронт привязывается к ней по
@@ -222,6 +225,11 @@ func (m *Memory) LoadHistory(_ context.Context, conversationID string) ([]core.M
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return cloneMessages(m.history[conversationID]), nil
+}
+
+// LoadContext отдаёт то же, что история: сжатие контекста — дело потребителя.
+func (m *Memory) LoadContext(ctx context.Context, conversationID string) ([]core.Message, error) {
+	return m.LoadHistory(ctx, conversationID)
 }
 
 func (m *Memory) LatestSession(_ context.Context, conversationID string) (core.SessionState, error) {

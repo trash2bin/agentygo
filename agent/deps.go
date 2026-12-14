@@ -52,10 +52,13 @@ type Dependencies struct {
 	SessionSink   store.SessionSink
 	UsageSink     store.UsageSink
 	Conversations store.ConversationStore
-	Guard         InputGuard
-	Meter         meter.Meter
-	Logger        *slog.Logger
-	Loop          LoopConfig
+	// Index необязателен: по нему ядро находит сохранённую паузу диалога после
+	// рестарта процесса и замещает её успешным запуском; nil — только пауза в памяти.
+	Index  store.SessionIndex
+	Guard  InputGuard
+	Meter  meter.Meter
+	Logger *slog.Logger
+	Loop   LoopConfig
 	// Options необязательные настройки сборки; нулевое значение значит поумолчанию
 	Options Options
 }

@@ -195,6 +195,11 @@ func (s *Store) LoadHistory(ctx context.Context, conversationID string) ([]core.
 	return current.Messages, nil
 }
 
+// LoadContext отдаёт то же, что история: сжатие контекста — дело потребителя.
+func (s *Store) LoadContext(ctx context.Context, conversationID string) ([]core.Message, error) {
+	return s.LoadHistory(ctx, conversationID)
+}
+
 func (s *Store) CreateConversation(ctx context.Context, conversation core.Conversation) error {
 	if err := ctx.Err(); err != nil {
 		return err

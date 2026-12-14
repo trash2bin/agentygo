@@ -163,3 +163,36 @@ func TestRouterLogsChainExhaustionWhenNoTargetServes(t *testing.T) {
 		t.Fatalf("failures = %q, want the per-target causes", got)
 	}
 }
+
+// Системный промпт переживает переключение цели: его получает и основная, и
+// запасная цель, а история сообщений остаётся без промпта.
+func TestRouterKeepsSystemPromptAcrossTargets(t *testing.T) {
+	failure := errors.New("503 unavailable")
+	primary := &attemptClient{errors: []error{failure, failure, failure}}
+	fallback := &attemptClient{responses: []Response{{}}}
+	router, err := NewRouter(testRegistry(), map[string]Client{"p1": primary, "p2": fallback}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Model: "m1", ModelFallbacks: []string{"m2"}, Pool: "paid", SystemPrompt: "PERSONA",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}
+	if _, err := router.Stream(context.Background(), request, func(StreamEvent) error { return nil }); err != nil {
+		t.Fatalf("stream with a fallback: %v", err)
+	}
+	if len(primary.requests) == 0 || len(fallback.requests) != 1 {
+		t.Fatalf("requests = %d primary, %d fallback, want both targets reached", len(primary.requests), len(fallback.requests))
+	}
+	for name, client := range map[string]*attemptClient{"primary": primary, "fallback": fallback} {
+		got := client.requests[0]
+		if got.SystemPrompt != "PERSONA" {
+			t.Fatalf("%s request system prompt = %q, want %q", name, got.SystemPrompt, "PERSONA")
+		}
+		for _, message := range got.Messages {
+			if message.Role == core.RoleSystem {
+				t.Fatalf("%s request history carries a system message: %+v", name, got.Messages)
+			}
+		}
+	}
+}

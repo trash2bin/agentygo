@@ -790,9 +790,9 @@ func TestProviderContextIsAppendOnlyAcrossTurnsAndResume(t *testing.T) {
 	}
 }
 
-// Системное сообщение открывает диалог один раз, продолжение не дописывает его
-// в середину контекста.
-func TestSystemPromptAppearsOncePerConversation(t *testing.T) {
+// Системный промпт — отдельный вход запроса, а не сообщение истории: история
+// остаётся историей диалога, продолжение несёт промпт запроса.
+func TestSystemPromptStaysOutOfHistory(t *testing.T) {
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: answerMessage("first")},
@@ -815,20 +815,25 @@ func TestSystemPromptAppearsOncePerConversation(t *testing.T) {
 	}
 	collectUntilCompleted(t, second.Events)
 
-	last := model.Requests[len(model.Requests)-1].Messages
-	system := 0
-	for _, message := range last {
-		if message.Role == core.RoleSystem {
-			system++
+	for i, request := range model.Requests {
+		if request.SystemPrompt != "SYS" {
+			t.Fatalf("request %d system prompt = %q, want %q", i, request.SystemPrompt, "SYS")
+		}
+		if system := countSystem(request.Messages); system != 0 {
+			t.Fatalf("request %d history carries %d system messages, want none: %+v", i, system, request.Messages)
 		}
 	}
-	if system != 1 {
-		t.Fatalf("system messages in continued context = %d, want 1: %+v", system, last)
+	history := historyOf(t, storage, second.ID)
+	if system := countSystem(history); system != 0 {
+		t.Fatalf("stored history carries %d system messages, want none: %+v", system, history)
+	}
+	if !historyHasText(history, "one") || !historyHasText(history, "two") {
+		t.Fatalf("stored history misses user messages: %+v", history)
 	}
 }
 
-// Промпт фронта открывает диалог системным сообщением; без промпта сообщения нет.
-func TestSystemPromptFromRequestOpensConversation(t *testing.T) {
+// Промпт уходит отдельным входом запроса; пустой промпт не передаётся.
+func TestSystemPromptTravelsAsRequestInput(t *testing.T) {
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: answerMessage("without")},
@@ -843,7 +848,11 @@ func TestSystemPromptFromRequestOpensConversation(t *testing.T) {
 		t.Fatalf("start without prompt: %v", err)
 	}
 	collectUntilCompleted(t, silent.Events)
-	if system := countSystem(model.Requests[len(model.Requests)-1].Messages); system != 0 {
+	silentRequest := model.Requests[len(model.Requests)-1]
+	if silentRequest.SystemPrompt != "" {
+		t.Fatalf("request without a prompt carries %q", silentRequest.SystemPrompt)
+	}
+	if system := countSystem(silentRequest.Messages); system != 0 {
 		t.Fatalf("system messages without a prompt = %d, want none", system)
 	}
 
@@ -854,14 +863,18 @@ func TestSystemPromptFromRequestOpensConversation(t *testing.T) {
 		t.Fatalf("start with prompt: %v", err)
 	}
 	collectUntilCompleted(t, withPrompt.Events)
-	messages := model.Requests[len(model.Requests)-1].Messages
-	if len(messages) == 0 || messages[0].Role != core.RoleSystem || messages[0].Parts[0].Text != "PERSONA" {
-		t.Fatalf("first message = %+v, want the front system prompt", messages)
+	request := model.Requests[len(model.Requests)-1]
+	if request.SystemPrompt != "PERSONA" {
+		t.Fatalf("request system prompt = %q, want %q", request.SystemPrompt, "PERSONA")
+	}
+	if len(request.Messages) == 0 || request.Messages[0].Role != core.RoleUser || request.Messages[0].Parts[0].Text != "two" {
+		t.Fatalf("history opens with %+v, want the user text without a system message", request.Messages)
 	}
 }
 
-// Новый промпт при продолжении диалога дописывается: история только растёт.
-func TestChangedSystemPromptIsAppended(t *testing.T) {
+// Смена промпта при продолжении диалога истории не касается: новый промпт идёт
+// входом запроса, записанные сообщения не меняются и не дублируются.
+func TestChangedSystemPromptReplacesRequestInput(t *testing.T) {
 	storage := testMemoryStore()
 	model := &llm.ScriptedClient{Responses: []llm.Response{
 		{Message: answerMessage("first")},
@@ -886,18 +899,19 @@ func TestChangedSystemPromptIsAppended(t *testing.T) {
 	}
 	collectUntilCompleted(t, second.Events)
 
-	messages := model.Requests[len(model.Requests)-1].Messages
-	if system := countSystem(messages); system != 2 {
-		t.Fatalf("system messages after a changed prompt = %d, want 2: %+v", system, messages)
+	request := model.Requests[len(model.Requests)-1]
+	if request.SystemPrompt != "SECOND" {
+		t.Fatalf("continued request system prompt = %q, want %q", request.SystemPrompt, "SECOND")
 	}
-	prompts := make([]string, 0, 2)
-	for _, message := range messages {
-		if message.Role == core.RoleSystem {
-			prompts = append(prompts, message.Parts[0].Text)
-		}
+	if system := countSystem(request.Messages); system != 0 {
+		t.Fatalf("continued history carries %d system messages, want none: %+v", system, request.Messages)
 	}
-	if prompts[0] != "FIRST" || prompts[1] != "SECOND" {
-		t.Fatalf("system prompts = %v, want FIRST then SECOND", prompts)
+	history := historyOf(t, storage, second.ID)
+	if countSystem(history) != 0 {
+		t.Fatalf("stored history carries system messages: %+v", history)
+	}
+	if len(history) != 4 {
+		t.Fatalf("history = %d messages, want the two turns of the dialogue: %+v", len(history), history)
 	}
 }
 

@@ -69,6 +69,7 @@ func (s *Engine) dropHistory(session *runtimeSession) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.history = nil
+	session.context = nil
 }
 
 // expiresAt возвращает момент истечения паузы, 0 при бессрочном хранении: срок живёт
