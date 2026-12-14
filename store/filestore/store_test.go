@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/trash2bin/agentygo/core"
@@ -443,5 +444,37 @@ func TestCommitSequenceAppliesAfterAFailedCommit(t *testing.T) {
 	}
 	if len(history) != 2 || history[1].Parts[0].Text != "second" {
 		t.Fatalf("history = %+v, want the failed commit absent and the next one appended", history)
+	}
+}
+
+// Запись результата и usage переживает рестарт без состояния сессии и диалога.
+func TestResultAndUsageDoNotNeedSessionState(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	ctx := context.Background()
+	if err := storage.AppendSession(ctx, store.SessionRecord{
+		ID: "s-ephemeral", UserID: "u1", Result: core.SessionResult{Status: core.StatusSucceeded},
+	}); err != nil {
+		t.Fatalf("append result: %v", err)
+	}
+	if err := storage.AppendUsage(ctx, store.UsageRecord{
+		SessionID: "s-ephemeral", Model: "fake", Usage: core.Usage{InputTokens: 6},
+	}); err != nil {
+		t.Fatalf("append usage: %v", err)
+	}
+	reopened := openStore(t, root)
+	usage, err := reopened.LoadUsage(ctx, "s-ephemeral")
+	if err != nil || len(usage) != 1 || usage[0].Usage.InputTokens != 6 {
+		t.Fatalf("usage after reopen = %+v, %v", usage, err)
+	}
+	if _, err := reopened.LoadState(ctx, "s-ephemeral"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("state of a session without state = %v, want ErrNotFound", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "sessions.jsonl"))
+	if err != nil {
+		t.Fatalf("read sessions.jsonl: %v", err)
+	}
+	if !strings.Contains(string(data), "s-ephemeral") {
+		t.Fatalf("sessions.jsonl misses the result record: %s", data)
 	}
 }

@@ -37,10 +37,10 @@ func (s *Engine) Attach(ctx context.Context, sessionID, userID string) (Session,
 		events := session.rebindEvents()
 		return Session{ID: session.id, ConversationID: session.conversationID, Events: events}, nil
 	}
-	switch state.Status {
-	case core.StatusRunning:
+	switch phaseOfStatus(state.Status) {
+	case phaseActive:
 		return s.attachInterrupted(ctx, state)
-	case core.StatusWaiting:
+	case phasePaused:
 		return s.attachParked(ctx, state)
 	}
 	return Session{}, ErrSessionFinished
@@ -188,22 +188,22 @@ func detachedShell(state core.SessionState) (*runtimeSession, error) {
 	}, nil
 }
 
-// registerShell вводит восстановленную сессию в карты сервиса: на пользователя
-// по-прежнему одна сессия, поэтому занятость проверяется как при запуске.
+// вводит восстановленную сессию в карты сервиса: занятость
+// ключуется диалогом и проверяется как при запуске.
 func (s *Engine) registerShell(session *runtimeSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sessionID := s.byUser[session.userID]; sessionID != "" {
+	if sessionID := s.byConversation[session.conversationID]; sessionID != "" {
 		if s.sessions[sessionID] != nil {
 			return ErrActiveSession
 		}
-		delete(s.byUser, session.userID)
+		delete(s.byConversation, session.conversationID)
 	}
 	if _, exists := s.sessions[session.id]; exists {
 		return ErrActiveSession
 	}
 	s.sessions[session.id] = session
-	s.byUser[session.userID] = session.id
+	s.byConversation[session.conversationID] = session.id
 	return nil
 }
 

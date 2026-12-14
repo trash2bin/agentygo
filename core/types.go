@@ -205,6 +205,26 @@ type Answer struct {
 // с исходом прогона в результате сессии.
 type SessionStatus string
 
+// сообщает, что статус из объявленного перечня.
+func (status SessionStatus) Known() bool {
+	switch status {
+	case StatusRunning, StatusWaiting, StatusSuperseded, StatusExpired,
+		StatusSucceeded, StatusFailed, StatusCancelled:
+		return true
+	}
+	return false
+}
+
+// сессия ещё может продолжиться — исполняется или ждёт ввода.
+func (status SessionStatus) Live() bool {
+	return status == StatusRunning || status == StatusWaiting
+}
+
+// сессия завершилась и не возобновляется.
+func (status SessionStatus) Terminal() bool {
+	return status.Known() && !status.Live()
+}
+
 const (
 	StatusRunning    SessionStatus = "running"
 	StatusWaiting    SessionStatus = "waiting"
@@ -288,8 +308,8 @@ func (state SessionState) Validate() error {
 		return errors.New("session state has no user id")
 	case state.ConversationID == "":
 		return errors.New("session state has no conversation id")
-	case state.Status == "":
-		return errors.New("session state has no status")
+	case !state.Status.Known():
+		return fmt.Errorf("session state has an unknown status %q", state.Status)
 	case state.Budget.Model == "" || state.Budget.MaxTurns < 1:
 		return errors.New("session state has an incomplete budget")
 	case (state.PendingInput == nil) != (state.PendingCallID == ""):

@@ -225,21 +225,23 @@ func detachedSession(state core.SessionState) *runtimeSession {
 }
 
 func phaseOfStatus(status core.SessionStatus) sessionPhase {
-	switch status {
-	case core.StatusRunning:
+	switch {
+	case status == core.StatusRunning:
 		return phaseActive
-	case core.StatusWaiting:
+	case status == core.StatusWaiting:
 		return phasePaused
-	case core.StatusSuperseded, core.StatusExpired, core.StatusCancelled,
-		core.StatusSucceeded, core.StatusFailed:
+	case status.Terminal():
 		return phaseDone
 	}
 	return phaseNone
 }
 
-// persistDetached: контекст отвязан от сессии, чтобы отмена не оборвала запись
-// уже случившегося исхода.
+// контекст отвязан от сессии, чтобы отмена не оборвала запись
+// уже случившегося исхода. Эфемерная сессия состояния в store не пишет.
 func (s *Engine) persistDetached(session *runtimeSession) error {
+	if session.ephemeral {
+		return nil
+	}
 	state := s.stateSnapshot(session)
 	ctx, cancel := s.detachedContext()
 	defer cancel()

@@ -52,10 +52,10 @@ func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.Sess
 	if err != nil {
 		return core.SessionState{}, ErrSessionNotFound
 	}
-	switch state.Status {
-	case core.StatusWaiting:
-	case core.StatusExpired:
+	switch {
+	case state.Status == core.StatusExpired:
 		return state, ErrSessionExpired
+	case phaseOfStatus(state.Status) == phasePaused:
 	default:
 		return core.SessionState{}, ErrSessionNotFound
 	}
@@ -89,7 +89,7 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 	// паузу мог снять другой инстанс: терминальный статус в store — уже не пауза,
 	// и оживлять его нельзя, поэтому проверка идёт до захвата исполнителя
 	state, stateErr := s.deps.Sessions.LoadState(session.ctx, session.id)
-	if stateErr == nil && state.Status != core.StatusWaiting {
+	if stateErr == nil && phaseOfStatus(state.Status) != phasePaused {
 		s.abandonStalePark(session, state)
 		return
 	}

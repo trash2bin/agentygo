@@ -197,7 +197,9 @@ func TestStartAtParkedSessionSupersedes(t *testing.T) {
 	}
 	readKind(t, parked.Events, core.EventInteraction)
 
-	replacement, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-supersede", Text: "start over"})
+	replacement, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-park-supersede", ConversationID: parked.ConversationID, Text: "start over",
+	})
 	if err != nil {
 		t.Fatalf("start over a parked session = %v, want success: a parked session is not active", err)
 	}
@@ -217,6 +219,38 @@ func TestStartAtParkedSessionSupersedes(t *testing.T) {
 	if len(kinds) == 0 || kinds[len(kinds)-1] != core.EventSuperseded {
 		t.Fatalf("parked stream = %v, want the superseded kind as the last event before the close", kinds)
 	}
+}
+
+// Замещение паузы действует только в своём диалоге: пауза в другом диалоге
+// того же пользователя переживает запуск со сроком и ожидаемым вводом.
+func TestParkedSessionSurvivesStartInOtherConversation(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("fresh dialogue done")},
+		{Message: answerMessage("resumed parked dialogue")},
+	}}
+	service, storage := newParkedService(t, model)
+	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-other", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, parked.Events, core.EventInteraction)
+	before := startParkedState(t, storage, parked.ID)
+
+	other, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-other", Text: "another dialogue"})
+	if err != nil {
+		t.Fatalf("start in another conversation of the same user = %v, want success", err)
+	}
+	readKind(t, other.Events, core.EventCompleted)
+	if other.ConversationID == parked.ConversationID {
+		t.Fatalf("new dialogue reused the parked conversation %q", parked.ConversationID)
+	}
+	assertParkedUntouched(t, storage, parked, before)
+
+	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+		t.Fatalf("reply to the untouched parked session: %v", err)
+	}
+	readKind(t, parked.Events, core.EventCompleted)
 }
 
 func TestReplyDeclinedClosesToolCall(t *testing.T) {
@@ -784,7 +818,7 @@ func TestSupersedeInPublishWindowKeepsSupersededOutcome(t *testing.T) {
 	setParkHook(t, func(session *runtimeSession) {
 		parkedID = session.id
 		if _, err := service.Start(context.Background(), StartRequest{
-			FrontID: "cli", UserID: "u-publish-window", Text: "another",
+			FrontID: "cli", UserID: "u-publish-window", ConversationID: session.conversationID, Text: "another",
 		}); err != nil {
 			t.Errorf("superseding start: %v", err)
 		}

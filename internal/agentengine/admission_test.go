@@ -153,12 +153,15 @@ func TestAdmissionRejectionIsTyped(t *testing.T) {
 	if err := busy.RegisterFront("cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := busy.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "first"}); err != nil {
+	active, err := busy.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "first"})
+	if err != nil {
 		t.Fatalf("busy first start: %v", err)
 	}
-	_, err = busy.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "again"})
+	_, err = busy.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u1", ConversationID: active.ConversationID, Text: "again",
+	})
 	if !errors.Is(err, ErrActiveSession) {
-		t.Fatalf("second start for the same user = %v, want user busy", err)
+		t.Fatalf("second start in the same conversation = %v, want conversation busy", err)
 	}
 }
 

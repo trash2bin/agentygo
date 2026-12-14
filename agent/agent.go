@@ -20,4 +20,6 @@ type Agent interface {
 	Attach(ctx context.Context, sessionID, userID string) (Session, error)
 	Reply(ctx context.Context, sessionID string, reply core.Reply) error
 	Stop(ctx context.Context, sessionID string) error
+	State(ctx context.Context, sessionID, userID string) (core.SessionState, error)
+	Active(conversationID string) bool
 }

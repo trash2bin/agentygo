@@ -181,11 +181,28 @@ and `Reply` with answers fails like any reply without a pending call. A session
 parked before the switch was flipped still resumes: the pause lives in the store,
 not in the registry. The name `ask_user` is reserved by registering the control
 tool, so with the tool disabled a provider may claim that name. The budget is
-resolved per user from `Plans` and has to name a model, a turn limit and a duration
-limit; cost and tool-call limits are optional, zero meaning no limit. `Pool` and
-`model_fallbacks` aren't validated at that point: the router rejects an unknown
-value at call time, which fails the session rather than the config. A `thinking`
-level the model doesn't declare is dropped silently.
+resolved per user from `Plans`, unless the start request carries one: a ready
+`StartRequest.Budget` is used as is and the resolver is never asked. Either way the
+budget has to name a model, a turn limit and a duration limit; cost and tool-call
+limits are optional, zero meaning no limit. `Pool` and `model_fallbacks` aren't
+validated at that point: the router rejects an unknown value at call time, which
+fails the session rather than the config. A `thinking` level the model doesn't
+declare is dropped silently.
+
+A session can be declared ephemeral with `StartRequest.Ephemeral`: it creates no
+conversation, reads no history and writes no session state, so nothing of it lands
+in the store except the result record and the usage records. Its conversation id is
+still filled in `SessionRef` and in the model requests for logs, but it exists only
+inside the run; `ask_user` is never in its tool set, so it cannot park. `Ephemeral`
+together with a non-empty `ConversationID` is rejected by the start.
+
+Occupancy is counted per conversation, not per user: two dialogues of the same user
+run in parallel, and a parked session is superseded only by a start in its own
+conversation. `service.State(ctx, sessionID, userID)` returns the live state from
+memory for a session of this process and the stored snapshot otherwise, without
+rebinding the event channel or resuming anything; `service.Active(conversationID)`
+tells whether a loop is running in that conversation right now — a pause is not
+active.
 
 The questionnaire a session parks on is a `core.Interaction` with two lists:
 `free_text` for questions the user answers in their own words, and `choices` for

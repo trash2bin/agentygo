@@ -5,7 +5,7 @@ import "errors"
 // Сентинелы контракта сессии: по ним фронт различает отказы, поэтому они живут
 // рядом с типами, а не в пакете, который их возвращает.
 var (
-	ErrActiveSession         = errors.New("user already has an active session")
+	ErrActiveSession         = errors.New("conversation already has an active session")
 	ErrSessionNotFound       = errors.New("session not found")
 	ErrSessionNotWaiting     = errors.New("session is not waiting for a reply")
 	ErrReplyAlreadySubmitted = errors.New("reply already submitted")

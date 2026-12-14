@@ -44,8 +44,8 @@
 
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
-| `agent` | `NewService`, `Dependencies`, `Agent`, `InputGuard`, `NilGuard` | единственная точка сборки сессии |
-| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
+| `agent` | `NewService`, `Dependencies`, `Agent` (включая `State` и `Active`), `InputGuard`, `NilGuard` | единственная точка сборки сессии |
+| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
 | `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |
@@ -64,7 +64,19 @@
 Оно же ведёт номер фиксации `CommitSeq`: store применяет фиксацию только с номером
 больше сохранённого, поэтому повтор и отставший снимок не пишут ничего (см.
 `session-store`). Поле аддитивное: состояние из хранилища без него читается как
-ноль, и первая же фиксация продолжает нумерацию.
+ноль, и первая же фиксация продолжает нумерацию. Живое состояние сессии этого
+процесса фасад отдаёт без похода в store и без роста номера: `Agent.State` читает
+память для живой сессии и снимок store для остальных, `Agent.Active(conversationID)`
+отвечает, идёт ли по диалогу loop. Классификация статуса (`SessionStatus.Known`,
+`Live`, `Terminal`) живёт в `core` и проверяется `SessionState.Validate`: статус вне
+перечня отклоняется, а не считается молча не живым.
+
+Занятость в процессе ключуется диалогом, а не пользователем: диалоги одного
+пользователя исполняются параллельно, пауза замещается только в своём диалоге, а
+эфемерная сессия никого не занимает. Запуск несёт необязательный готовый бюджет
+(`StartRequest.Budget` — иначе план резолвится по пользователю) и признак
+эфемерности (`StartRequest.Ephemeral` — без диалога, истории и записи состояния,
+только результат и usage).
 
 Встроенный control-тул `ask_user` включён по умолчанию; `Options.DisableAskUser`
 собирает сессию без него. Имя тула резервируется его регистрацией, а не литералом

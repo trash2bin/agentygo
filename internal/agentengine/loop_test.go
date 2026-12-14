@@ -120,8 +120,10 @@ func TestDroppedEventsAreLoggedAndKeepOutcome(t *testing.T) {
 	if records := storage.SessionRecords(); records[0].Result.Status != core.StatusSucceeded {
 		t.Errorf("session result = %+v, want the succeeded record kept", records[0].Result)
 	}
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-contract-drops", Text: "again"}); err != nil {
-		t.Errorf("user slot is not released after a stalled front: %v", err)
+	if _, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-contract-drops", ConversationID: session.ConversationID, Text: "again",
+	}); err != nil {
+		t.Errorf("conversation slot is not released after a stalled front: %v", err)
 	}
 }
 

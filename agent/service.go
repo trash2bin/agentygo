@@ -59,4 +59,14 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	return s.engine.Stop(ctx, sessionID)
 }
 
+// State читает состояние сессии: живую из памяти ядра, иначе снимок из store.
+func (s *Service) State(ctx context.Context, sessionID, userID string) (core.SessionState, error) {
+	return s.engine.State(ctx, sessionID, userID)
+}
+
+// Active сообщает, идёт ли по диалогу loop в этом процессе.
+func (s *Service) Active(conversationID string) bool {
+	return s.engine.Active(conversationID)
+}
+
 var _ Agent = (*Service)(nil)

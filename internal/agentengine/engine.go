@@ -56,12 +56,12 @@ const (
 )
 
 type Engine struct {
-	deps      Deps
-	admission chan struct{}
-	mu        sync.Mutex
-	fronts    map[string]struct{}
-	sessions  map[string]*runtimeSession
-	byUser    map[string]string
+	deps           Deps
+	admission      chan struct{}
+	mu             sync.Mutex
+	fronts         map[string]struct{}
+	sessions       map[string]*runtimeSession
+	byConversation map[string]string
 }
 
 type runtimeSession struct {
@@ -90,6 +90,7 @@ type runtimeSession struct {
 	// не нужен. Фабрика зовётся один раз за жизнь сессии в процессе.
 	toolProvider tools.ToolProvider
 	finalText    string
+	ephemeral    bool // пишется до старта горутин, дальше только читается
 	guard        *budgetGuard
 	slot         atomic.Bool // слот приёма занят этой сессией
 	finalize     sync.Once
@@ -135,11 +136,11 @@ func New(deps Deps) (*Engine, error) {
 		deps.Loop.MaxConcurrentSessions = defaultConcurrentSessions
 	}
 	return &Engine{
-		deps:      deps,
-		admission: make(chan struct{}, deps.Loop.MaxConcurrentSessions),
-		fronts:    make(map[string]struct{}),
-		sessions:  make(map[string]*runtimeSession),
-		byUser:    make(map[string]string),
+		deps:           deps,
+		admission:      make(chan struct{}, deps.Loop.MaxConcurrentSessions),
+		fronts:         make(map[string]struct{}),
+		sessions:       make(map[string]*runtimeSession),
+		byConversation: make(map[string]string),
 	}, nil
 }
 
@@ -163,18 +164,25 @@ func (s *Engine) Start(ctx context.Context, request StartRequest) (Session, erro
 	if request.UserID == "" || request.FrontID == "" {
 		return Session{}, errors.New("user id and front id are required")
 	}
-	if err := s.checkStartable(request); err != nil {
+	if request.Ephemeral && request.ConversationID != "" {
+		return Session{}, errors.New("ephemeral session cannot continue a conversation")
+	}
+	if err := s.checkFront(request.FrontID); err != nil {
 		return Session{}, err
 	}
 	conversation, err := s.resolveConversation(ctx, request)
 	if err != nil {
 		return Session{}, err
 	}
+	if err := s.checkConversationFree(conversation.id); err != nil {
+		return Session{}, err
+	}
 	runtime, err := newRuntimeSession(request.UserID, conversation.id)
 	if err != nil {
 		return Session{}, err
 	}
-	// слот берётся после проверок пользователя и диалога: отказ по владению не ждёт ёмкость
+	runtime.ephemeral = request.Ephemeral
+	// слот берётся после проверок фронта и диалога: отказ по владению не ждёт ёмкость
 	if err := s.admit(ctx, runtime); err != nil {
 		return Session{}, err
 	}
@@ -201,9 +209,11 @@ func (s *Engine) Start(ctx context.Context, request StartRequest) (Session, erro
 		s.discardStart(runtime, nil)
 		return Session{}, err
 	}
-	if err := s.deps.Sessions.CommitTurn(ctx, s.stateSnapshot(runtime), repair); err != nil {
-		s.discardStart(runtime, superseded)
-		return Session{}, fmt.Errorf("save initial session state: %w", err)
+	if !request.Ephemeral {
+		if err := s.deps.Sessions.CommitTurn(ctx, s.stateSnapshot(runtime), repair); err != nil {
+			s.discardStart(runtime, superseded)
+			return Session{}, fmt.Errorf("save initial session state: %w", err)
+		}
 	}
 	// пауза замещается последней: до этой точки её не трогает ни один отказ старта
 	if superseded != nil {
@@ -234,7 +244,7 @@ func (s *Engine) resolveConversation(ctx context.Context, request StartRequest) 
 		if err != nil {
 			return conversationPlan{}, err
 		}
-		return conversationPlan{id: id, create: true}, nil
+		return conversationPlan{id: id, create: !request.Ephemeral}, nil
 	}
 	conversation, err := s.deps.Conversations.LoadConversation(ctx, request.ConversationID)
 	if err != nil {
@@ -294,31 +304,53 @@ func (s *Engine) dropSlot(session *runtimeSession) {
 	}
 }
 
-// слот не резервирует: гарантию даёт register.
-func (s *Engine) checkStartable(request StartRequest) error {
+// проверяет фронт до резолва диалога: по нему ещё нечего занимать.
+func (s *Engine) checkFront(frontID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.fronts[request.FrontID]; !ok {
-		return fmt.Errorf("front %q is not registered", request.FrontID)
+	if _, ok := s.fronts[frontID]; !ok {
+		return fmt.Errorf("front %q is not registered", frontID)
 	}
-	if existing := s.sessions[s.byUser[request.UserID]]; existing != nil && existing.currentPhase().busy() {
+	return nil
+}
+
+// слот не резервирует: гарантию даёт register.
+func (s *Engine) checkConversationFree(conversationID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing := s.sessions[s.byConversation[conversationID]]; existing != nil && existing.currentPhase().busy() {
 		return ErrActiveSession
 	}
 	return nil
 }
 
+// startBudget берёт готовый бюджет запроса, иначе резолвит план пользователя.
+func (s *Engine) startBudget(ctx context.Context, userID string, ready *core.Budget) (core.Budget, error) {
+	if ready != nil {
+		return *ready, nil
+	}
+	budget, err := s.deps.Plans.ResolveBudget(ctx, userID)
+	if err != nil {
+		return core.Budget{}, fmt.Errorf("resolve user budget: %w", err)
+	}
+	return budget, nil
+}
+
 // отмена запроса прерывает обнаружение тулов, не дожидаясь ретраев провайдера.
 func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, request StartRequest, conversation conversationPlan) error {
-	budget, err := s.deps.Plans.ResolveBudget(ctx, session.userID)
+	budget, err := s.startBudget(ctx, session.userID, request.Budget)
 	if err != nil {
-		return fmt.Errorf("resolve user budget: %w", err)
+		return err
 	}
 	if err := validateBudget(budget); err != nil {
 		return err
 	}
-	history, err := s.openHistory(ctx, conversation)
-	if err != nil {
-		return err
+	var history []core.Message
+	if !request.Ephemeral {
+		history, err = s.openHistory(ctx, conversation)
+		if err != nil {
+			return err
+		}
 	}
 	s.deps.Logger.Info("session budget resolved",
 		"session_id", session.id, "user_id", session.userID, "conversation_id", session.conversationID,
@@ -385,7 +417,7 @@ func (s *Engine) createConversation(ctx context.Context, conversation conversati
 func (s *Engine) register(session *runtimeSession) (*runtimeSession, error) {
 	// вход, заставший фиксацию паузы, ждёт публикации: иначе запуск решается по
 	// состоянию, которое ещё не стало видимым
-	if existing, ok := s.userSession(session.userID); ok {
+	if existing, ok := s.conversationSession(session.conversationID); ok {
 		existing.awaitPublication()
 	}
 	s.mu.Lock()
@@ -393,10 +425,10 @@ func (s *Engine) register(session *runtimeSession) (*runtimeSession, error) {
 	// захват под мьютексом сервиса закрывает гонку с одновременным Reply:
 	// либо запаркованную сессию замещает новый старт, либо она уже возобновляется.
 	var superseded *runtimeSession
-	if sessionID := s.byUser[session.userID]; sessionID != "" {
+	if sessionID := s.byConversation[session.conversationID]; sessionID != "" {
 		existing := s.sessions[sessionID]
 		if existing == nil {
-			delete(s.byUser, session.userID)
+			delete(s.byConversation, session.conversationID)
 		} else if s.tryTransition(existing, evCapture) {
 			superseded = existing
 		} else {
@@ -404,7 +436,7 @@ func (s *Engine) register(session *runtimeSession) (*runtimeSession, error) {
 		}
 	}
 	s.sessions[session.id] = session
-	s.byUser[session.userID] = session.id
+	s.byConversation[session.conversationID] = session.id
 	return superseded, nil
 }
 
@@ -415,11 +447,11 @@ func (s *Engine) discardStart(session, superseded *runtimeSession) {
 	s.dropSlot(session)
 	s.mu.Lock()
 	delete(s.sessions, session.id)
-	if s.byUser[session.userID] == session.id {
+	if s.byConversation[session.conversationID] == session.id {
 		if superseded != nil {
-			s.byUser[session.userID] = superseded.id
+			s.byConversation[session.conversationID] = superseded.id
 		} else {
-			delete(s.byUser, session.userID)
+			delete(s.byConversation, session.conversationID)
 		}
 	}
 	s.mu.Unlock()
@@ -463,7 +495,7 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 	toolSet := tools.NewRegistry()
 	// порядок несущий: control-тул занимает имя раньше тулов провайдера, поэтому
 	// одноимённый тул провайдера отбивается проверкой дубликатов в register
-	if !s.deps.Options.DisableAskUser {
+	if !s.deps.Options.DisableAskUser && !session.ephemeral {
 		if err := control.RegisterAll(toolSet, controlSession{runtime: session}); err != nil {
 			return fmt.Errorf("register control tools: %w", err)
 		}
@@ -578,10 +610,10 @@ func (s *Engine) session(id string) (*runtimeSession, bool) {
 	return session, ok
 }
 
-func (s *Engine) userSession(userID string) (*runtimeSession, bool) {
+func (s *Engine) conversationSession(conversationID string) (*runtimeSession, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session, ok := s.sessions[s.byUser[userID]]
+	session, ok := s.sessions[s.byConversation[conversationID]]
 	return session, ok
 }
 
@@ -589,10 +621,51 @@ func (s *Engine) release(session *runtimeSession) {
 	session.cancel(nil)
 	s.mu.Lock()
 	delete(s.sessions, session.id)
-	if s.byUser[session.userID] == session.id {
-		delete(s.byUser, session.userID)
+	if s.byConversation[session.conversationID] == session.id {
+		delete(s.byConversation, session.conversationID)
 	}
 	s.mu.Unlock()
+}
+
+// отдаёт состояние сессии: живую сессию этого процесса из памяти,
+// остальные из store. Канал не перевязывается, прогон не возобновляется.
+func (s *Engine) State(ctx context.Context, sessionID, userID string) (core.SessionState, error) {
+	if sessionID == "" || userID == "" {
+		return core.SessionState{}, errors.New("session id and user id are required")
+	}
+	if session, ok := s.session(sessionID); ok {
+		if session.userID != userID {
+			return core.SessionState{}, ErrSessionOwned
+		}
+		return s.liveState(session), nil
+	}
+	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return core.SessionState{}, ErrSessionNotFound
+		}
+		return core.SessionState{}, fmt.Errorf("load session state: %w", err)
+	}
+	if state.UserID != userID {
+		return core.SessionState{}, ErrSessionOwned
+	}
+	return state, nil
+}
+
+// по диалогу в этом процессе идёт loop; пауза активной не считается.
+func (s *Engine) Active(conversationID string) bool {
+	if conversationID == "" {
+		return false
+	}
+	session, ok := s.conversationSession(conversationID)
+	if !ok {
+		return false
+	}
+	switch session.currentPhase() {
+	case phaseActive, phasePausing:
+		return true
+	}
+	return false
 }
 
 func newSessionID() (string, error) {

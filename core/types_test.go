@@ -89,3 +89,43 @@ func TestSessionStateValidateRejectsIncompletePause(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionStatusClassification(t *testing.T) {
+	tests := []struct {
+		status   SessionStatus
+		known    bool
+		live     bool
+		terminal bool
+	}{
+		{status: StatusRunning, known: true, live: true},
+		{status: StatusWaiting, known: true, live: true},
+		{status: StatusSuperseded, known: true, terminal: true},
+		{status: StatusExpired, known: true, terminal: true},
+		{status: StatusSucceeded, known: true, terminal: true},
+		{status: StatusFailed, known: true, terminal: true},
+		{status: StatusCancelled, known: true, terminal: true},
+		{status: "paused", terminal: false},
+		{status: "", terminal: false},
+	}
+	for _, test := range tests {
+		t.Run(string(test.status), func(t *testing.T) {
+			if got := test.status.Known(); got != test.known {
+				t.Errorf("Known() = %v, want %v", got, test.known)
+			}
+			if got := test.status.Live(); got != test.live {
+				t.Errorf("Live() = %v, want %v", got, test.live)
+			}
+			if got := test.status.Terminal(); got != test.terminal {
+				t.Errorf("Terminal() = %v, want %v", got, test.terminal)
+			}
+		})
+	}
+}
+
+func TestSessionStateValidateRejectsUnknownStatus(t *testing.T) {
+	state := waitingState()
+	state.Status = "paused"
+	if err := state.Validate(); err == nil || !strings.Contains(err.Error(), "unknown status") {
+		t.Fatalf("unknown status accepted: %v", err)
+	}
+}

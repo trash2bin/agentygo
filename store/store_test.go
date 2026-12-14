@@ -353,3 +353,27 @@ func TestLoadStateRejectsIncompleteState(t *testing.T) {
 		t.Fatal("state without a budget was loaded: resumption would start from zero counters")
 	}
 }
+
+// Запись результата и usage не требует состояния сессии и диалога: эфемерная
+// сессия оставляет только их.
+func TestResultAndUsageDoNotNeedSessionState(t *testing.T) {
+	storage := NewMemory(core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"})
+	ctx := context.Background()
+	if err := storage.AppendSession(ctx, SessionRecord{ID: "s1", UserID: "u1", Result: core.SessionResult{Status: core.StatusSucceeded}}); err != nil {
+		t.Fatalf("append result: %v", err)
+	}
+	if err := storage.AppendUsage(ctx, UsageRecord{SessionID: "s1", Model: "fake", Usage: core.Usage{InputTokens: 4}}); err != nil {
+		t.Fatalf("append usage: %v", err)
+	}
+	records := storage.SessionRecords()
+	if len(records) != 1 || records[0].ID != "s1" || records[0].Result.Status != core.StatusSucceeded {
+		t.Fatalf("session records = %+v", records)
+	}
+	usage, err := storage.LoadUsage(ctx, "s1")
+	if err != nil || len(usage) != 1 || usage[0].Usage.InputTokens != 4 {
+		t.Fatalf("usage of s1 = %+v, %v", usage, err)
+	}
+	if _, err := storage.LoadState(ctx, "s1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("state of a session without state = %v, want ErrNotFound", err)
+	}
+}

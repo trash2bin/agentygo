@@ -371,8 +371,10 @@ func (s *Engine) appendMessageCtx(ctx context.Context, session *runtimeSession, 
 		}
 	}
 	state := s.stateSnapshot(session)
-	if err := s.deps.Sessions.CommitTurn(ctx, state, []core.Message{message}); err != nil {
-		return err
+	if !session.ephemeral {
+		if err := s.deps.Sessions.CommitTurn(ctx, state, []core.Message{message}); err != nil {
+			return err
+		}
 	}
 	session.mu.Lock()
 	session.history = append(session.history, message)
@@ -393,6 +395,19 @@ func (s *Engine) stateSnapshot(session *runtimeSession) core.SessionState {
 	session.state.Usage = session.budget.usage
 	session.state.ActiveMillis = session.budget.activeTime().Milliseconds()
 	return session.state
+}
+
+// снимок живого состояния для чтения: без роста CommitSeq и без записи.
+func (s *Engine) liveState(session *runtimeSession) core.SessionState {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	state := session.state
+	state.Turns = session.budget.turns
+	state.ToolCalls = session.budget.toolCalls
+	state.ToolCounts = copyCounts(session.toolCounts)
+	state.Usage = session.budget.usage
+	state.ActiveMillis = session.budget.activeTime().Milliseconds()
+	return state
 }
 
 // поток сессии уже закрыт финалом или снятием паузы.

@@ -11,6 +11,10 @@ type StartRequest struct {
 	SystemPrompt string   `json:"system_prompt,omitempty"`
 	Text         string   `json:"text"`
 	Sources      []string `json:"sources"`
+	// Budget готовый бюджет сессии; nil: ядро резолвит план пользователя.
+	Budget *Budget `json:"budget,omitempty"`
+	// Ephemeral сессия без диалога, истории и записи состояния; только с пустым ConversationID.
+	Ephemeral bool `json:"ephemeral,omitempty"`
 }
 
 // SessionRef адрес сессии, в которой исполняется вызов тула: идентификаторы выдаёт

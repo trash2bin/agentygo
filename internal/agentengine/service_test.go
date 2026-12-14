@@ -85,17 +85,19 @@ func (p *blockingDiscoverProvider) Execute(context.Context, string, json.RawMess
 	return json.RawMessage(`{"listings":[]}`), nil
 }
 
-func startSlot(service *Engine, userID string) (int, string) {
+func startSlot(service *Engine, conversationID string) (int, string) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	return len(service.sessions), service.byUser[userID]
+	return len(service.sessions), service.byConversation[conversationID]
 }
 
-// startTrace следы запуска: записи состояния, записи результата и слот пользователя.
-func startTrace(t *testing.T, service *Engine, storage *countingStore, userID string) (int, int, int, string) {
+// startTrace следы запуска: записи состояния, записи результата и занятые слоты сессий.
+func startTrace(t *testing.T, service *Engine, storage *countingStore) (int, int, int, int) {
 	t.Helper()
-	sessions, slot := startSlot(service, userID)
-	return len(storage.savedStates()), len(storage.SessionRecords()), sessions, slot
+	service.mu.Lock()
+	sessions, slots := len(service.sessions), len(service.byConversation)
+	service.mu.Unlock()
+	return len(storage.savedStates()), len(storage.SessionRecords()), sessions, slots
 }
 
 func startParked(t *testing.T, service *Engine, userID string) Session {
@@ -188,12 +190,12 @@ func TestStartFailureLeavesNoSessionTrace(t *testing.T) {
 			} else if !strings.Contains(err.Error(), tc.wantReason) {
 				t.Fatalf("start error = %v, want %q", err, tc.wantReason)
 			}
-			saved, records, sessions, slot := startTrace(t, service, storage, "u-start-trace")
+			saved, records, sessions, slots := startTrace(t, service, storage)
 			if saved != 0 || records != 0 {
 				t.Fatalf("failed start left state/result traces: %d states, %d records", saved, records)
 			}
-			if sessions != 0 || slot != "" {
-				t.Fatalf("failed start left a session slot: %d sessions, slot %q", sessions, slot)
+			if sessions != 0 || slots != 0 {
+				t.Fatalf("failed start left a session slot: %d sessions, %d slots", sessions, slots)
 			}
 			if len(model.Requests) != 0 {
 				t.Fatalf("model was called %d times for a session that never started", len(model.Requests))
@@ -214,7 +216,9 @@ func TestStartPrepareFailureKeepsParkedSession(t *testing.T) {
 	savedBefore := len(storage.savedStates())
 
 	storage.failPlan.Store(true)
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-prepare", Text: "start over"}); err == nil || !strings.Contains(err.Error(), "plan resolver unavailable") {
+	if _, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-start-prepare", ConversationID: parked.ConversationID, Text: "start over",
+	}); err == nil || !strings.Contains(err.Error(), "plan resolver unavailable") {
 		t.Fatalf("start over a parked session with a failing plan = %v, want the resolver reason", err)
 	}
 	assertParkedUntouched(t, storage, parked, before)
@@ -224,7 +228,7 @@ func TestStartPrepareFailureKeepsParkedSession(t *testing.T) {
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Fatalf("failed start wrote session records: %+v", records)
 	}
-	if sessions, slot := startSlot(service, "u-start-prepare"); sessions != 1 || slot != parked.ID {
+	if sessions, slot := startSlot(service, parked.ConversationID); sessions != 1 || slot != parked.ID {
 		t.Fatalf("slot after a failed start = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
 	}
 
@@ -246,14 +250,16 @@ func TestStartSaveFailureRestoresParkedSession(t *testing.T) {
 	before := startParkedState(t, storage, parked.ID)
 
 	storage.failNext.Store(true)
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-rollback", Text: "start over"}); err == nil || !strings.Contains(err.Error(), "save state failed") {
+	if _, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-start-rollback", ConversationID: parked.ConversationID, Text: "start over",
+	}); err == nil || !strings.Contains(err.Error(), "save state failed") {
 		t.Fatalf("start with a failing save = %v, want the save reason", err)
 	}
 	assertParkedUntouched(t, storage, parked, before)
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Fatalf("rolled back start wrote session records: %+v", records)
 	}
-	if sessions, slot := startSlot(service, "u-start-rollback"); sessions != 1 || slot != parked.ID {
+	if sessions, slot := startSlot(service, parked.ConversationID); sessions != 1 || slot != parked.ID {
 		t.Fatalf("slot after a rollback = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
 	}
 
@@ -283,7 +289,9 @@ func TestStartAndReplyRaceOnParkedSession(t *testing.T) {
 	release := make(chan struct{})
 	go func() {
 		<-release
-		session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-start-race", Text: "start over"})
+		session, err := service.Start(context.Background(), StartRequest{
+			FrontID: "cli", UserID: "u-start-race", ConversationID: parked.ConversationID, Text: "start over",
+		})
 		started = session
 		startErr <- err
 	}()
@@ -350,7 +358,9 @@ func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	startDone := make(chan error, 1)
 	go func() {
-		_, err := service.Start(ctx, StartRequest{FrontID: "cli", UserID: "u-start-cancel", Text: "start over"})
+		_, err := service.Start(ctx, StartRequest{
+			FrontID: "cli", UserID: "u-start-cancel", ConversationID: parked.ConversationID, Text: "start over",
+		})
 		startDone <- err
 	}()
 	select {
@@ -370,7 +380,7 @@ func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Fatalf("cancelled start wrote session records: %+v", records)
 	}
-	if sessions, slot := startSlot(service, "u-start-cancel"); sessions != 1 || slot != parked.ID {
+	if sessions, slot := startSlot(service, parked.ConversationID); sessions != 1 || slot != parked.ID {
 		t.Fatalf("slot after a cancelled start = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
 	}
 
@@ -638,9 +648,9 @@ func TestServiceRejectsBadReplyAndStopsWaitingSession(t *testing.T) {
 	}
 }
 
-// Запаркованная сессия активной не считается (её замещает новый Start, см. parking_test),
-// поэтому слот держит только идущая работа.
-func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
+// Запаркованная сессия активной не считается (её замещает новый Start в том же диалоге),
+// поэтому слот держит только идущая работа, и только в своём диалоге.
+func TestServiceRejectsConcurrentSessionInSameConversation(t *testing.T) {
 	provider := &fakeProvider{}
 	client := &blockingClient{started: make(chan struct{})}
 	service := newTestService(t, client, provider, testMemoryStore())
@@ -654,11 +664,45 @@ func TestServiceRejectsConcurrentSessionForSameUser(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("model call did not start")
 	}
-	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u3", Text: "again"}); !errors.Is(err, ErrActiveSession) {
+	if _, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u3", ConversationID: first.ConversationID, Text: "again",
+	}); !errors.Is(err, ErrActiveSession) {
 		t.Fatalf("active session error = %v", err)
 	}
 	_ = service.Stop(context.Background(), first.ID)
 	readKind(t, first.Events, core.EventCancelled)
+}
+
+// Диалоги одного пользователя независимы: второй диалог стартует при исполняющемся первом.
+func TestServiceRunsTwoConversationsOfSameUserInParallel(t *testing.T) {
+	provider := &fakeProvider{}
+	client := &blockingClient{started: make(chan struct{})}
+	service := newTestService(t, client, provider, testMemoryStore())
+	_ = service.RegisterFront("cli")
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-parallel", Text: "first dialogue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.started:
+	case <-time.After(time.Second):
+		t.Fatal("model call did not start")
+	}
+	second, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-parallel", Text: "second dialogue"})
+	if err != nil {
+		t.Fatalf("second conversation of the same user = %v, want success", err)
+	}
+	if first.ConversationID == second.ConversationID {
+		t.Fatalf("two starts without a conversation id shared %q", first.ConversationID)
+	}
+	if !service.Active(first.ConversationID) || !service.Active(second.ConversationID) {
+		t.Fatalf("active by conversation = %v/%v, want both running",
+			service.Active(first.ConversationID), service.Active(second.ConversationID))
+	}
+	_ = service.Stop(context.Background(), first.ID)
+	_ = service.Stop(context.Background(), second.ID)
+	readKind(t, first.Events, core.EventCancelled)
+	readKind(t, second.Events, core.EventCancelled)
 }
 
 func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
