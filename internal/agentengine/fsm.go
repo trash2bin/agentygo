@@ -223,6 +223,7 @@ func detachedSession(state core.SessionState) *runtimeSession {
 	return &runtimeSession{
 		id: state.ID, userID: state.UserID, conversationID: state.ConversationID,
 		state: state, phase: phaseOfStatus(state.Status),
+		budget: budgetFromState(state), toolCounts: copyCounts(state.ToolCounts),
 	}
 }
 

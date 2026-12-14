@@ -34,7 +34,10 @@ func (s *Engine) Attach(ctx context.Context, sessionID, userID string) (Session,
 		return Session{}, ErrSessionOwned
 	}
 	if session, ok := s.session(sessionID); ok {
-		events := session.rebindEvents()
+		events := s.rebindEvents(session)
+		if err := s.redeliverInteraction(session); err != nil {
+			return Session{}, err
+		}
 		return Session{ID: session.id, ConversationID: session.conversationID, Events: events}, nil
 	}
 	switch phaseOfStatus(state.Status) {
@@ -226,18 +229,44 @@ func (s *Engine) registerShell(session *runtimeSession) error {
 }
 
 // rebindEvents отдаёт канал новому фронту и закрывает прежний: старый потребитель
-// видит конец потока, а не тишину.
-func (session *runtimeSession) rebindEvents() <-chan core.Event {
+// видит конец потока, а не тишину. Накопленный буфер не переносится и теряется
+// наблюдаемо: метрикой и записью в лог.
+func (s *Engine) rebindEvents(session *runtimeSession) <-chan core.Event {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 	if session.eventsClosed {
 		return session.events
 	}
 	previous := session.events
+	discarded := len(previous)
 	session.events = make(chan core.Event, sessionEventBuffer)
 	session.frontStalled.Store(false)
 	close(previous)
+	if discarded > 0 {
+		s.deps.Meter.Add(metricEventsDiscardedOnRebind, float64(discarded))
+		s.deps.Logger.Warn("session events discarded on channel rebind",
+			"session_id", session.id, "discarded", discarded)
+	}
 	return session.events
+}
+
+// redeliverInteraction повторяет висящий опросник новому каналу живой паузы:
+// привязка не отличается от рестарта процесса, а идемпотентность по Interaction.ID
+// держит фронт.
+func (s *Engine) redeliverInteraction(session *runtimeSession) error {
+	session.awaitPublication()
+	session.mu.Lock()
+	phase := session.phase
+	var interaction *core.Interaction
+	if phase == phasePaused && session.state.PendingInput != nil {
+		pending := *session.state.PendingInput
+		interaction = &pending
+	}
+	session.mu.Unlock()
+	if interaction == nil {
+		return nil
+	}
+	return s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: interaction})
 }
 
 // interruptedResults: по сообщению на каждый вызов без результата, кроме

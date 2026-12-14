@@ -636,6 +636,16 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	if state.PendingInput != nil {
 		t.Errorf("cancelled detached pause keeps pending input: %+v", state.PendingInput)
 	}
+	records := storage.SessionRecords()
+	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
+		t.Fatalf("session records = %+v, want one cancelled record", records)
+	}
+	if err := restarted.Stop(context.Background(), session.ID); !errors.Is(err, ErrSessionFinished) {
+		t.Errorf("repeated stop without process = %v, want ErrSessionFinished", err)
+	}
+	if records := storage.SessionRecords(); len(records) != 1 {
+		t.Errorf("repeated stop wrote %d records, want the single one", len(records))
+	}
 }
 
 func TestAskUserSaveFailureDoesNotLeaveSessionWaiting(t *testing.T) {

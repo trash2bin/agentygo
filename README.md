@@ -219,6 +219,23 @@ start in a dialogue supersedes a stored pause when `Dependencies.Index` is wired
 (`store.Memory` and `filestore` implement `store.SessionIndex`); a failed
 preparation leaves the pause untouched.
 
+A dropped front channel is not repaired by the kernel: events that nobody read are
+not replayed, and text deltas cannot be recovered from the store — buffering the
+stream and catching up is the transport's job. From the store a front re-reads the
+outcome: status, pending questionnaire, counters, usage and the dialogue. Frames the
+transport needs for itself (a stream-break marker, a forced state reload) are sent by
+the transport: the kernel lists its event kinds and neither emits nor interprets
+frames outside that list.
+
+`Attach` to a live session rebinds the channel and closes the previous one: buffered
+events of the previous channel are lost, counted in `events_discarded_on_rebind` and
+logged. A parked session — live or restored after a restart — gets its pending
+`Interaction` redelivered to the new channel; the front keeps the questionnaire
+idempotent by `Interaction.ID`. `Stop` also closes a session that has no executor in
+this process — an orphaned running session from a dead process or a pause without a
+channel: the state turns `cancelled`, one result record with the stored counters and
+usage is written, and a finished session rejects the call with `ErrSessionFinished`.
+
 The questionnaire a session parks on is a `core.Interaction` with two lists:
 `free_text` for questions the user answers in their own words, and `choices` for
 questions answered from `options`, where `multiple` marks a multi-select. Question

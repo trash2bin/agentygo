@@ -52,15 +52,17 @@ const defaultConcurrentSessions = 100
 
 // Метрики приёма: занятость, выдачи и отказы по ёмкости.
 const (
-	metricSessionsActive    = "sessions_active"
-	metricSessionsAdmitted  = "sessions_admitted"
-	metricAdmissionRejected = "admission_rejected"
+	metricSessionsActive          = "sessions_active"
+	metricSessionsAdmitted        = "sessions_admitted"
+	metricAdmissionRejected       = "admission_rejected"
+	metricEventsDiscardedOnRebind = "events_discarded_on_rebind"
 )
 
 type Engine struct {
 	deps           Deps
 	admission      chan struct{}
 	mu             sync.Mutex
+	stopMu         sync.Mutex // сериализует остановку сессии без исполнителя: вторая запись результата не появляется
 	fronts         map[string]struct{}
 	sessions       map[string]*runtimeSession
 	byConversation map[string]string
@@ -643,7 +645,7 @@ func (s *Engine) rejectReply(session *runtimeSession) {
 func (s *Engine) Stop(ctx context.Context, sessionID string) error {
 	session, ok := s.session(sessionID)
 	if !ok {
-		return s.replyDetached(ctx, sessionID, core.Reply{Cancel: true})
+		return s.stopDetached(ctx, sessionID)
 	}
 	s.stopParked(session)
 	return nil

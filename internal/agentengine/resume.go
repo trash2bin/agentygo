@@ -11,6 +11,7 @@ import (
 	"github.com/trash2bin/agentygo/core"
 	"github.com/trash2bin/agentygo/internal/control"
 	"github.com/trash2bin/agentygo/prompts"
+	"github.com/trash2bin/agentygo/store"
 )
 
 // captureParked забирает запаркованную сессию в работу под мьютексом: вход,
@@ -43,6 +44,52 @@ func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core
 		return err
 	}
 	return ErrSessionDetached
+}
+
+// stopDetached закрывает сессию, которой нет в памяти процесса: осиротевшую
+// исполнявшуюся или паузу без канала. Терминальная сессия не переписывается,
+// повторный Stop вторую запись результата не пишет.
+func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSessionNotFound
+		}
+		return fmt.Errorf("load session state: %w", err)
+	}
+	if !state.Status.Live() {
+		return ErrSessionFinished
+	}
+	if expiredAt(state) {
+		s.settleDetached(state, core.StatusExpired)
+		return ErrSessionExpired
+	}
+	s.settleDetached(state, core.StatusCancelled)
+	s.recordDetachedResult(state)
+	return nil
+}
+
+// recordDetachedResult пишет запись результата сессии без исполнителя: счётчики
+// и стоимость берутся из сохранённого состояния, своей работы у неё не осталось.
+func (s *Engine) recordDetachedResult(state core.SessionState) {
+	result := core.SessionResult{
+		Status:           core.StatusCancelled,
+		Turns:            state.Turns,
+		CostUSD:          state.Usage.CostUSD,
+		ToolCalls:        state.ToolCalls,
+		InputTokens:      state.Usage.InputTokens,
+		OutputTokens:     state.Usage.OutputTokens,
+		ReasoningTokens:  state.Usage.ReasoningTokens,
+		CacheReadTokens:  state.Usage.CacheReadTokens,
+		CacheWriteTokens: state.Usage.CacheWriteTokens,
+	}
+	if err := s.deps.SessionSink.AppendSession(context.Background(), store.SessionRecord{
+		ID: state.ID, UserID: state.UserID, Result: result,
+	}); err != nil {
+		s.deps.Logger.Error("write session result", "session_id", state.ID, "error", err)
+	}
 }
 
 // detachedState читает состояние паузы, за которой нет runtime: единственный
