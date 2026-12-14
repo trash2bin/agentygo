@@ -55,14 +55,11 @@ type ToolDef struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
-	// CallLimit лимит вызовов тула в сессии: > 0 предел, ≤ 0 не объявлен и действует лимит турнов сессии.
+	// CallLimit > 0 предел вызовов тула в сессии, ≤ 0 не объявлен.
 	CallLimit int `json:"call_limit,omitempty"`
-	// TimeoutMillis переопределяет таймаут исполнения: > 0 предел, < 0 без ограничения,
-	// 0 время не объявлено (тул не регистрируется, поставщик может подставить своё).
+	// TimeoutMillis > 0 предел исполнения, < 0 без ограничения, 0 не объявлен.
 	TimeoutMillis int `json:"timeout_millis,omitempty"`
-	// MaxArgumentsBytes предел аргументов вызова: > 0 предел, ≤ 0 не объявлено и ядро
-	// не ограничивает. Значение выбирает поставщик тула: он знает, сколько его
-	// исполнению нужно, у ядра такого знания нет.
+	// MaxArgumentsBytes > 0 предел аргументов вызова, ≤ 0 не объявлен.
 	MaxArgumentsBytes int `json:"max_arguments_bytes,omitempty"`
 }
 
@@ -81,45 +78,38 @@ type Usage struct {
 
 type EventKind string
 
+// EventKind вид события сессии; фронт переключается по нему, а не по тексту.
 const (
-	EventText     EventKind = "text"
-	EventThinking EventKind = "thinking"
-	// EventToolArgsDelta фрагмент аргументов: Text несёт фрагмент, ToolCallID/ToolName называет вызов.
+	EventText          EventKind = "text"
+	EventThinking      EventKind = "thinking"
 	EventToolArgsDelta EventKind = "tool_args_delta"
 	EventStatus        EventKind = "status"
 	EventToolStarted   EventKind = "tool_started"
-	// EventToolFinished закрывает вызов: успех без Failure, провал несёт Failure и Error.
-	EventToolFinished EventKind = "tool_finished"
-	EventBudget       EventKind = "budget"
-	EventInteraction  EventKind = "interaction"
-	EventCompleted    EventKind = "completed"
-	EventFinalText    EventKind = "final_text"
-	EventFailed       EventKind = "failed"
-	EventCancelled    EventKind = "cancelled"
-	EventSuperseded   EventKind = "superseded"
-	EventExpired      EventKind = "expired"
-	// EventWarning предупреждение о входе, не принятом ядром (отклонённый Reply); провал вызова этот вид не несёт.
-	EventWarning EventKind = "warning"
+	EventToolFinished  EventKind = "tool_finished"
+	EventBudget        EventKind = "budget"
+	EventInteraction   EventKind = "interaction"
+	EventCompleted     EventKind = "completed"
+	EventFinalText     EventKind = "final_text"
+	EventFailed        EventKind = "failed"
+	EventCancelled     EventKind = "cancelled"
+	EventSuperseded    EventKind = "superseded"
+	EventExpired       EventKind = "expired"
+	EventWarning       EventKind = "warning"
 )
 
 type Event struct {
-	SessionID string    `json:"session_id"`
-	Kind      EventKind `json:"kind"`
-	// Text текст для отображения пользователю; фронт его не разбирает.
+	SessionID   string         `json:"session_id"`
+	Kind        EventKind      `json:"kind"`
 	Text        string         `json:"text,omitempty"`
 	ToolCallID  string         `json:"tool_call_id,omitempty"`
 	ToolName    string         `json:"tool_name,omitempty"`
 	Interaction *Interaction   `json:"interaction,omitempty"`
 	Result      *SessionResult `json:"result,omitempty"`
-	// Error диагностика провала; текст для модели сюда не попадает.
-	Error string `json:"error,omitempty"`
-	// Failure типизированная причина провала вызова тула.
-	Failure ToolFailure `json:"failure,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Failure     ToolFailure    `json:"failure,omitempty"`
 }
 
-// типизированная причина провала вызова тула: фронт различает исходы
-// по значению перечисления, а не разбором текста ошибки. tool_error — всё, что
-// вернул хендлер тула: классифицировать его причину ядру нечем.
+// ToolFailure типизированная причина провала вызова тула.
 type ToolFailure string
 
 const (
@@ -136,8 +126,7 @@ const (
 	ToolFailureToolError            ToolFailure = "tool_error"
 )
 
-// ToolFailureError несёт типизированную причину рядом с текстом для модели: Error()
-// остаётся диагностикой результата вызова и в событие полем Text не попадает.
+// ToolFailureError несёт типизированную причину отдельно от текста для модели.
 type ToolFailureError struct {
 	Failure ToolFailure
 	Err     error
@@ -147,7 +136,7 @@ func (e *ToolFailureError) Error() string { return e.Err.Error() }
 
 func (e *ToolFailureError) Unwrap() error { return e.Err }
 
-// достаёт причину, привязанную к ошибке; ошибка, которую ядро не классифицировало, отказ хендлера тула.
+// FailureOf возвращает причину отказа; неклассифицированная ошибка — tool_error.
 func FailureOf(err error) ToolFailure {
 	if err == nil {
 		return ""
@@ -158,9 +147,7 @@ func FailureOf(err error) ToolFailure {
 	return ToolFailureToolError
 }
 
-// Interaction — опросник, который фронт показывает пользователю: вопросы
-// свободного текста и вопросы с выбором идут двумя списками, поэтому вид
-// вопроса — это принадлежность к списку, а не поле-дискриминатор.
+// Interaction опросник: вопросы свободного текста и выбора идут двумя списками.
 type Interaction struct {
 	ID       string             `json:"id,omitempty"`
 	Title    string             `json:"title,omitempty"`
@@ -200,12 +187,9 @@ type Answer struct {
 	Text       string   `json:"text,omitempty"`
 }
 
-// SessionStatus одно поле на два вопроса: чем сессия занята сейчас и чем кончилась.
-// running/waiting/superseded/expired живут в store, терминальная тройка совпадает
-// с исходом прогона в результате сессии.
+// SessionStatus чем сессия занята сейчас или чем кончилась.
 type SessionStatus string
 
-// сообщает, что статус из объявленного перечня.
 func (status SessionStatus) Known() bool {
 	switch status {
 	case StatusRunning, StatusWaiting, StatusSuperseded, StatusExpired,
@@ -215,12 +199,10 @@ func (status SessionStatus) Known() bool {
 	return false
 }
 
-// сессия ещё может продолжиться — исполняется или ждёт ввода.
 func (status SessionStatus) Live() bool {
 	return status == StatusRunning || status == StatusWaiting
 }
 
-// сессия завершилась и не возобновляется.
 func (status SessionStatus) Terminal() bool {
 	return status.Known() && !status.Live()
 }
@@ -245,8 +227,7 @@ type SessionResult struct {
 	ReasoningTokens  int64         `json:"reasoning_tokens"`
 	CacheReadTokens  int64         `json:"cache_read_tokens"`
 	CacheWriteTokens int64         `json:"cache_write_tokens"`
-	// Error: сбой, завершивший сессию; отказы вызовов тулов живут в истории как результаты
-	Error string `json:"error,omitempty"`
+	Error            string        `json:"error,omitempty"`
 }
 
 type Budget struct {
@@ -262,12 +243,10 @@ type Budget struct {
 
 // Conversation единица хранения истории: переживает сессии, принадлежит пользователю.
 type Conversation struct {
-	ID            string `json:"id"`
-	UserID        string `json:"user_id"`
-	CreatedAtUnix int64  `json:"created_at_unix"`
-	// UpdatedAtUnixMillis двигается при дописывании истории: список диалогов фронт
-	// сортирует по последней активности, а секунд не хватает на два сообщения подряд.
-	UpdatedAtUnixMillis int64 `json:"updated_at_unix_millis"`
+	ID                  string `json:"id"`
+	UserID              string `json:"user_id"`
+	CreatedAtUnix       int64  `json:"created_at_unix"`
+	UpdatedAtUnixMillis int64  `json:"updated_at_unix_millis"`
 }
 
 type SessionState struct {
@@ -276,32 +255,25 @@ type SessionState struct {
 	ConversationID string        `json:"conversation_id"`
 	Status         SessionStatus `json:"status"`
 	Budget         Budget        `json:"budget"`
-	// SystemPrompt инструкция прогона: в историю не пишется, переживает паузу и рестарт.
+	// SystemPrompt инструкция прогона: в историю не пишется, переживает паузу.
 	SystemPrompt string         `json:"system_prompt,omitempty"`
 	Turns        int            `json:"turns"`
 	ToolCalls    int            `json:"tool_calls"`
 	ToolCounts   map[string]int `json:"tool_counts,omitempty"`
 	Usage        Usage          `json:"usage"`
 	// ActiveMillis накопленное активное время loop; пауза его не расходует.
-	ActiveMillis int64        `json:"active_millis"`
-	Sources      []string     `json:"sources"`
-	PendingInput *Interaction `json:"pending_input,omitempty"`
-	// PendingCallID идентификатор висящего tool_call, который закроется результатом при возобновлении.
-	PendingCallID string `json:"pending_call_id,omitempty"`
-	// ExpiresAtUnixMillis момент, после которого пауза не возобновляется; 0 бессрочно.
+	ActiveMillis  int64        `json:"active_millis"`
+	Sources       []string     `json:"sources"`
+	PendingInput  *Interaction `json:"pending_input,omitempty"`
+	PendingCallID string       `json:"pending_call_id,omitempty"`
+	// ExpiresAtUnixMillis после этого момента пауза не возобновляется; 0 бессрочно.
 	ExpiresAtUnixMillis int64 `json:"expires_at_unix_ms,omitempty"`
 	UpdatedAtUnix       int64 `json:"updated_at_unix"`
-	// CommitSeq номер записи состояния: растёт на единицу с каждой фиксацией и
-	// продолжается с прочитанного из store значения. Store применяет только номер
-	// больше сохранённого — так отличаются повтор и отставший снимок. 0 у состояния,
-	// записанного до появления поля.
+	// CommitSeq растёт на единицу с каждой фиксацией; store применяет только больший номер.
 	CommitSeq int64 `json:"commit_seq"`
 }
 
-// Validate отсекает состояние, которого не хватает для продолжения: нули вместо
-// счётчиков вернули бы сессию в работу с обнулёнными бюджетами. Состояние паузы
-// обязано ссылаться на ожидаемый ввод; согласованность с историей (ровно один
-// висящий вызов — он же ожидаемый) проверяет агент, у которого есть оба.
+// Validate проверяет обязательные поля состояния, нужные для продолжения.
 func (state SessionState) Validate() error {
 	switch {
 	case state.ID == "":

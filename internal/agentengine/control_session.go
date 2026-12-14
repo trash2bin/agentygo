@@ -5,7 +5,6 @@ import (
 	"github.com/trash2bin/agentygo/internal/control"
 )
 
-// controlSession — реализация control.Session поверх runtimeSession.
 type controlSession struct {
 	runtime *runtimeSession
 }

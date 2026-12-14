@@ -1,4 +1,3 @@
-// Реестр моделей и провайдеров: загрузка конфига, валидация объявлений и порядок цепочек.
 package llm
 
 import (
@@ -77,7 +76,6 @@ func TestLoadDefaultRegistry(t *testing.T) {
 
 func TestDecodeRegistryValidatesCooldownScope(t *testing.T) {
 	const base = `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1%s}}}`
-	// поле отсутствует — дефолтный охват provider, поведение не меняется
 	registry, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, "")))
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +107,6 @@ func TestFreeProviderRetriesFitSessionDurationBudget(t *testing.T) {
 		if provider.Retries != 3 {
 			t.Errorf("provider %q retries = %d, want 3", name, provider.Retries)
 		}
-		// retries попыток по timeout плюс паузы между ними — таймаут-бюджет вызова
 		backoff := time.Duration(0)
 		for attempt := 1; attempt < provider.Retries; attempt++ {
 			backoff += retryDelay(provider, attempt)

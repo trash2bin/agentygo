@@ -153,8 +153,6 @@ func makeRequest(request llm.Request) ([]byte, error) {
 	return json.Marshal(wire)
 }
 
-// maxTokens leaves room for the declared reasoning budget plus completion content,
-// otherwise the budget is spent against truncated tool-call JSON.
 func maxTokens(request llm.Request) int {
 	const (
 		completionAllowance = 4096
@@ -343,8 +341,6 @@ func readStream(body io.Reader, emit func(llm.StreamEvent) error) (llm.Response,
 	return response, nil
 }
 
-// streamFailure отдаёт накопленный usage вместе с ошибкой: провайдер начислил
-// токены по факту генерации, а не по факту успешного финала.
 func streamFailure(response llm.Response, err error) (llm.Response, error) {
 	return llm.Response{Usage: response.Usage, ProviderRequestID: response.ProviderRequestID}, err
 }

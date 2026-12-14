@@ -1,5 +1,3 @@
-// Запуск как дескриптор прогона: бюджет из запроса, эфемерная сессия,
-// занятость по диалогу и чтение состояния через фасад.
 package agentengine
 
 import (
@@ -16,7 +14,6 @@ import (
 	"github.com/trash2bin/agentygo/store"
 )
 
-// countingPlans считает обращения к резолву плана.
 type countingPlans struct {
 	store.PlanResolver
 	calls atomic.Int32
@@ -27,7 +24,6 @@ func (p *countingPlans) ResolveBudget(ctx context.Context, userID string) (core.
 	return p.PlanResolver.ResolveBudget(ctx, userID)
 }
 
-// gatedClient висит в вызове модели до отмены контекста сессии и считает вызовы.
 type gatedClient struct {
 	once    sync.Once
 	started chan struct{}
@@ -396,4 +392,61 @@ func TestConversationOwnershipAndBusyOutrankAdmission(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, owner.Events, core.EventCancelled)
+}
+
+// Запаркованная сессия активной не считается (её замещает новый Start в том же диалоге),
+// поэтому слот держит только идущая работа, и только в своём диалоге.
+func TestServiceRejectsConcurrentSessionInSameConversation(t *testing.T) {
+	provider := &fakeProvider{}
+	client := &blockingClient{started: make(chan struct{})}
+	service := newTestService(t, client, provider, testMemoryStore())
+	_ = service.RegisterFront("cli")
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u3", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.started:
+	case <-time.After(time.Second):
+		t.Fatal("model call did not start")
+	}
+	if _, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u3", ConversationID: first.ConversationID, Text: "again",
+	}); !errors.Is(err, ErrActiveSession) {
+		t.Fatalf("active session error = %v", err)
+	}
+	_ = service.Stop(context.Background(), first.ID)
+	readKind(t, first.Events, core.EventCancelled)
+}
+
+// Диалоги одного пользователя независимы: второй диалог стартует при исполняющемся первом.
+func TestServiceRunsTwoConversationsOfSameUserInParallel(t *testing.T) {
+	provider := &fakeProvider{}
+	client := &blockingClient{started: make(chan struct{})}
+	service := newTestService(t, client, provider, testMemoryStore())
+	_ = service.RegisterFront("cli")
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-parallel", Text: "first dialogue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.started:
+	case <-time.After(time.Second):
+		t.Fatal("model call did not start")
+	}
+	second, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-parallel", Text: "second dialogue"})
+	if err != nil {
+		t.Fatalf("second conversation of the same user = %v, want success", err)
+	}
+	if first.ConversationID == second.ConversationID {
+		t.Fatalf("two starts without a conversation id shared %q", first.ConversationID)
+	}
+	if !service.Active(first.ConversationID) || !service.Active(second.ConversationID) {
+		t.Fatalf("active by conversation = %v/%v, want both running",
+			service.Active(first.ConversationID), service.Active(second.ConversationID))
+	}
+	_ = service.Stop(context.Background(), first.ID)
+	_ = service.Stop(context.Background(), second.ID)
+	readKind(t, first.Events, core.EventCancelled)
+	readKind(t, second.Events, core.EventCancelled)
 }

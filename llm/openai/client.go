@@ -55,8 +55,6 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 				return llm.Response{}, err
 			}
 		case "response.reasoning_text.delta":
-			// модели без summary отдают сам reasoning-текст: без этой ветки thinking
-			// до фронта не доходит, хотя провайдер его начислил
 			delta := event.AsResponseReasoningTextDelta()
 			if err := emit(llm.StreamEvent{Kind: core.EventThinking, Text: delta.Delta}); err != nil {
 				return llm.Response{}, err
@@ -141,7 +139,6 @@ func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.
 	return llm.Response{}, errors.New("OpenAI stream ended without a completed response")
 }
 
-// retryAfterHeader заголовок ожидания из ответа SDK; ответа нет — пусто.
 func retryAfterHeader(apiErr *sdk.Error) string {
 	if apiErr.Response == nil {
 		return ""
@@ -252,7 +249,6 @@ func usageFrom(response responses.Response) core.Usage {
 	}
 }
 
-// failureMessage: у события response.failed текст ошибки лежит в самом ответе провайдера.
 func failureMessage(response responses.Response) string {
 	for _, part := range []string{response.Error.Message, string(response.Error.Code)} {
 		if message := strings.TrimSpace(part); message != "" {

@@ -1,11 +1,11 @@
-// Провал вызова тула: завершение вызова с типизированной причиной вместо
-// предупреждения с текстом для модели.
 package agentengine
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +14,108 @@ import (
 	"github.com/trash2bin/agentygo/store"
 	"github.com/trash2bin/agentygo/tools"
 )
+
+// Частота тулов — настройка процесса: незаданные значения получают умолчание
+// ядра, заданные — сохраняются как есть и доходят до реестра тулов сессии.
+func TestEngineAppliesDefaultToolRateGate(t *testing.T) {
+	storage := testMemoryStore()
+	engine, err := New(Deps{
+		LLM: &llm.ScriptedClient{}, Tools: staticProvider(&fakeProvider{}),
+		Sessions: storage, Plans: storage, Conversations: storage,
+		SessionSink: storage, UsageSink: storage, Guard: passGuard{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.deps.Loop.ToolRatePerSecond; got != 5 {
+		t.Fatalf("default tool rate = %v, want 5", got)
+	}
+	if got := engine.deps.Loop.ToolRateBurst; got != 1 {
+		t.Fatalf("default tool rate burst = %v, want 1", got)
+	}
+}
+
+func TestEngineKeepsConfiguredToolRateGate(t *testing.T) {
+	storage := testMemoryStore()
+	engine, err := New(Deps{
+		LLM: &llm.ScriptedClient{}, Tools: staticProvider(&fakeProvider{}),
+		Sessions: storage, Plans: storage, Conversations: storage,
+		SessionSink: storage, UsageSink: storage, Guard: passGuard{},
+		Loop: LoopConfig{ToolRatePerSecond: 50, ToolRateBurst: 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.deps.Loop.ToolRatePerSecond; got != 50 {
+		t.Fatalf("tool rate = %v, want the configured 50", got)
+	}
+	if got := engine.deps.Loop.ToolRateBurst; got != 20 {
+		t.Fatalf("tool rate burst = %v, want the configured 20", got)
+	}
+}
+
+func TestToolTimeoutKeepsSessionRunning(t *testing.T) {
+	storage := testMemoryStore()
+	provider := &fakeProvider{delay: time.Second, defs: []core.ToolDef{{
+		Name:          "search_market",
+		Description:   "Search",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+		TimeoutMillis: 20,
+	}}}
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "c1", `{"query":"laptop"}`)},
+		{Message: answerMessage("done")},
+	}}
+	service := newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	if completed.Result.Status != core.StatusSucceeded {
+		t.Fatalf("status = %q, want the session to continue after the tool timeout", completed.Result.Status)
+	}
+	history := historyOf(t, storage, session.ID)
+	var toolError string
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.Kind == "tool_result" && part.ToolResult != nil && part.ToolResult.Error != "" {
+				toolError = part.ToolResult.Error
+			}
+		}
+	}
+	if !strings.Contains(toolError, "did not finish within") {
+		t.Fatalf("tool result error = %q, want the timeout reported to the model", toolError)
+	}
+}
+
+// Ожидание пользователя таймаутом тула не ограничено: пауза живёт дольше него.
+func TestControlToolOutlivesToolTimeout(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("done")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hello"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	time.Sleep(100 * time.Millisecond)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "answer"}); err != nil {
+		t.Fatalf("reply after a pause longer than the tool timeout: %v", err)
+	}
+	if completed := readKind(t, session.Events, core.EventCompleted); completed.Result.Status != core.StatusSucceeded {
+		t.Fatalf("status = %q, want success", completed.Result.Status)
+	}
+}
 
 func collectAllEvents(t *testing.T, events <-chan core.Event) []core.Event {
 	t.Helper()
@@ -174,7 +276,6 @@ func TestToolFailureComesAsFinishedEventWithCause(t *testing.T) {
 	}
 }
 
-// failingProvider отдаёт тул, чей хендлер всегда возвращает доменную ошибку.
 type failingProvider struct{ message string }
 
 func (p failingProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
@@ -260,5 +361,65 @@ func TestSecondControlCallInTurnEmitsNoFailureEvent(t *testing.T) {
 	}
 	if results["ask-1"].CallID == "" {
 		t.Fatalf("first control call has no result: %+v", results)
+	}
+}
+
+type typedLookupInput struct {
+	Query string `json:"query" jsonschema:"minLength=2"`
+}
+
+type typedLookupOutput struct {
+	Echo string `json:"echo"`
+}
+
+// Лимит вызовов, объявленный в Typed, исчерпывается на границе вызова: второй вызов
+// возвращает модели ошибку лимита и закрывается событием с причиной call_limit.
+func TestTypedProviderToolCallLimitIsEnforced(t *testing.T) {
+	registry := tools.NewRegistry()
+	var calls atomic.Int32
+	err := tools.Register(registry, tools.Typed[typedLookupInput, typedLookupOutput]{
+		Name:          "lookup",
+		Description:   "Echo the query.",
+		TimeoutMillis: 30_000,
+		CallLimit:     1,
+		Handler: func(_ context.Context, _ string, in typedLookupInput) (typedLookupOutput, error) {
+			calls.Add(1)
+			return typedLookupOutput{Echo: in.Query}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := store.NewMemory(core.Budget{MaxTurns: 5, MaxToolCalls: 10, MaxDurationMillis: 10_000, Model: "fake", Pool: "free"})
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("lookup", "c1", `{"query":"one"}`)},
+		{Message: toolMessage("lookup", "c2", `{"query":"two"}`)},
+		{Message: answerMessage("done")},
+	}}
+	service := newServiceWithProvider(t, model, tools.NewProvider(registry), storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-typed", Text: "find"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := map[string]core.Event{}
+	for _, event := range collectAllEvents(t, session.Events) {
+		if event.Kind == core.EventToolFinished {
+			finished[event.ToolCallID] = event
+		}
+	}
+	if first, ok := finished["c1"]; !ok || first.Failure != "" || first.Error != "" {
+		t.Fatalf("first call = %+v (present %v), want a clean success", first, ok)
+	}
+	if second, ok := finished["c2"]; !ok || second.Failure != core.ToolFailureCallLimit || second.Error == "" {
+		t.Fatalf("second call = %+v (present %v), want a call_limit failure", second, ok)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want the limited call never reaching the handler", calls.Load())
+	}
+	if result := toolResultFor(historyOf(t, storage, session.ID), "c2"); result == nil || result.Error == "" {
+		t.Fatalf("history result of the limited call = %+v", result)
 	}
 }

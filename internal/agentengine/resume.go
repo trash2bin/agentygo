@@ -1,5 +1,3 @@
-// Возобновление запаркованной сессии: захват ожидания, закрытие висящего
-// tool_call и продолжение loop с сохранённых счётчиков в новой горутине.
 package agentengine
 
 import (
@@ -14,8 +12,6 @@ import (
 	"github.com/trash2bin/agentygo/store"
 )
 
-// captureParked забирает запаркованную сессию в работу под мьютексом: вход,
-// заставший фиксацию паузы, сначала ждёт её публикации.
 func (s *Engine) captureParked(session *runtimeSession) error {
 	session.awaitPublication()
 	if !s.tryTransition(session, evCapture) {
@@ -31,9 +27,6 @@ func (s *Engine) captureParked(session *runtimeSession) error {
 	return nil
 }
 
-// replyDetached это Reply на сессию без живого канала (рестарт процесса или иной инстанс).
-// Срок жизни проверяется по сохранённому состоянию, поэтому пауза не висит вечно:
-// отмена и истечение фиксируют терминальный статус, живая пауза даёт ErrSessionDetached.
 func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
@@ -46,9 +39,6 @@ func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core
 	return ErrSessionDetached
 }
 
-// stopDetached закрывает сессию, которой нет в памяти процесса: осиротевшую
-// исполнявшуюся или паузу без канала. Терминальная сессия не переписывается,
-// повторный Stop вторую запись результата не пишет.
 func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
 	s.stopMu.Lock()
 	defer s.stopMu.Unlock()
@@ -71,8 +61,6 @@ func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// recordDetachedResult пишет запись результата сессии без исполнителя: счётчики
-// и стоимость берутся из сохранённого состояния, своей работы у неё не осталось.
 func (s *Engine) recordDetachedResult(state core.SessionState) {
 	result := core.SessionResult{
 		Status:           core.StatusCancelled,
@@ -92,8 +80,6 @@ func (s *Engine) recordDetachedResult(state core.SessionState) {
 	}
 }
 
-// detachedState читает состояние паузы, за которой нет runtime: единственный
-// источник срока жизни в этом случае это store.
 func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
 	if err != nil {
@@ -113,8 +99,6 @@ func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.Sess
 	return state, ErrSessionDetached
 }
 
-// settleDetached фиксирует терминальный статус сессии, к которой не подключён фронт:
-// исполнителя нет, поэтому переход проверяется по сохранённому статусу.
 func (s *Engine) settleDetached(state core.SessionState, status core.SessionStatus) {
 	event, ok := terminalEvent(status)
 	if !ok {
@@ -133,8 +117,6 @@ func (s *Engine) settleDetached(state core.SessionState, status core.SessionStat
 }
 
 func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
-	// паузу мог снять другой инстанс: терминальный статус в store — уже не пауза,
-	// и оживлять его нельзя, поэтому проверка идёт до захвата исполнителя
 	state, stateErr := s.deps.Sessions.LoadState(session.ctx, session.id)
 	if stateErr == nil && phaseOfStatus(state.Status) != phasePaused {
 		s.abandonStalePark(session, state)
@@ -155,7 +137,6 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 		if err != nil {
 			return fmt.Errorf("load parked conversation context: %w", err)
 		}
-		// старый висящий вызов не должен мешать возобновлению: закрывается до проверки
 		repairs := interruptedResults(history, state.PendingCallID)
 		repaired := append(append([]core.Message{}, history...), repairs...)
 		if err := validatePause(state, repaired); err != nil {
@@ -185,9 +166,7 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 	})
 }
 
-// validatePause сверяет сохранённую паузу с историей диалога: возобновление
-// закрывает ровно один висящий вызов, и он же объявлен ожидаемым вводом. Проверка
-// живёт в агенте, потому что store хранит статус и историю раздельно.
+// validatePause сверяет сохранённую паузу с историей: ровно один висящий вызов.
 func validatePause(state core.SessionState, history []core.Message) error {
 	open := OpenToolCalls(history)
 	if len(open) != 1 {
@@ -199,9 +178,6 @@ func validatePause(state core.SessionState, history []core.Message) error {
 	return nil
 }
 
-// abandonStalePark закрывает рантайм сессии, чью паузу снял другой инстанс: в store
-// уже лежит исход, поэтому второй раз он не пишется, а сессия отпускает слот чтобы не
-// держать пользователя занятым.
 func (s *Engine) abandonStalePark(session *runtimeSession, state core.SessionState) {
 	s.deps.Logger.Info("parked session was settled elsewhere", "session_id", session.id, "status", state.Status)
 	session.clearPending()
@@ -214,8 +190,6 @@ func (s *Engine) abandonStalePark(session *runtimeSession, state core.SessionSta
 	s.release(session)
 }
 
-// adopt переносит сохранённое состояние в runtime-сессию: счётчики продолжаются,
-// а не начинаются с начала.
 func (s *Engine) adopt(session *runtimeSession, state core.SessionState, history, contextMessages []core.Message) {
 	session.mu.Lock()
 	state.PendingInput = nil
@@ -232,8 +206,6 @@ func (s *Engine) adopt(session *runtimeSession, state core.SessionState, history
 	session.mu.Unlock()
 }
 
-// closePendingInput закрывает висящий вызов парным результатом: ответами либо
-// отказом; свободный текст пользователя уходит отдельным сообщением.
 func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionState, reply core.Reply) error {
 	if state.PendingInput == nil || state.PendingCallID == "" {
 		return nil
@@ -257,13 +229,9 @@ func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionSt
 	return nil
 }
 
-// stopParked единственная точка отмены: пауза забирается тем же атомарным
-// захватом, что и возобновление. Проигранный захват означает, что паузу уже взял
-// в работу loop, поэтому отмена идёт в его контекст, а не в пустоту.
 func (s *Engine) stopParked(session *runtimeSession) {
 	session.awaitPublication()
 	if s.tryTransition(session, evCapture) {
-		// отмена не исполняет loop: достаточно счётчиков, история не читается
 		state, err := s.deps.Sessions.LoadState(context.Background(), session.id)
 		if err != nil {
 			s.deps.Logger.Error("load parked session state", "session_id", session.id, "error", err)
@@ -273,8 +241,6 @@ func (s *Engine) stopParked(session *runtimeSession) {
 		s.finalize(session, core.StatusCancelled, nil)
 		return
 	}
-	// паузы уже нет: отмена уходит в контекст владельца, если он ещё исполняет,
-	// и отпадает без следа в терминальной фазе
 	if s.tryTransition(session, evCancelRequest) {
 		session.cancel(nil)
 	}

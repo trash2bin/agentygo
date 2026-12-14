@@ -240,7 +240,6 @@ func TestCommitSequenceRejectsRepeatAndStaleSnapshot(t *testing.T) {
 		t.Fatalf("history after the repeat = %d messages, want the single original", len(history))
 	}
 
-	// отставший снимок без сообщений: пауза или финализация из прошлого
 	stale := state
 	stale.CommitSeq = 1
 	stale.Turns = 1
@@ -297,8 +296,6 @@ func TestCommitSequenceAppliesFirstCommit(t *testing.T) {
 	}
 }
 
-// memoryWithFailure отказывает в следующей фиксации: нужен, чтобы проверить
-// разрыв нумерации, не заводя второй реализации.
 type memoryWithFailure struct {
 	*Memory
 	failNext bool

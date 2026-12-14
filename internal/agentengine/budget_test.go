@@ -1,4 +1,3 @@
-// Учёт бюджета сессии: списание и проверка ресурсов, сентинелы «без лимита», контролируемое исчерпание.
 package agentengine
 
 import (
@@ -265,5 +264,28 @@ func TestPerToolLimitDoesNotSpendGlobalToolBudget(t *testing.T) {
 	}
 	if provider.executes.Load() != 1 {
 		t.Errorf("executed = %d, want only the eligible call", provider.executes.Load())
+	}
+}
+
+func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("never requested")}}}
+	service, _ := newParkedService(t, model)
+	session := &runtimeSession{
+		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func(error) {},
+		events: make(chan core.Event, 8),
+		state:  core.SessionState{ID: "s-budget"},
+		budget: sessionBudget{
+			limit:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+			activeMillis: 1001,
+		},
+		toolCounts: make(map[string]int),
+	}
+	var exhausted *BudgetExhausted
+	_, err := service.runLoop(session)
+	if !errors.As(err, &exhausted) || exhausted.Resource != ResourceDuration {
+		t.Fatalf("resumed session error = %v, want the accumulated active time to exhaust the budget", err)
+	}
+	if len(model.Requests) != 0 {
+		t.Errorf("model calls = %d, want 0: the budget check runs before the turn", len(model.Requests))
 	}
 }

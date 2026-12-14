@@ -25,9 +25,6 @@ func TestInteractionEventRoundTripPreservesFields(t *testing.T) {
 	}
 }
 
-// waitingState полное состояние паузы: ровно один висящий вызов, он же
-// ожидаемый ввод, и один отработанный турн. История живёт в отдельном хранилище,
-// поэтому состояние её не содержит.
 func waitingState() SessionState {
 	return SessionState{
 		ID: "s1", UserID: "u1", ConversationID: "c1", Status: StatusWaiting,

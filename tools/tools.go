@@ -29,9 +29,8 @@ type ToolProvider interface {
 type registeredTool struct {
 	definition core.ToolDef
 	schema     *jsonschema.Schema
-	// control: исполнение вне квот/лимитов и учёта usage.
-	control bool
-	execute func(context.Context, core.ToolCall) (json.RawMessage, error)
+	control    bool
+	execute    func(context.Context, core.ToolCall) (json.RawMessage, error)
 }
 
 type Registry struct {
@@ -66,27 +65,22 @@ func SchemaOf[In any]() (json.RawMessage, error) {
 type Typed[In, Out any] struct {
 	Name        string
 	Description string
-	// Control метка control-тула: исполнение вне квот/лимитов и учёта usage.
+	// Control метка control-тула: исполнение вне квот и учёта usage.
 	Control bool
-	// TimeoutMillis сколько тул может исполняться: > 0 предел, < 0 без ограничения
-	// (предел задаёт сторож длительности сессии), 0 не объявлено и тул не регистрируется.
-	// Для control-тула не применяется.
+	// TimeoutMillis > 0 предел исполнения, < 0 без ограничения, 0 не объявлен.
 	TimeoutMillis int
-	// MaxArgumentsBytes сколько терпят аргументы вызова: ≤ 0 не объявлено, ядро не
-	// ограничивает.
+	// MaxArgumentsBytes > 0 предел аргументов вызова, ≤ 0 не объявлен.
 	MaxArgumentsBytes int
-	// CallLimit лимит вызовов тула в сессии: ≤ 0 не объявлен и действует лимит турнов сессии.
+	// CallLimit > 0 предел вызовов в сессии, ≤ 0 не объявлен.
 	CallLimit int
 	Handler   func(ctx context.Context, callID string, in In) (Out, error)
 }
 
-// Register добавляет typed-тулз: схема компилируется один раз при регистрации,
-// вызов проходит валидацию → unmarshal → хендлер → marshal результата.
+// Register добавляет typed-тул: схема компилируется один раз при регистрации.
 func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	if tool.Handler == nil {
 		return errors.New("tool handler is nil")
 	}
-	// занятое имя отбивается до генерации схемы: иначе оператор увидит не причину отказа
 	if err := r.nameTaken(tool.Name); err != nil {
 		return err
 	}
@@ -123,10 +117,7 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	})
 }
 
-// Provider адаптер реестра типизированных тулов к ToolProvider: набор принадлежит
-// тому, кто собрал реестр, поэтому контекст и источники ему не нужны, а описания
-// отдаются в порядке имени. Реестр собирается на сессию: повторная сборка набора на
-// том же реестре отбивается занятым именем.
+// Provider адаптер реестра к ToolProvider: описания отдаются в порядке имени.
 type Provider struct{ registry *Registry }
 
 func NewProvider(registry *Registry) Provider { return Provider{registry: registry} }
@@ -147,7 +138,6 @@ func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider
 	if provider == nil {
 		return errors.New("tool provider is nil")
 	}
-	// занятое имя отбивается до компиляции схемы: иначе оператор увидит не причину отказа
 	if err := r.nameTaken(definition.Name); err != nil {
 		return err
 	}
@@ -164,7 +154,6 @@ func (r *Registry) RegisterRemote(definition core.ToolDef, provider ToolProvider
 	})
 }
 
-// отбивает занятое имя раньше прочих проверок; окончательное решение принимает register под блокировкой
 func (r *Registry) nameTaken(name string) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -233,8 +222,6 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 		err := failureError(core.ToolFailureUnknownTool, errors.New(prompts.ToolUnknown(call.Name)))
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
-	// предел аргументов объявляет поставщик тула: у ядра своего значения нет, поэтому
-	// без объявления проверки не происходит
 	if limit := tool.definition.MaxArgumentsBytes; limit > 0 && len(call.Arguments) > limit {
 		err := failureError(core.ToolFailureArgumentsTooLarge, errors.New(prompts.ToolArgumentsTooLarge(call.Name, limit)))
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
@@ -242,8 +229,6 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	if err := validateArguments(tool.schema, call.Arguments); err != nil {
 		return core.ToolResult{CallID: call.ID, Name: call.Name, Error: err.Error()}, err
 	}
-	// сторож частоты стоит после проверок: отклонённый вызов не занимает место в
-	// очереди тех, что дойдут до исполнения
 	if limiter != nil {
 		if err := limiter.Wait(ctx); err != nil {
 			err = classifyFailure(ctx, err)
@@ -260,8 +245,6 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	return result, nil
 }
 
-// ограничивает исполнение тула объявленным им временем; control-тул не ограничен:
-// его долгое исполнение это ожидание пользователя, а не работа.
 func (r *Registry) run(ctx context.Context, tool registeredTool, call core.ToolCall) (json.RawMessage, error) {
 	if tool.control || tool.definition.TimeoutMillis < 1 {
 		return tool.execute(ctx, call)
@@ -276,13 +259,10 @@ func (r *Registry) run(ctx context.Context, tool registeredTool, call core.ToolC
 	return output, err
 }
 
-// привязывает к ошибке причину, которую решило само ядро: текст ошибки остаётся текстом для модели и результатом вызова.
 func failureError(failure core.ToolFailure, err error) error {
 	return &core.ToolFailureError{Failure: failure, Err: err}
 }
 
-// доносит причину, уже объявленную раньше (таймаут), а остальное
-// делит надвое: отменённый контекст сессии — отмена, прочие ошибки — хендлер тула.
 func classifyFailure(ctx context.Context, err error) error {
 	var typed *core.ToolFailureError
 	if errors.As(err, &typed) {
@@ -314,8 +294,6 @@ func (r *Registry) SetRateLimit(name string, ratePerSecond float64, burst int) e
 	return nil
 }
 
-// отдаёт модели полный verbose-лог v6: дерево причин с путём поля,
-// локейшном ключевого слова схемы и формулировкой правила, без сокращений и локализации.
 func validateArguments(compiled *jsonschema.Schema, arguments json.RawMessage) error {
 	var input any
 	if err := json.Unmarshal(arguments, &input); err != nil {
@@ -374,8 +352,6 @@ func (r *Registry) ExecuteAllWithHook(
 	return results
 }
 
-// executeCall converts panics inside a tool into error results so one bad tool
-// cannot kill the errgroup goroutine and with it the whole process.
 func (r *Registry) executeCall(ctx context.Context, call core.ToolCall) (result core.ToolResult, failure core.ToolFailure) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

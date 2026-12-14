@@ -17,7 +17,5 @@ const AskUserName = "ask_user"
 // объявляет, что именно спросить. Запись состояния паузы и выдача опросника
 // фронту — шаги loop, у которого есть полный турн.
 type Session interface {
-	// SetPending объявляет ожидаемый ввод в памяти: в store ничего не пишет
-	// и парковку не фиксирует.
 	SetPending(interaction core.Interaction)
 }

@@ -2,8 +2,7 @@ package core
 
 import "errors"
 
-// Сентинелы контракта сессии: по ним фронт различает отказы, поэтому они живут
-// рядом с типами, а не в пакете, который их возвращает.
+// Сентинелы контракта сессии: фронт различает отказы по ним.
 var (
 	ErrActiveSession         = errors.New("conversation already has an active session")
 	ErrSessionNotFound       = errors.New("session not found")

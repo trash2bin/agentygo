@@ -74,8 +74,6 @@ func (noTools) Execute(context.Context, string, json.RawMessage) (json.RawMessag
 	return nil, nil
 }
 
-// singleProvider отдаёт один и тот же провайдер любой сессии: процесс обслуживает
-// одного владельца, адрес сессии провайдеру не нужен.
 func singleProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
 	return func(core.SessionRef) tools.ToolProvider { return provider }
 }
@@ -122,7 +120,6 @@ func TestServiceWithAskUserDisabledDoesNotPark(t *testing.T) {
 		t.Fatal("event channel closed before the session completed")
 	}
 	for i, request := range model.Requests {
-		// провайдер без тулов плюс выключенный control-тул: у сессии ноль тулов
 		if len(request.Tools) != 0 {
 			t.Fatalf("request %d offers tools with an empty set: %+v", i, request.Tools)
 		}

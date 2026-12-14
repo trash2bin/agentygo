@@ -29,9 +29,6 @@ func (AskUserInput) JSONSchemaExtend(s *jsonschema.Schema) {
 	}
 }
 
-// interaction собирает опросник и проверяет правило, невыразимое схемой:
-// идентификаторы вопросов уникальны в пределах опросника, иначе ответ фронта
-// неоднозначен.
 func (in AskUserInput) interaction(callID string) (core.Interaction, error) {
 	seen := make(map[string]struct{}, len(in.FreeText)+len(in.Choices))
 	for _, question := range in.FreeText {

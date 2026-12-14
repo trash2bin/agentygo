@@ -1,5 +1,3 @@
-// Учёт попыток: записи usage, метрики классов, структурные события
-// переключения цели и пропуска.
 package llm
 
 import (
@@ -245,7 +243,6 @@ func TestLastTargetSkipIsLoggedWithSessionProviderModel(t *testing.T) {
 	spec.Retries = 1
 	spec.Patterns = nil
 	registry.Providers["p1"] = spec
-	// единственная цель уже в локдауне: пропуск приходится на последнюю цель
 	primary := &attemptClient{errors: []error{errors.New("403 forbidden")}}
 	handler := &recordHandler{}
 	router, err := NewRouter(registry, map[string]Client{"p1": primary}, store.NewMemory(core.Budget{}), meter.Noop{}, slog.New(handler))

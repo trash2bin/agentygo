@@ -1,4 +1,3 @@
-// Адресация вызова тула: провайдер выдаётся на сессию и получает её адрес.
 package agentengine
 
 import (
@@ -17,13 +16,89 @@ import (
 	"github.com/trash2bin/agentygo/tools"
 )
 
+// Без control-тула имя ask_user достаётся тулу провайдера: вызов идёт в провайдер,
+// а не паркует сессию.
+func TestProviderToolTakesFreeAskUserName(t *testing.T) {
+	provider := &fakeProvider{defs: []core.ToolDef{{
+		Name:          "ask_user",
+		Description:   "Provider questionnaire",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
+	}}}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("ask_user", "ask-1", `{"query":"hi"}`)},
+		{Message: answerMessage("Used the provider tool.")},
+	}}
+	engine := noAskEngine(t, model, provider, storage)
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-free-name", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	events := collectUntilCompleted(t, session.Events)
+	for _, event := range events {
+		if event.Kind == core.EventInteraction {
+			t.Fatalf("provider tool parked the session: %+v", event.Interaction)
+		}
+	}
+	if len(model.Requests) == 0 || !offeredToolNames(model.Requests[0])["ask_user"] {
+		t.Fatalf("provider tool is not offered to the model: %+v", model.Requests)
+	}
+	if provider.executes.Load() != 1 {
+		t.Fatalf("provider calls = %d, want the call to reach the provider", provider.executes.Load())
+	}
+	if result := toolResultFor(historyOf(t, storage, session.ID), "ask-1"); result == nil || result.Error != "" {
+		t.Fatalf("provider tool result = %+v", result)
+	}
+}
+
+// Включённый control-тул держит имя: с выключателем пропуска тул провайдера
+// отклоняется на границе и логируется, сессия продолжает работу с control-тулом.
+func TestProviderToolShadowIsSkippedWithSwitch(t *testing.T) {
+	provider := &fakeProvider{defs: []core.ToolDef{{
+		Name:          "ask_user",
+		Description:   "Provider questionnaire",
+		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}`),
+		TimeoutMillis: 30_000,
+	}}}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("laptops it is")},
+	}}
+	engine := newServiceWithOptions(t, model, provider, storage, Options{SkipInvalidProviderTools: true})
+	if err := engine.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-shadow", Text: "pick a category"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if provider.executes.Load() != 0 {
+		t.Fatalf("provider tool ran instead of the control tool: %d calls", provider.executes.Load())
+	}
+	runtime, ok := engine.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	if !runtime.toolSet.IsControl("ask_user") {
+		t.Fatalf("name ask_user no longer belongs to the control tool: %+v", runtime.toolSet.Discover())
+	}
+	if err := engine.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventCompleted)
+}
+
 type scopeRecord struct {
 	ref  core.SessionRef
 	tool string
 }
 
-// scopeFactory выдаёт провайдера на сессию и запоминает, в каких адресах исполнялись
-// вызовы: так видно, что провайдер получил ту сессию, для которой собран.
 type scopeFactory struct {
 	mu        sync.Mutex
 	calls     int
@@ -90,8 +165,6 @@ func newScopeEngine(t *testing.T, model llm.Client, factory func(core.SessionRef
 	return newScopeEngineOn(t, storage, model, factory), storage
 }
 
-// newScopeEngineOn поднимает ещё один процесс над тем же store: рантайма и памяти
-// о сессии у него нет, поэтому пауза читается из хранилища.
 func newScopeEngineOn(t *testing.T, storage testStore, model llm.Client, factory func(core.SessionRef) tools.ToolProvider) *Engine {
 	t.Helper()
 	service := newEngine(t, Deps{
@@ -124,7 +197,6 @@ func TestNilProviderFailsStart(t *testing.T) {
 		!strings.Contains(err.Error(), "tool provider factory returned nil") {
 		t.Fatalf("start with a nil provider = %v, want the factory error", err)
 	}
-	// слот приёма отпущен отказом: следующая сессия стартует без ожидания ёмкости
 	if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-nil-provider", Text: "find a laptop"}); err != nil {
 		t.Fatalf("start after the refused one: %v", err)
 	}
@@ -297,8 +369,6 @@ func TestTwoUsersGetTheirOwnProviderRef(t *testing.T) {
 	}
 }
 
-// routedClient раздаёт сценарий по сессии: у каждой свой счётчик реплик, поэтому
-// одновременные сессии не соревнуются за порядок ответов общего скрипта.
 type routedClient struct {
 	mu      sync.Mutex
 	seen    map[string]int
@@ -333,4 +403,85 @@ func (c *routedClient) Stream(ctx context.Context, request llm.Request, _ func(l
 		return llm.Response{Message: toolMessage("search_market", "call-"+request.SessionID, `{"query":"laptop"}`)}, nil
 	}
 	return llm.Response{Message: answerMessage("done")}, nil
+}
+
+// Невалидный тул провайдера роняет запуск: модель не должна получить набор, молча
+// потерявший объявленный тул, и следов сессии в store не остаётся.
+func TestProviderToolRefusesStartByDefault(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)
+	cases := []struct {
+		name string
+		defs []core.ToolDef
+	}{
+		{name: "broken schema", defs: []core.ToolDef{{Name: "broken_tool", Description: "Broken", InputSchema: json.RawMessage(`{"type":"object"`), TimeoutMillis: 30_000}}},
+		{name: "missing timeout_millis", defs: []core.ToolDef{{Name: "search_market", Description: "Search", InputSchema: schema}}},
+		{name: "control tool name taken", defs: []core.ToolDef{{Name: "ask_user", Description: "Provider questionnaire", InputSchema: schema, TimeoutMillis: 30_000}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			storage := testMemoryStore()
+			provider := &fakeProvider{defs: c.defs}
+			model := &llm.ScriptedClient{Responses: []llm.Response{{Message: answerMessage("never requested")}}}
+			service := newTestService(t, model, provider, storage)
+			if err := service.RegisterFront("cli"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-refuse", Text: "find"}); err == nil {
+				t.Fatal("start accepted an invalid provider tool")
+			}
+			if len(model.Requests) != 0 {
+				t.Fatalf("model was called with a set that lost a tool: %+v", model.Requests)
+			}
+			if records := storage.SessionRecords(); len(records) != 0 {
+				t.Fatalf("a refused start wrote a result record: %+v", records)
+			}
+			conversations, err := storage.ListConversations(context.Background(), "u-refuse")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(conversations) != 0 {
+				t.Fatalf("a refused start created a conversation: %+v", conversations)
+			}
+		})
+	}
+}
+
+func TestInvalidParserToolIsSkippedWithSwitch(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)
+	provider := &fakeProvider{defs: []core.ToolDef{
+		{Name: "search_market", Description: "Search", InputSchema: schema, TimeoutMillis: 30_000},
+		{Name: "broken_tool", Description: "Broken", InputSchema: json.RawMessage(`{"type":"object"`), TimeoutMillis: 30_000},
+		{Name: "list_market", Description: "List", InputSchema: schema, TimeoutMillis: 30_000},
+	}}
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "search-1", `{"query":"laptop"}`)},
+		{Message: core.Message{Role: core.RoleAssistant, Parts: []core.Part{{Kind: "text", Text: "done"}}}},
+	}}
+	service := newServiceWithOptions(t, model, provider, storage, Options{SkipInvalidProviderTools: true})
+	_ = service.RegisterFront("cli")
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "find"})
+	if err != nil {
+		t.Fatalf("start with one invalid parser tool: %v", err)
+	}
+	runtime, ok := service.session(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	registered := make(map[string]bool)
+	for _, definition := range runtime.toolSet.Discover() {
+		registered[definition.Name] = true
+	}
+	if registered["broken_tool"] {
+		t.Fatalf("invalid parser tool registered: %v", registered)
+	}
+	for _, name := range []string{"ask_user", "list_market", "search_market"} {
+		if !registered[name] {
+			t.Fatalf("tool %q missing from registry: %v", name, registered)
+		}
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	if completed.Result.Status != core.StatusSucceeded || completed.Result.ToolCalls != 1 || provider.executes.Load() != 1 {
+		t.Fatalf("completion = %+v executes=%d", completed.Result, provider.executes.Load())
+	}
 }

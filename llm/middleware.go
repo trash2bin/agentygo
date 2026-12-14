@@ -1,4 +1,3 @@
-// middleware: цепочка декораторов вызова провайдера — паника, rate limit, слот сериализации, таймаут.
 package llm
 
 import (
@@ -10,24 +9,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// слой декоратора вызова: оборачивает следующий клиент
 type middleware func(Client) Client
 
-// Маркеры пропуска гейтов: цепочка трактует их как «следующая цель», а не
-// как ошибку провайдера — без cooldown и без записи в error-метрику.
 var (
 	errSkipProvider  = errors.New("provider recheck skipped the call")
 	errSkipBusy      = errors.New("provider serialization slot is busy")
 	errSkipRateLimit = errors.New("provider rate limit exhausted")
 )
 
-// единственная проверка отмены в декораторах: ни слот, ни гейт,
-// ни таймаут не начинают работу, которую вызывающий уже отменил.
 func checkCanceled(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// возвращает класс пропуска для типизированного маркера.
 func skipClass(err error) (attemptClass, bool) {
 	switch {
 	case errors.Is(err, errSkipProvider):
@@ -40,10 +33,8 @@ func skipClass(err error) (attemptClass, bool) {
 	return classOK, false
 }
 
-// Цепочка одинакова для всех провайдеров: recover -> slot -> admit -> rateLimit -> timeout -> сырой адаптер;
-// слот и cooldown проверяются до списания токена rate limit, чтобы пропуск
-// не сжигал лимит. admit применяется всегда, даже без сериализации. Вызывается
-// после создания Router: замыкания захватывают r.
+// Цепочка для всех провайдеров: recover -> slot -> admit -> rateLimit -> timeout -> адаптер.
+// Пропуск гейта не сжигает токен rate limit.
 func buildChain(spec ProviderSpec, raw Client, r *Router) Client {
 	now := func() time.Time { return r.now() }
 	admit := func(request Request) error {
@@ -103,7 +94,6 @@ func withRateLimit(limiter *rate.Limiter, now func() time.Time) middleware {
 	}
 }
 
-// withAdmit перепроверяет cooldown после гейтов цепочки.
 func withAdmit(admit func(Request) error) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {
@@ -115,10 +105,7 @@ func withAdmit(admit func(Request) error) middleware {
 	}
 }
 
-// withSlot держит слот сериализации на время вызова ниже себя; занятый слот —
-// мгновенный пропуск, не ожидание. Нормальный путь отдаёт релиз callProvider
-// (после классификации — как раньше); паника освобождает слот здесь же,
-// внутренним кадром до внешнего recover.
+// withSlot держит слот сериализации; занятый слот даёт немедленный пропуск.
 func withSlot(slot chan struct{}, now func() time.Time) middleware {
 	return func(next Client) Client {
 		return clientFunc(func(ctx context.Context, request Request, emit func(StreamEvent) error) (Response, error) {

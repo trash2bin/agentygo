@@ -7,7 +7,7 @@ import (
 	"github.com/trash2bin/agentygo/internal/agentengine"
 )
 
-// Service реализация Agent: контракт снаружи, машинерия внутри.
+// Service реализация Agent.
 type Service struct {
 	engine *agentengine.Engine
 }
@@ -46,8 +46,7 @@ func (s *Service) Start(ctx context.Context, request StartRequest) (Session, err
 	return s.engine.Start(ctx, request)
 }
 
-// Attach отдаёт фронту канал событий: живая сессия перепривязывается, сессия из store собирается заново.
-// Переподключение клиента остаётся заботой фронта.
+// Attach отдаёт канал событий: живая сессия перепривязывается, из store собирается заново.
 func (s *Service) Attach(ctx context.Context, sessionID, userID string) (Session, error) {
 	return s.engine.Attach(ctx, sessionID, userID)
 }
@@ -60,12 +59,12 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	return s.engine.Stop(ctx, sessionID)
 }
 
-// State читает состояние сессии: живую из памяти ядра, иначе снимок из store.
+// State читает состояние сессии: из памяти ядра или из store.
 func (s *Service) State(ctx context.Context, sessionID, userID string) (core.SessionState, error) {
 	return s.engine.State(ctx, sessionID, userID)
 }
 
-// Active сообщает, идёт ли по диалогу loop в этом процессе.
+// Active сообщает, исполняется ли диалог в этом процессе.
 func (s *Service) Active(conversationID string) bool {
 	return s.engine.Active(conversationID)
 }

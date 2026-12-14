@@ -1,5 +1,3 @@
-// Тесты двери переходов: таблица, нелегальный переход, счётчик, окно публикации
-// паузы, ячейка ошибки приложения в результате и единственность точки записи статуса.
 package agentengine
 
 import (
@@ -99,8 +97,6 @@ func TestDoorCountsTransitionAndSetsStatus(t *testing.T) {
 	}
 }
 
-// pauseGate управляет окном между фиксацией паузы и её публикацией: пока запись
-// висит, входы успевают прийти в фазу pausing.
 type pauseGate struct {
 	testStore
 	armed   atomic.Bool
@@ -342,7 +338,6 @@ func TestUnreadablePauseDoesNotWipeHistory(t *testing.T) {
 	}
 }
 
-// failLoadStore отказывает в чтении состояния по запросу теста.
 type failLoadStore struct {
 	testStore
 	failNext atomic.Bool
@@ -423,8 +418,6 @@ func TestPauseWriteDeadlineStaysFailedUnderStop(t *testing.T) {
 	}
 }
 
-// gatedProvider блокирует Discover возобновления после захвата паузы: парк-горутина
-// проходит оставшийся путь, пока возобновление стоит в buildTools.
 type gatedProvider struct {
 	armed   atomic.Bool
 	entered chan struct{}
@@ -443,8 +436,6 @@ func (p *gatedProvider) Execute(ctx context.Context, name string, arguments json
 	return testToolProvider{}.Execute(ctx, name, arguments)
 }
 
-// gatedSink блокирует запись результата возобновления между дописыванием итогового
-// текста и чтением его финализацией.
 type gatedSink struct {
 	testStore
 	armed   atomic.Bool
@@ -488,8 +479,6 @@ func TestFastReplyKeepsHistoryAfterPublication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	// опросник уходит только после публикации: к этому моменту парк-горутина
-	// уже прошла оставшиеся записи в состояние
 	readKind(t, session.Events, core.EventInteraction)
 	close(provider.release)
 	readTerminal(t, session.Events)
@@ -534,9 +523,6 @@ func TestFinalTextSurvivesFastResume(t *testing.T) {
 	if event := readTerminal(t, session.Events); event.Kind != core.EventCompleted {
 		t.Fatalf("terminal event = %q, want completed", event.Kind)
 	}
-	// синхронизация с выходом парк-горутины: её последняя возможная запись это
-	// пустой итоговый текст; тест дожидается либо самой записи, либо таймаута,
-	// когда записи нет (корректный код её не делает), и только потом сверяет итог
 	awaitCondition(500*time.Millisecond, func() bool { return runtime.finalAnswer() == "" })
 	if got := runtime.finalAnswer(); got != want {
 		t.Errorf("final text after fast resume = %q, want %q", got, want)

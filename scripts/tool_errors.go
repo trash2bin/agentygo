@@ -163,8 +163,6 @@ func writeLogs(logs []caseLog) error {
 	return os.WriteFile(outDir+"/tool-errors.txt", []byte(text.String()), 0o644)
 }
 
-// singleProvider отдаёт один и тот же провайдер любой сессии: процесс обслуживает
-// одного владельца, адрес сессии провайдеру не нужен.
 func singleProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
 	return func(core.SessionRef) tools.ToolProvider { return provider }
 }

@@ -10,17 +10,12 @@ type Registry struct {
 	Models    map[string]ModelSpec    `json:"models"`
 	Providers map[string]ProviderSpec `json:"providers"`
 
-	// modelOrder/providerOrder: порядок объявления в конфиге; пусты для реестров, собранных в коде
 	modelOrder    []string
 	providerOrder []string
-	// rules/cacheTTL: производные значения, заполняются derive() при декодировании
-	// или при сборке роутера; рантайм разбор не повторяет.
-	rules    map[string][]patternRule
-	cacheTTL map[string]time.Duration
+	rules         map[string][]patternRule
+	cacheTTL      map[string]time.Duration
 }
 
-// единственная точка решения «провайдер обслуживает модель»:
-// принадлежность объявлена самой моделью, а не порядком в цепочке пула.
 func (r Registry) modelForProvider(provider, modelID string) (ModelSpec, bool) {
 	model, ok := r.Models[modelID]
 	if !ok || model.Provider != provider {
@@ -29,7 +24,6 @@ func (r Registry) modelForProvider(provider, modelID string) (ModelSpec, bool) {
 	return model, true
 }
 
-// provider спецификация провайдера по имени: единственная точка чтения Providers.
 func (r Registry) provider(name string) (ProviderSpec, bool) {
 	spec, ok := r.Providers[name]
 	return spec, ok
@@ -40,9 +34,7 @@ type ModelSpec struct {
 	Provider     string       `json:"provider"`
 	Capabilities Capabilities `json:"capabilities"`
 	Pricing      Pricing      `json:"pricing"`
-	// CacheTTL: сколько провайдер держит prefix cache модели; предел
-	// межрепличного прилипания. Пусто — держится только внутри прогона.
-	CacheTTL string `json:"cache_ttl,omitempty"`
+	CacheTTL     string       `json:"cache_ttl,omitempty"`
 }
 
 type Capabilities struct {
@@ -52,7 +44,7 @@ type Capabilities struct {
 	Thinking       ThinkingSpec         `json:"thinking"`
 }
 
-// объявление thinking-параметра модели: «уровень → значение», ровно один режим из двух.
+// ThinkingSpec объявление thinking-параметра: «уровень → значение», один режим из двух.
 type ThinkingSpec struct {
 	Budget map[core.ThinkingLevel]int    `json:"budget,omitempty"`
 	Effort map[core.ThinkingLevel]string `json:"effort,omitempty"`
@@ -71,24 +63,21 @@ type Pricing struct {
 }
 
 type ProviderSpec struct {
-	Name          string  `json:"name"`
-	Pool          string  `json:"pool"`
-	Retries       int     `json:"retries"`
-	TimeoutMillis int64   `json:"timeout_ms"`
-	RatePerSecond float64 `json:"rate_per_second,omitempty"`
-	Burst         int     `json:"burst,omitempty"`
-	// RateWaitMillis предел ожидания токена, когда все цели цепочки пропущены гейтом и роутить больше некуда; 0 — не ждать.
-	RateWaitMillis int64 `json:"rate_wait_ms,omitempty"`
-	// RetryBackoffMillis пауза перед первым повтором; 0 — значение по умолчанию.
-	RetryBackoffMillis int64 `json:"retry_backoff_ms,omitempty"`
-	// RetryBackoffLimitMillis потолок паузы между повторами; 0 — значение по умолчанию.
+	Name                    string         `json:"name"`
+	Pool                    string         `json:"pool"`
+	Retries                 int            `json:"retries"`
+	TimeoutMillis           int64          `json:"timeout_ms"`
+	RatePerSecond           float64        `json:"rate_per_second,omitempty"`
+	Burst                   int            `json:"burst,omitempty"`
+	RateWaitMillis          int64          `json:"rate_wait_ms,omitempty"`
+	RetryBackoffMillis      int64          `json:"retry_backoff_ms,omitempty"`
 	RetryBackoffLimitMillis int64          `json:"retry_backoff_limit_ms,omitempty"`
 	SerializeRequests       bool           `json:"serialize_requests,omitempty"`
 	CooldownScope           string         `json:"cooldown_scope,omitempty"`
 	Patterns                []ErrorPattern `json:"error_patterns"`
 }
 
-// пауза перед первым повтором с учётом умолчания.
+// RetryBackoff пауза перед первым повтором с учётом умолчания.
 func (spec ProviderSpec) RetryBackoff() time.Duration {
 	if spec.RetryBackoffMillis <= 0 {
 		return defaultRetryBackoff
@@ -96,7 +85,7 @@ func (spec ProviderSpec) RetryBackoff() time.Duration {
 	return time.Duration(spec.RetryBackoffMillis) * time.Millisecond
 }
 
-// потолок паузы с учётом умолчания.
+// RetryBackoffLimit потолок паузы с учётом умолчания.
 func (spec ProviderSpec) RetryBackoffLimit() time.Duration {
 	if spec.RetryBackoffLimitMillis <= 0 {
 		return defaultRetryBackoffLimit
@@ -109,5 +98,4 @@ type ErrorPattern struct {
 	Wait    string `json:"wait"`
 }
 
-// значение ErrorPattern.Wait: локдаун до следующей полуночи UTC.
 const waitUntilTomorrow = "until_tomorrow"

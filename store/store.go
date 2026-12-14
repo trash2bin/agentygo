@@ -47,8 +47,7 @@ type UsageSink interface {
 	AppendToolUsage(context.Context, ToolUsageRecord) error
 }
 
-// отдаёт записи попыток одной сессии в порядке их появления.
-// Живой счётчик фронта читает их отсюда, не зная формата хранилища.
+// UsageReader отдаёт записи попыток сессии в порядке появления.
 type UsageReader interface {
 	LoadUsage(context.Context, string) ([]UsageRecord, error)
 }
@@ -57,25 +56,17 @@ type SessionSink interface {
 	AppendSession(context.Context, SessionRecord) error
 }
 
-// SessionStore — единственная дверь записи: состояние сессии и дописанные
-// сообщения фиксируются атомарно. Отдельной записи состояния без сообщений нет:
-// старт, пауза и финализация идут той же дверью с пустым списком.
-//
-// Фиксация применяется только если `CommitSeq` больше сохранённого: равный номер
-// — повтор той же фиксации, меньший — отставший снимок. В обоих случаях не
-// пишется ни состояние, ни сообщения, а возвращается успех: повтор не должен
-// выглядеть ошибкой, иначе вызывающий будет повторять его бесконечно.
+// SessionStore единственная дверь записи: состояние и сообщения фиксируются атомарно.
+// Фиксация применяется только при CommitSeq больше сохранённого; повтор и отставший
+// снимок возвращают успех, ничего не записав.
 type SessionStore interface {
 	CommitTurn(context.Context, core.SessionState, []core.Message) error
 	LoadState(context.Context, string) (core.SessionState, error)
-	// LoadHistory сырой append-only лог диалога: по нему идут проверки и ремонт.
 	LoadHistory(context.Context, string) ([]core.Message, error)
-	// LoadContext то, что уходит модели: потребитель вправе отдать сжатый контекст.
 	LoadContext(context.Context, string) ([]core.Message, error)
 }
 
-// находит последнюю сессию диалога: фронт привязывается к ней по
-// идентификатору диалога, который человек помнит лучше идентификатора сессии.
+// SessionIndex находит последнюю сессию диалога.
 type SessionIndex interface {
 	LatestSession(context.Context, string) (core.SessionState, error)
 }
@@ -88,7 +79,6 @@ type PlanResolver interface {
 type ConversationStore interface {
 	CreateConversation(context.Context, core.Conversation) error
 	LoadConversation(context.Context, string) (core.Conversation, error)
-	// ListConversations отдаёт диалоги пользователя по последней активности.
 	ListConversations(context.Context, string) ([]core.Conversation, error)
 }
 
@@ -114,8 +104,7 @@ func NewMemory(defaultBudget core.Budget) *Memory {
 	}
 }
 
-// CreateConversation идемпотентен для того же владельца: повторный создатель
-// диалога не получает ошибку, а чужой идентификатор не захватывает.
+// CreateConversation идемпотентен для того же владельца.
 func (m *Memory) CreateConversation(_ context.Context, conversation core.Conversation) error {
 	if conversation.ID == "" || conversation.UserID == "" {
 		return errors.New("conversation id and user id are required")
@@ -182,9 +171,7 @@ func (m *Memory) ResolveBudget(_ context.Context, userID string) (core.Budget, e
 	return cloneBudget(budget), nil
 }
 
-// CommitTurn применяет состояние и сообщения под одной блокировкой: читатель
-// видит либо предыдущую фиксацию целиком, либо новую. Фиксация с номером не
-// больше сохранённого — повтор или отставший снимок — не применяется целиком.
+// CommitTurn применяет состояние и сообщения атомарно, если CommitSeq больше сохранённого.
 func (m *Memory) CommitTurn(_ context.Context, state core.SessionState, messages []core.Message) error {
 	if err := state.Validate(); err != nil {
 		return err
@@ -334,8 +321,6 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return core.Budget{}, err
 	}
-	// неположительные стоимость и вызовы означают «без лимита»; обязательны турны,
-	// время и модель, пул только free или paid
 	if budget.MaxTurns < 1 || budget.MaxDurationMillis < 1 ||
 		budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
 		return core.Budget{}, errors.New("default budget is incomplete")

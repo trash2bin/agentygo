@@ -1,5 +1,3 @@
-// Машина состояний жизненного цикла сессии: таблица переходов и единственная
-// дверь смены фазы. Статус сессии вне этого файла не пишется.
 package agentengine
 
 import (
@@ -12,8 +10,6 @@ import (
 	"github.com/trash2bin/agentygo/meter"
 )
 
-// sessionPhase живёт только в памяти: в store уходит статус, поэтому транзиентная
-// фаза не путается с сохранённой при реанимации.
 type sessionPhase uint8
 
 const (
@@ -34,12 +30,10 @@ func (phase sessionPhase) String() string {
 	return "unknown"
 }
 
-// busy: в этих фазах сессия держит пользователя, запуск второй отклоняется.
 func (phase sessionPhase) busy() bool {
 	return phase == phaseActive || phase == phaseCaptured
 }
 
-// sessionEvent: терминальные события несут исход в статус store.
 type sessionEvent uint8
 
 const (
@@ -80,45 +74,35 @@ type transition struct {
 	status core.SessionStatus // пусто значит не меняется
 }
 
-// transitions: новое состояние сессии вносится строкой сюда, а не правкой точек
-// записи по пакету. Эффекты привязаны к классу перехода: метрика в двери, запись
-// в persistDetached, пробуждение входов в публикации паузы, события в хендлерах.
 var transitions = buildTransitions()
 
 func buildTransitions() map[transitionKey]transition {
 	table := map[transitionKey]transition{
-		{phaseNone, evStart}:         {to: phaseActive, status: core.StatusRunning},
-		{phaseActive, evPark}:        {to: phasePausing, status: core.StatusWaiting},
-		{phasePausing, evPublish}:    {to: phasePaused},
-		{phasePausing, evAbortPark}:  {to: phaseActive, status: core.StatusRunning},
-		{phasePaused, evCapture}:     {to: phaseCaptured},
-		{phaseCaptured, evUncapture}: {to: phasePaused},
-		{phaseCaptured, evResume}:    {to: phaseActive, status: core.StatusRunning},
-		// отмена применяется к контексту владельца, пока он жив: паузы нет, но
-		// исполнение есть. В терминальной фазе отмена отпадает без следа.
+		{phaseNone, evStart}:             {to: phaseActive, status: core.StatusRunning},
+		{phaseActive, evPark}:            {to: phasePausing, status: core.StatusWaiting},
+		{phasePausing, evPublish}:        {to: phasePaused},
+		{phasePausing, evAbortPark}:      {to: phaseActive, status: core.StatusRunning},
+		{phasePaused, evCapture}:         {to: phaseCaptured},
+		{phaseCaptured, evUncapture}:     {to: phasePaused},
+		{phaseCaptured, evResume}:        {to: phaseActive, status: core.StatusRunning},
 		{phaseActive, evCancelRequest}:   {to: phaseActive},
 		{phaseCaptured, evCancelRequest}: {to: phaseCaptured},
-		// исходы работы: успех и падение только у живого loop
-		{phaseActive, evSucceed}: {to: phaseDone, status: core.StatusSucceeded},
-		{phaseActive, evFail}:    {to: phaseDone, status: core.StatusFailed},
-		{phasePausing, evFail}:   {to: phaseDone, status: core.StatusFailed},
-		// провал после захвата паузы: возобновление не началось, ожидание не остаётся
-		{phaseCaptured, evFail}: {to: phaseDone, status: core.StatusFailed},
-		// отмена доходит до паузы и до захваченной паузы
-		{phaseActive, evCancel}:   {to: phaseDone, status: core.StatusCancelled},
-		{phasePausing, evCancel}:  {to: phaseDone, status: core.StatusCancelled},
-		{phasePaused, evCancel}:   {to: phaseDone, status: core.StatusCancelled},
-		{phaseCaptured, evCancel}: {to: phaseDone, status: core.StatusCancelled},
-		// пауза, которую нельзя возобновить: замещение и истечение срока
-		{phasePaused, evSupersede}:   {to: phaseDone, status: core.StatusSuperseded},
-		{phaseCaptured, evSupersede}: {to: phaseDone, status: core.StatusSuperseded},
-		{phasePaused, evExpire}:      {to: phaseDone, status: core.StatusExpired},
-		{phaseCaptured, evExpire}:    {to: phaseDone, status: core.StatusExpired},
+		{phaseActive, evSucceed}:         {to: phaseDone, status: core.StatusSucceeded},
+		{phaseActive, evFail}:            {to: phaseDone, status: core.StatusFailed},
+		{phasePausing, evFail}:           {to: phaseDone, status: core.StatusFailed},
+		{phaseCaptured, evFail}:          {to: phaseDone, status: core.StatusFailed},
+		{phaseActive, evCancel}:          {to: phaseDone, status: core.StatusCancelled},
+		{phasePausing, evCancel}:         {to: phaseDone, status: core.StatusCancelled},
+		{phasePaused, evCancel}:          {to: phaseDone, status: core.StatusCancelled},
+		{phaseCaptured, evCancel}:        {to: phaseDone, status: core.StatusCancelled},
+		{phasePaused, evSupersede}:       {to: phaseDone, status: core.StatusSuperseded},
+		{phaseCaptured, evSupersede}:     {to: phaseDone, status: core.StatusSuperseded},
+		{phasePaused, evExpire}:          {to: phaseDone, status: core.StatusExpired},
+		{phaseCaptured, evExpire}:        {to: phaseDone, status: core.StatusExpired},
 	}
 	return table
 }
 
-// terminalEvent: один терминальный статус, одно событие двери.
 func terminalEvent(status core.SessionStatus) (sessionEvent, bool) {
 	switch status {
 	case core.StatusSuperseded:
@@ -135,7 +119,6 @@ func terminalEvent(status core.SessionStatus) (sessionEvent, bool) {
 	return 0, false
 }
 
-// finalEvent: исход loop в событие двери.
 func finalEvent(status core.SessionStatus) sessionEvent {
 	switch status {
 	case core.StatusFailed:
@@ -146,12 +129,9 @@ func finalEvent(status core.SessionStatus) sessionEvent {
 	return evSucceed
 }
 
-// errIllegalTransition: переход вне таблицы это баг, а не исход сессии.
 var errIllegalTransition = errors.New("illegal session transition")
 
-// transition: под session.mu сверка с таблицей и подмена состояния. Запись,
-// события и пробуждение входов делает вызывающий после возврата, под локом их
-// держать нельзя.
+// transition меняет фазу и статус только через таблицу переходов.
 func (s *Engine) transition(session *runtimeSession, event sessionEvent) error {
 	from, next, ok := session.swapPhase(event)
 	if !ok {
@@ -163,8 +143,6 @@ func (s *Engine) transition(session *runtimeSession, event sessionEvent) error {
 	return nil
 }
 
-// tryTransition: нелегальность ожидаема (захват уже занятой паузы), поэтому отказ
-// без ошибки и лога.
 func (s *Engine) tryTransition(session *runtimeSession, event sessionEvent) bool {
 	from, next, ok := session.swapPhase(event)
 	if ok {
@@ -187,8 +165,7 @@ func (session *runtimeSession) swapPhase(event sessionEvent) (sessionPhase, tran
 	}
 	switch event {
 	case evPark:
-		// сигнал публикации заводится под тем же локом, что и фаза pausing: увидев
-		// фиксацию, вход обязан увидеть и сигнал, на котором ждёт
+		// сигнал публикации заводится под тем же локом, что и фаза pausing.
 		session.publication = make(chan struct{})
 	case evCapture:
 		session.pauseAnswered = true
@@ -210,15 +187,12 @@ func (session *runtimeSession) answerTaken() bool {
 	return session.pauseAnswered
 }
 
-// countTransition не может заблокировать переход: доставка метрики не наша.
 func (s *Engine) countTransition(from sessionPhase, to sessionPhase) {
 	s.deps.Meter.AddLabels("session_transition", 1,
 		meter.Label{Key: "from", Value: from.String()},
 		meter.Label{Key: "to", Value: to.String()})
 }
 
-// detachedSession: у сессии без исполнителя фаза выводится из статуса, чтобы
-// снятие паузы проверялось той же таблицей.
 func detachedSession(state core.SessionState) *runtimeSession {
 	return &runtimeSession{
 		id: state.ID, userID: state.UserID, conversationID: state.ConversationID,
@@ -239,8 +213,8 @@ func phaseOfStatus(status core.SessionStatus) sessionPhase {
 	return phaseNone
 }
 
-// контекст отвязан от сессии, чтобы отмена не оборвала запись
-// уже случившегося исхода. Эфемерная сессия состояния в store не пишет.
+// запись идёт на отвязанном контексте, чтобы отмена не оборвала уже случившийся исход.
+// запись идёт на отвязанном контексте, чтобы отмена не оборвала уже случившийся исход.
 func (s *Engine) persistDetached(session *runtimeSession) error {
 	if session.ephemeral {
 		return nil
@@ -251,14 +225,11 @@ func (s *Engine) persistDetached(session *runtimeSession) error {
 	return s.deps.Sessions.CommitTurn(ctx, state, nil)
 }
 
-// detachedContext: запись, фиксирующая уже произошедший исход. Контекст сессии её
-// не прерывает, а лимит не даёт зависшему store держать финализацию.
 func (s *Engine) detachedContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(
 		context.Background(), time.Duration(s.deps.Loop.StateWriteTimeoutMillis)*time.Millisecond)
 }
 
-// clearPending снимает ожидание ввода: терминальное состояние его не содержит.
 func (session *runtimeSession) clearPending() {
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -268,8 +239,6 @@ func (session *runtimeSession) clearPending() {
 	session.state.UpdatedAtUnix = time.Now().Unix()
 }
 
-// awaitPublication: вход, заставший фиксацию паузы, ждёт её исхода и действует по
-// опубликованному состоянию. Сбой фиксации будит так же, как успех.
 func (session *runtimeSession) awaitPublication() {
 	session.mu.Lock()
 	phase, publication := session.phase, session.publication

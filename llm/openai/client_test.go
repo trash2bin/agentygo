@@ -23,7 +23,6 @@ import (
 
 const completedStream = "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"model\":\"gpt-6-luna\",\"output\":[],\"usage\":{\"input_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n"
 
-// reasoningRegistry — реестр для wire-тестов разрешения thinking: объявленное усилие и модель без thinking.
 const reasoningRegistry = `{
 	"models": {
 		"effort-model": {"id":"effort-model","provider":"openai","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"effort":{"low":"low","medium":"medium"}}},"pricing":{}},
@@ -150,7 +149,6 @@ func TestResponsesStreamingTranslatesTextAndUsage(t *testing.T) {
 func TestResponsesStreamsReasoningAsThinking(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		// модели без reasoning summary отдают сам текст рассуждений
 		_, _ = fmt.Fprint(w, "event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"We need\",\"sequence_number\":1,\"item_id\":\"rs_1\",\"output_index\":0,\"content_index\":0}\n\n")
 		_, _ = fmt.Fprint(w, "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\" to check\",\"sequence_number\":2,\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":0}\n\n")
 		_, _ = fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\",\"sequence_number\":3,\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0}\n\n")
@@ -293,8 +291,6 @@ func TestResponsesFailedEventReturnsSpentUsage(t *testing.T) {
 }
 
 func TestResponsesStreamErrorBeforeTerminalEventHasNoUsage(t *testing.T) {
-	// OpenAI сообщает usage только в финальном событии: до него израсходованное неизвестно,
-	// поэтому при обрыве посреди стрима usage попытки — законные нули.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0}\n\n")
@@ -439,7 +435,6 @@ func TestAPIErrorCarriesTheStatedWait(t *testing.T) {
 				_, _ = fmt.Fprint(w, test.body)
 			}))
 			defer server.Close()
-			// SDK по умолчанию сам повторяет 429 с задержками: тест ждёт первый ответ
 			sdkClient := sdk.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL+"/v1"), option.WithMaxRetries(0))
 			client, err := New(&sdkClient)
 			if err != nil {

@@ -50,7 +50,6 @@ func DecodeRegistry(reader io.Reader) (Registry, error) {
 	return registry, nil
 }
 
-// declaredIDs walks the raw JSON to keep section keys in declaration order (maps lose it).
 func declaredIDs(data []byte, section string) ([]string, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()

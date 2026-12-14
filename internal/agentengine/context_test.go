@@ -1,9 +1,8 @@
-// Промпт вне истории, контекст модели отдельно от сырого лога, ремонт висящих
-// вызовов при возобновлении и замещение сохранённой паузы по индексу.
 package agentengine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -13,7 +12,180 @@ import (
 	"github.com/trash2bin/agentygo/store"
 )
 
-// swapHistoryStore подменяет сырую историю, прочитанную при возобновлении.
+// Каждый следующий запрос провайдера начинается с предыдущего контекста,
+// включая турн после возобновления из паузы.
+func TestProviderContextIsAppendOnlyAcrossTurnsAndResume(t *testing.T) {
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "t-1", `{"query":"laptop"}`)},
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("done")},
+	}}
+	service, _ := newParkedService(t, model)
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-append", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	readKind(t, session.Events, core.EventCompleted)
+
+	if len(model.Requests) < 3 {
+		t.Fatalf("provider requests = %d, want 3", len(model.Requests))
+	}
+	for i := 1; i < len(model.Requests); i++ {
+		previous, current := model.Requests[i-1].Messages, model.Requests[i].Messages
+		if len(current) < len(previous) {
+			t.Fatalf("request %d shrank: %d < %d messages", i, len(current), len(previous))
+		}
+		if !sameMessages(current[:len(previous)], previous) {
+			t.Fatalf("request %d rewrote the context sent by request %d", i, i-1)
+		}
+	}
+}
+
+// Системный промпт — отдельный вход запроса, а не сообщение истории: история
+// остаётся историей диалога, продолжение несёт промпт запроса.
+func TestSystemPromptStaysOutOfHistory(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("first")},
+		{Message: answerMessage("second")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-sys", Text: "one", SystemPrompt: "SYS"})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	collectUntilCompleted(t, first.Events)
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-sys", Text: "two", ConversationID: first.ConversationID, SystemPrompt: "SYS",
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	collectUntilCompleted(t, second.Events)
+
+	for i, request := range model.Requests {
+		if request.SystemPrompt != "SYS" {
+			t.Fatalf("request %d system prompt = %q, want %q", i, request.SystemPrompt, "SYS")
+		}
+		if system := countSystem(request.Messages); system != 0 {
+			t.Fatalf("request %d history carries %d system messages, want none: %+v", i, system, request.Messages)
+		}
+	}
+	history := historyOf(t, storage, second.ID)
+	if system := countSystem(history); system != 0 {
+		t.Fatalf("stored history carries %d system messages, want none: %+v", system, history)
+	}
+	if !historyHasText(history, "one") || !historyHasText(history, "two") {
+		t.Fatalf("stored history misses user messages: %+v", history)
+	}
+}
+
+// Промпт уходит отдельным входом запроса; пустой промпт не передаётся.
+func TestSystemPromptTravelsAsRequestInput(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("without")},
+		{Message: answerMessage("with")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	silent, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-plain", Text: "one"})
+	if err != nil {
+		t.Fatalf("start without prompt: %v", err)
+	}
+	collectUntilCompleted(t, silent.Events)
+	silentRequest := model.Requests[len(model.Requests)-1]
+	if silentRequest.SystemPrompt != "" {
+		t.Fatalf("request without a prompt carries %q", silentRequest.SystemPrompt)
+	}
+	if system := countSystem(silentRequest.Messages); system != 0 {
+		t.Fatalf("system messages without a prompt = %d, want none", system)
+	}
+
+	withPrompt, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-prompt", Text: "two", SystemPrompt: "PERSONA",
+	})
+	if err != nil {
+		t.Fatalf("start with prompt: %v", err)
+	}
+	collectUntilCompleted(t, withPrompt.Events)
+	request := model.Requests[len(model.Requests)-1]
+	if request.SystemPrompt != "PERSONA" {
+		t.Fatalf("request system prompt = %q, want %q", request.SystemPrompt, "PERSONA")
+	}
+	if len(request.Messages) == 0 || request.Messages[0].Role != core.RoleUser || request.Messages[0].Parts[0].Text != "two" {
+		t.Fatalf("history opens with %+v, want the user text without a system message", request.Messages)
+	}
+}
+
+// Смена промпта при продолжении диалога истории не касается: новый промпт идёт
+// входом запроса, записанные сообщения не меняются и не дублируются.
+func TestChangedSystemPromptReplacesRequestInput(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: answerMessage("first")},
+		{Message: answerMessage("second")},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 1})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-change", Text: "one", SystemPrompt: "FIRST",
+	})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	collectUntilCompleted(t, first.Events)
+	second, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-change", Text: "two", ConversationID: first.ConversationID, SystemPrompt: "SECOND",
+	})
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	collectUntilCompleted(t, second.Events)
+
+	request := model.Requests[len(model.Requests)-1]
+	if request.SystemPrompt != "SECOND" {
+		t.Fatalf("continued request system prompt = %q, want %q", request.SystemPrompt, "SECOND")
+	}
+	if system := countSystem(request.Messages); system != 0 {
+		t.Fatalf("continued history carries %d system messages, want none: %+v", system, request.Messages)
+	}
+	history := historyOf(t, storage, second.ID)
+	if countSystem(history) != 0 {
+		t.Fatalf("stored history carries system messages: %+v", history)
+	}
+	if len(history) != 4 {
+		t.Fatalf("history = %d messages, want the two turns of the dialogue: %+v", len(history), history)
+	}
+}
+
+func countSystem(messages []core.Message) int {
+	count := 0
+	for _, message := range messages {
+		if message.Role == core.RoleSystem {
+			count++
+		}
+	}
+	return count
+}
+
+func sameMessages(left, right []core.Message) bool {
+	leftJSON, leftErr := json.Marshal(left)
+	rightJSON, rightErr := json.Marshal(right)
+	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
+}
+
 type swapHistoryStore struct {
 	*store.Memory
 	history []core.Message
@@ -26,7 +198,6 @@ func (s *swapHistoryStore) LoadHistory(ctx context.Context, conversationID strin
 	return s.Memory.LoadHistory(ctx, conversationID)
 }
 
-// compressedStore отдаёт модели сокращённый контекст, а сырую историю — как есть.
 type compressedStore struct {
 	*store.Memory
 	context []core.Message
@@ -264,7 +435,6 @@ func TestFailedResumeAfterCaptureFinalizesSession(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	readKind(t, attached.Events, core.EventInteraction)
-	// пауза расходится с историей после привязки: ожидаемого вызова в логе больше нет
 	swap.history = []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}}}
 	if err := service.Reply(context.Background(), state.ID, core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply was rejected at admission instead of failing the session: %v", err)

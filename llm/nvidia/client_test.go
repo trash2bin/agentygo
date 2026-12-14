@@ -131,7 +131,6 @@ func TestMakeRequestMapsToolsHistoryAndFinalTurn(t *testing.T) {
 }
 
 // thinkingRegistry — реестр для wire-тестов разрешения thinking: объявленный
-// бюджет, объявленное усилие и модель без thinking вообще.
 const thinkingRegistry = `{
 	"models": {
 		"budget-model": {"id":"budget-model","provider":"nvidia","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"budget":{"low":2048,"medium":4096}}},"pricing":{}},
@@ -467,7 +466,6 @@ func TestAPIErrorCarriesTheStatedWait(t *testing.T) {
 	}
 }
 
-// statedWait ожидание, которое ошибка клиента назвала роутеру.
 func statedWait(err error) (time.Duration, bool) {
 	var reported interface{ ProviderWait() time.Duration }
 	if !errors.As(err, &reported) {

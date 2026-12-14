@@ -1,4 +1,3 @@
-// Приём сессий: ёмкость прогонов, ожидание слота по контексту запроса, типы отказов и метрики.
 package agentengine
 
 import (
@@ -15,7 +14,6 @@ import (
 	"github.com/trash2bin/agentygo/meter"
 )
 
-// занятость это число занятых слотов приёма
 func occupied(service *Engine) int { return len(service.admission) }
 
 func testMetrics(t *testing.T, service *Engine) *meter.Memory {
@@ -27,7 +25,6 @@ func testMetrics(t *testing.T, service *Engine) *meter.Memory {
 	return metrics
 }
 
-// parkOrBlockClient: турн с «occupying» блокируется до отмены, остальные турны просят ответ пользователя.
 type parkOrBlockClient struct {
 	once    sync.Once
 	started chan struct{}
@@ -322,7 +319,6 @@ func TestDoubleReplyKeepsSlotAccounting(t *testing.T) {
 	}
 }
 
-// syncBuffer лог-буфер: пишут горутины сервиса, читает тест.
 type syncBuffer struct {
 	mu sync.Mutex
 	b  strings.Builder

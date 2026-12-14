@@ -1,4 +1,3 @@
-// limits: rate limit провайдеров; слоты сериализации живут в цепочке middleware.
 package llm
 
 import (

@@ -7,8 +7,6 @@ import (
 	"github.com/trash2bin/agentygo/core"
 )
 
-// questionSpec сводит оба списка опросника к одному виду: nil choice означает
-// вопрос свободного текста.
 type questionSpec struct {
 	choice   *core.ChoiceQuestion
 	required bool
@@ -18,8 +16,6 @@ func validateReply(interaction *core.Interaction, reply core.Reply) error {
 	if interaction == nil {
 		return errors.New("session has no pending interaction")
 	}
-	// отказ и свободный текст закрывают вызов без ответов: проверять нечего,
-	// обязательные вопросы остаются без ответа по решению пользователя.
 	if reply.Declined || reply.Text != "" {
 		return nil
 	}
@@ -70,8 +66,6 @@ func validateReply(interaction *core.Interaction, reply core.Reply) error {
 }
 
 func checkChoiceAnswer(question core.ChoiceQuestion, answer core.Answer) error {
-	// фронт может прислать свой ответ словами вместо варианта или вместе с
-	// ним: выбор одного варианта остаётся выбором одного, текст не мешает
 	if len(answer.Values) == 0 && answer.Text == "" {
 		return fmt.Errorf("question %q requires a selection or a text answer", question.ID)
 	}

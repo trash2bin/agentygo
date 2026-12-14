@@ -406,7 +406,6 @@ func TestExecuteHonoursDeclaredArgumentLimit(t *testing.T) {
 func TestRejectedCallDoesNotSpendRateLimit(t *testing.T) {
 	registry := NewRegistry()
 	calls := registerLookup(t, registry, nil)
-	// burst=1 и почти нулевое пополнение: потраченный токен уже не вернётся
 	if err := registry.SetRateLimit("lookup", 0.000001, 1); err != nil {
 		t.Fatal(err)
 	}

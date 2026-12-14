@@ -1,5 +1,4 @@
-// Файловое хранилище стенда: один файл на диалог (метаданные, состояния сессий,
-// история), фиксация турна — атомарная замена файла. Один процесс, без блокировок.
+// Store файловое хранилище: один файл на диалог, запись атомарная замена файла.
 package filestore
 
 import (
@@ -20,14 +19,11 @@ import (
 )
 
 const (
-	dirPerm  = 0o755
-	filePerm = 0o644
-	// tempPattern временные файлы фиксации; rename делает их видимыми атомарно.
+	dirPerm     = 0o755
+	filePerm    = 0o644
 	tempPattern = ".commit-*.tmp"
 )
 
-// dialog — единица хранения: история принадлежит диалогу, состояния сессий живут
-// рядом с ним, чтобы фиксация трогала ровно один файл.
 type dialog struct {
 	Conversation core.Conversation            `json:"conversation"`
 	Sessions     map[string]core.SessionState `json:"sessions"`
@@ -35,9 +31,7 @@ type dialog struct {
 }
 
 type Config struct {
-	// Root каталог хранилища; создаётся при открытии.
-	Root string
-	// DefaultBudget применяется к пользователю без собственного плана.
+	Root          string
 	DefaultBudget core.Budget
 }
 
@@ -45,10 +39,9 @@ type Store struct {
 	root       string
 	defaultSet core.Budget
 	mu         sync.Mutex
-	// index адресует сессию к её диалогу: имена файлов — идентификаторы диалогов.
-	index    map[string]string
-	budgets  map[string]core.Budget
-	failNext atomic.Bool
+	index      map[string]string
+	budgets    map[string]core.Budget
+	failNext   atomic.Bool
 }
 
 var errInjected = errors.New("file store: commit failed on request")
@@ -76,8 +69,6 @@ func Open(cfg Config) (*Store, error) {
 	return storage, nil
 }
 
-// failNextCommit заставляет следующую фиксацию вернуть ошибку, не тронув диск:
-// так воспроизводятся «store упал между турнами» и «фиксация не применилась».
 func (s *Store) failNextCommit() {
 	s.failNext.Store(true)
 }
@@ -110,7 +101,6 @@ func (s *Store) CommitTurn(ctx context.Context, state core.SessionState, message
 	if current.Sessions == nil {
 		current.Sessions = make(map[string]core.SessionState)
 	}
-	// повтор или отставший снимок: не трогаем ни состояние, ни историю, ни файл
 	if stored, ok := current.Sessions[state.ID]; ok && state.CommitSeq <= stored.CommitSeq {
 		return nil
 	}
@@ -153,8 +143,7 @@ func (s *Store) LoadState(ctx context.Context, sessionID string) (core.SessionSt
 	return state, nil
 }
 
-// отдаёт самый свежий живой сессией диалога: стенду нужно к чему
-// прицепиться после рестарта, а номер сессии человек запоминать не обязан.
+// LatestSession отдаёт самую свежую живую сессию диалога.
 func (s *Store) LatestSession(ctx context.Context, conversationID string) (core.SessionState, error) {
 	if err := ctx.Err(); err != nil {
 		return core.SessionState{}, err
@@ -292,7 +281,7 @@ func (s *Store) ResolveBudget(ctx context.Context, userID string) (core.Budget, 
 	return s.defaultSet, nil
 }
 
-// SetBudget задаёт план пользователя и пишет его на диск: план переживает рестарт.
+// SetBudget задаёт план пользователя; план переживает рестарт.
 func (s *Store) SetBudget(userID string, budget core.Budget) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,8 +297,7 @@ func (s *Store) AppendUsage(ctx context.Context, record store.UsageRecord) error
 	return s.appendJSONL(ctx, "usage.jsonl", record)
 }
 
-// читает журнал попыток. Журнал только дописывается, поэтому
-// недописанная последняя строка после падения процесса не портит остальные записи.
+// LoadUsage читает дописываемый журнал попыток: недописанная последняя строка пропускается.
 func (s *Store) LoadUsage(ctx context.Context, sessionID string) ([]store.UsageRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -437,8 +425,6 @@ func trimExtension(name string) string {
 	return name[:len(name)-len(filepath.Ext(name))]
 }
 
-// writeFileAtomic пишет временный файл рядом, сбрасывает его на диск и подменяет
-// им целевой: читатель видит либо старую фиксацию целиком, либо новую.
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	temp, err := os.CreateTemp(dir, tempPattern)

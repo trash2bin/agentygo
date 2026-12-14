@@ -5,9 +5,7 @@ import (
 	"slices"
 )
 
-// ProviderChain строит цепочку пула в порядке объявления провайдеров: free —
-// бесплатные, затем платные; paid — только платные. Реестры, собранные в коде,
-// обходятся по имени провайдера.
+// ProviderChain строит цепочку пула в порядке объявления провайдеров.
 func (r Registry) ProviderChain(pool string) ([]string, error) {
 	if pool != "free" && pool != "paid" {
 		return nil, fmt.Errorf("provider pool %q is not free or paid", pool)

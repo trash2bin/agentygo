@@ -1,5 +1,3 @@
-// Ожидание короткого rate limit: когда все цели пропущены и роутить некуда,
-// вызов один раз ждёт токен в пределах объявленного у провайдера предела.
 package llm
 
 import (
@@ -51,7 +49,6 @@ func streamOnce(router *Router) error {
 
 func TestRouterWaitsForTokenWhenNothingElseToTry(t *testing.T) {
 	client := &counterClient{}
-	// один токен раз в 250 мс, предел ожидания покрывает окно
 	router := newWaitRouter(t, rateSpec("p1", 4, 1000), client)
 	if err := streamOnce(router); err != nil {
 		t.Fatalf("first call: %v", err)
@@ -71,7 +68,6 @@ func TestRouterWaitsForTokenWhenNothingElseToTry(t *testing.T) {
 
 func TestRouterDoesNotWaitBeyondProviderBound(t *testing.T) {
 	client := &counterClient{}
-	// токен раз в 5 с, а предел ожидания — 100 мс
 	router := newWaitRouter(t, rateSpec("p1", 0.2, 100), client)
 	if err := streamOnce(router); err != nil {
 		t.Fatalf("first call: %v", err)
@@ -150,7 +146,6 @@ func TestRateTokenWaitIsBounded(t *testing.T) {
 func TestChainWithoutTargetsReportsNoProviders(t *testing.T) {
 	registry := testRegistry()
 	registry.Providers["p1"] = rateSpec("p1", 4, 1000)
-	// модель без провайдера в клиентах не даёт ни одной цели плана
 	registry.Models["m9"] = ModelSpec{ID: "m9", Provider: "p9", Capabilities: Capabilities{Streaming: true}}
 	providerSpec := rateSpec("p9", 4, 0)
 	registry.Providers["p9"] = providerSpec

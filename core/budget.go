@@ -2,7 +2,7 @@ package core
 
 import "fmt"
 
-// BudgetResource идёт в причину завершения сессии, поэтому это часть контракта.
+// BudgetResource ресурс, по которому сессия исчерпала бюджет.
 type BudgetResource string
 
 const (
@@ -12,7 +12,7 @@ const (
 	ResourceDuration  BudgetResource = "duration"
 )
 
-// BudgetExhausted это контролируемое исчерпание ресурса: сессия финализируется с причиной, а не как сбой.
+// BudgetExhausted контролируемое исчерпание ресурса, а не сбой.
 type BudgetExhausted struct {
 	Resource BudgetResource
 }

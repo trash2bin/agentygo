@@ -1,4 +1,3 @@
-// Фейки, фикстуры и общие проверки тестов агента: один набор на весь пакет.
 package agentengine
 
 import (
@@ -18,57 +17,160 @@ import (
 	"github.com/trash2bin/agentygo/tools"
 )
 
-type fakeProvider struct {
-	executes     atomic.Int32
-	defs         []core.ToolDef
-	failDiscover int
-	mu           sync.Mutex
-	discovered   []string
-	// delay имитирует медленный внешний тул.
-	delay time.Duration
-}
-
-type testStore interface {
-	store.PlanResolver
-	store.SessionStore
-	store.SessionSink
-	store.UsageSink
-	store.ConversationStore
-}
-
-type failWaitingStore struct {
+type countingStore struct {
 	*store.Memory
+	mu       sync.Mutex
+	saved    []core.SessionState
+	failPlan atomic.Bool
+	failNext atomic.Bool
 }
 
-// cancelledContextStore хранит как настоящая СУБД: запись по отменённому контексту
-// отклоняется. На store.Memory регрессия «результаты пишутся контекстом отменённой
-// сессии» невидима, поэтому тесты отмены идут через эту обёртку.
-type cancelledContextStore struct {
-	*store.Memory
-}
-
-func (s *cancelledContextStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (s *countingStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
+	if s.failNext.Swap(false) {
+		return errors.New("save state failed")
 	}
+	s.mu.Lock()
+	s.saved = append(s.saved, state)
+	s.mu.Unlock()
 	return s.Memory.CommitTurn(ctx, state, messages)
 }
 
-// failingToolResultStore отклоняет запись результатов тулов: проверка запасного
-// пути — висящие вызовы закрываются как прерванные при следующем запуске диалога.
-type failingToolResultStore struct {
-	*store.Memory
+func (s *countingStore) ResolveBudget(ctx context.Context, userID string) (core.Budget, error) {
+	if s.failPlan.Load() {
+		return core.Budget{}, errors.New("plan resolver unavailable")
+	}
+	return s.Memory.ResolveBudget(ctx, userID)
 }
 
-func (s *failingToolResultStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
-	for _, message := range messages {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil {
-				return errors.New("append tool results failed")
-			}
-		}
+func (s *countingStore) savedStates() []core.SessionState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]core.SessionState(nil), s.saved...)
+}
+
+type gatedResultSink struct {
+	testStore
+	sessionID string
+	armed     atomic.Bool
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (sink *gatedResultSink) AppendSession(ctx context.Context, record store.SessionRecord) error {
+	if record.ID == sink.sessionID && sink.armed.Swap(false) {
+		close(sink.entered)
+		<-sink.release
 	}
-	return s.Memory.CommitTurn(ctx, state, messages)
+	return sink.testStore.AppendSession(ctx, record)
+}
+
+type blockingDiscoverProvider struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (p *blockingDiscoverProvider) Discover(ctx context.Context, _ []string) ([]core.ToolDef, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (p *blockingDiscoverProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"listings":[]}`), nil
+}
+
+func startSlot(service *Engine, conversationID string) (int, string) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return len(service.sessions), service.byConversation[conversationID]
+}
+
+func startTrace(t *testing.T, service *Engine, storage *countingStore) (int, int, int, int) {
+	t.Helper()
+	service.mu.Lock()
+	sessions, slots := len(service.sessions), len(service.byConversation)
+	service.mu.Unlock()
+	return len(storage.savedStates()), len(storage.SessionRecords()), sessions, slots
+}
+
+func startParked(t *testing.T, service *Engine, userID string) Session {
+	t.Helper()
+	parked, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: userID, Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, parked.Events, core.EventInteraction)
+	return parked
+}
+
+func startParkedState(t *testing.T, storage testStore, sessionID string) core.SessionState {
+	t.Helper()
+	state, err := storage.LoadState(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("load parked state: %v", err)
+	}
+	if state.Status != core.StatusWaiting || state.PendingInput == nil {
+		t.Fatalf("session is not parked: status=%q pending=%+v", state.Status, state.PendingInput)
+	}
+	return state
+}
+
+func assertParkedUntouched(t *testing.T, storage testStore, parked Session, before core.SessionState) {
+	t.Helper()
+	after := startParkedState(t, storage, parked.ID)
+	if after.UpdatedAtUnix != before.UpdatedAtUnix || after.ExpiresAtUnixMillis != before.ExpiresAtUnixMillis {
+		t.Fatalf("parked session was rewritten: before=%d/%d after=%d/%d", before.UpdatedAtUnix, before.ExpiresAtUnixMillis, after.UpdatedAtUnix, after.ExpiresAtUnixMillis)
+	}
+	if after.PendingInput.ID != before.PendingInput.ID {
+		t.Fatalf("parked pending input = %q, want %q", after.PendingInput.ID, before.PendingInput.ID)
+	}
+	select {
+	case event, ok := <-parked.Events:
+		t.Fatalf("parked stream got event %+v (open=%v) while the new session was not started", event, ok)
+	default:
+	}
+}
+
+type startFailureCase struct {
+	name       string
+	start      func(t *testing.T, model llm.Client) (*Engine, *countingStore)
+	wantReason string
+}
+
+func startFailureCases() []startFailureCase {
+	return []startFailureCase{
+		{
+			name: "plan resolver fails",
+			start: func(t *testing.T, model llm.Client) (*Engine, *countingStore) {
+				storage := &countingStore{Memory: testMemoryStore()}
+				storage.failPlan.Store(true)
+				service := newTestService(t, model, &fakeProvider{}, storage)
+				_ = service.RegisterFront("cli")
+				return service, storage
+			},
+			wantReason: "plan resolver unavailable",
+		},
+		{
+			name: "budget is incomplete",
+			start: func(t *testing.T, model llm.Client) (*Engine, *countingStore) {
+				storage := &countingStore{Memory: store.NewMemory(core.Budget{})}
+				service := newTestService(t, model, &fakeProvider{}, storage)
+				_ = service.RegisterFront("cli")
+				return service, storage
+			},
+			wantReason: "resolved budget is incomplete",
+		},
+		{
+			name: "tool discovery fails",
+			start: func(t *testing.T, model llm.Client) (*Engine, *countingStore) {
+				storage := &countingStore{Memory: testMemoryStore()}
+				service := newTestService(t, model, &fakeProvider{failDiscover: 1}, storage)
+				_ = service.RegisterFront("cli")
+				return service, storage
+			},
+			wantReason: "parser unavailable",
+		},
+	}
 }
 
 func collectUntilCompleted(t *testing.T, events <-chan core.Event) []core.Event {
@@ -94,17 +196,6 @@ func collectUntilCompleted(t *testing.T, events <-chan core.Event) []core.Event 
 	}
 }
 
-type blockingClient struct {
-	once    sync.Once
-	started chan struct{}
-}
-
-func (c *blockingClient) Stream(ctx context.Context, _ llm.Request, _ func(llm.StreamEvent) error) (llm.Response, error) {
-	c.once.Do(func() { close(c.started) })
-	<-ctx.Done()
-	return llm.Response{}, ctx.Err()
-}
-
 func newTestService(t *testing.T, model llm.Client, provider *fakeProvider, storage testStore) *Engine {
 	t.Helper()
 	return newTestServiceLoop(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
@@ -128,7 +219,6 @@ func newServiceWithGuard(t *testing.T, model llm.Client, provider tools.ToolProv
 	})
 }
 
-// newServiceWithOptions тот же движок, но с настройками сборки сервиса.
 func newServiceWithOptions(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore, options Options) *Engine {
 	t.Helper()
 	return newEngine(t, Deps{
@@ -137,7 +227,6 @@ func newServiceWithOptions(t *testing.T, model llm.Client, provider tools.ToolPr
 	})
 }
 
-// staticProvider фабрика для тестов: одна и та же реализация обслуживает любую сессию.
 func staticProvider(provider tools.ToolProvider) func(core.SessionRef) tools.ToolProvider {
 	return func(core.SessionRef) tools.ToolProvider { return provider }
 }
@@ -170,15 +259,6 @@ func assertToolCallsHaveResults(t *testing.T, history []core.Message) {
 	}
 }
 
-type failReplyResultAppendStore struct {
-	*store.Memory
-}
-
-type failNextSaveStore struct {
-	*store.Memory
-	failNext atomic.Bool
-}
-
 func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage testStore, status core.SessionStatus) {
 	t.Helper()
 	runtime.mu.Lock()
@@ -194,19 +274,6 @@ func assertTerminalNotWaiting(t *testing.T, runtime *runtimeSession, storage tes
 	if stored.Status != status || stored.PendingInput != nil {
 		t.Fatalf("stored state = %+v", stored)
 	}
-}
-
-type scriptedErrClient struct {
-	err     error
-	started chan struct{}
-	proceed chan struct{}
-	once    sync.Once
-}
-
-func (c *scriptedErrClient) Stream(context.Context, llm.Request, func(llm.StreamEvent) error) (llm.Response, error) {
-	c.once.Do(func() { close(c.started) })
-	<-c.proceed
-	return llm.Response{}, c.err
 }
 
 func readTerminal(t *testing.T, events <-chan core.Event) core.Event {
@@ -248,65 +315,6 @@ func readKind(t *testing.T, events <-chan core.Event, kind core.EventKind) core.
 	}
 }
 
-func (p *fakeProvider) Discover(_ context.Context, sources []string) ([]core.ToolDef, error) {
-	p.mu.Lock()
-	p.discovered = append([]string(nil), sources...)
-	p.mu.Unlock()
-	if p.failDiscover > 0 {
-		p.failDiscover--
-		return nil, errors.New("parser unavailable")
-	}
-	if p.defs != nil {
-		return p.defs, nil
-	}
-	return []core.ToolDef{{
-		Name:          "search_market",
-		Description:   "Search",
-		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
-		TimeoutMillis: 30_000,
-	}}, nil
-}
-
-func (p *fakeProvider) Execute(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
-	p.executes.Add(1)
-	if p.delay > 0 {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(p.delay):
-		}
-	}
-	return json.RawMessage(`{"listings":[{"price":42}]}`), nil
-}
-
-func (s *failWaitingStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
-	if state.Status == core.StatusWaiting {
-		return errors.New("save waiting state failed")
-	}
-	return s.Memory.CommitTurn(ctx, state, messages)
-}
-
-func (s *failReplyResultAppendStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
-	for _, message := range messages {
-		for _, part := range message.Parts {
-			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
-				return errors.New("append reply result failed")
-			}
-		}
-	}
-	return s.Memory.CommitTurn(ctx, state, messages)
-}
-
-func (s *failNextSaveStore) CommitTurn(ctx context.Context, state core.SessionState, messages []core.Message) error {
-	if s.failNext.Swap(false) {
-		return errors.New("save state failed")
-	}
-	return s.Memory.CommitTurn(ctx, state, messages)
-}
-
-// commitState раскладывает фикстуру той же дверью, что и агент: состояние и
-// сообщения одной фиксацией. Как и агент, фикстура приносит номер больше
-// сохранённого — иначе store отклонил бы её как повтор.
 func commitState(t *testing.T, storage store.SessionStore, state core.SessionState, messages []core.Message) {
 	t.Helper()
 	stored, err := storage.LoadState(context.Background(), state.ID)
@@ -321,7 +329,6 @@ func commitState(t *testing.T, storage store.SessionStore, state core.SessionSta
 	}
 }
 
-// noAskEngine поднимает движок, собранный без control-тула ask_user.
 func noAskEngine(t *testing.T, model llm.Client, provider tools.ToolProvider, storage testStore) *Engine {
 	t.Helper()
 	return newEngine(t, Deps{
@@ -365,29 +372,12 @@ func toolResultFor(history []core.Message, callID string) *core.ToolResult {
 
 const questionArgs = `{"free_text":[{"id":"category","title":"Which category?","required":true}]}`
 
-type testToolProvider struct{}
-
-func (testToolProvider) Discover(context.Context, []string) ([]core.ToolDef, error) {
-	return []core.ToolDef{{
-		Name:          "search_market",
-		Description:   "Search",
-		InputSchema:   json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
-		TimeoutMillis: 30_000,
-	}}, nil
-}
-
-func (testToolProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"listings":[]}`), nil
-}
-
 func newParkedService(t *testing.T, model llm.Client) (*Engine, *store.Memory) {
 	t.Helper()
 	storage := testMemoryStore()
 	return newStoreService(t, storage, model), storage
 }
 
-// newStoreService поднимает ещё один процесс над тем же store: канала событий
-// и памяти о сессии у него нет.
 func newStoreService(t *testing.T, storage testStore, model llm.Client) *Engine {
 	t.Helper()
 	guard := passGuard{}
@@ -476,24 +466,6 @@ func textChunks(count int) []llm.StreamEvent {
 		chunks = append(chunks, llm.StreamEvent{Kind: core.EventText, Text: "chunk"})
 	}
 	return chunks
-}
-
-// logSink потокобезопасный приёмник логов: finalize пишет из горутины loop.
-type logSink struct {
-	mu  sync.Mutex
-	out strings.Builder
-}
-
-func (l *logSink) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.out.Write(p)
-}
-
-func (l *logSink) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.out.String()
 }
 
 func drainKinds(t *testing.T, events <-chan core.Event) []core.EventKind {
@@ -590,8 +562,6 @@ func historyText(history []core.Message) string {
 	return text.String()
 }
 
-// storedParkedState полное состояние паузы: ровно один висящий вызов,
-// он же ожидаемый ввод, и один отработанный турн. История живёт отдельно.
 func storedParkedState() core.SessionState {
 	return core.SessionState{
 		ID: "s1", UserID: "u1", ConversationID: "c1", Status: core.StatusWaiting,
@@ -602,8 +572,6 @@ func storedParkedState() core.SessionState {
 	}
 }
 
-// storedParkedHistory история диалога той же паузы: запрос пользователя и
-// висящий вызов опроса.
 func storedParkedHistory() []core.Message {
 	return []core.Message{
 		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}},
@@ -611,7 +579,6 @@ func storedParkedHistory() []core.Message {
 	}
 }
 
-// historyOf читает историю диалога сессии из store.
 func historyOf(t *testing.T, storage testStore, sessionID string) []core.Message {
 	t.Helper()
 	state, err := storage.LoadState(context.Background(), sessionID)

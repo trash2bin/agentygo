@@ -70,10 +70,25 @@ fmt_step() {
 	fmt_by "$(tool gofumpt "$GOFUMPT")"
 }
 
+# size_step держит правило «файл не длиннее 1000 строк»: без него единичный файл
+# разрастался незаметно для гейта.
+size_step() {
+	local long
+	long=$(go_files | xargs -0 wc -l | awk '$2 != "total" && $1 > 1000 {print $2 ": " $1 " строк"}')
+	if [ -n "$long" ]; then
+		printf '%s
+' "$long"
+		return 1
+	fi
+}
+
 lint_step() {
 	step mod
 	go mod tidy -diff
 	go mod verify
+
+	step 'размер файлов'
+	size_step
 
 	step vet
 	go vet ./...

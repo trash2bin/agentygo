@@ -1,4 +1,3 @@
-// выполнение одного вызова провайдера: цепочка middleware, стрим, классификация сбоя в cooldown или отмену.
 package llm
 
 import (
@@ -10,24 +9,14 @@ import (
 	"github.com/trash2bin/agentygo/meter"
 )
 
-// defaultRetryBackoff пауза перед первым повтором, если провайдер её не объявил:
-// миллисекунды слишком коротки — провайдер отвечает той же ошибкой в том же окне
-// и попытки тратятся впустую.
 const defaultRetryBackoff = time.Second
 
-// defaultRetryBackoffLimit потолок паузы, если провайдер его не объявил: с числом
-// попыток из конфига суммарное ожидание одной цели остаётся в секундах.
 const defaultRetryBackoffLimit = 8 * time.Second
 
-// запас к расчётному ожиданию токена: округление вниз на границе
-// окна лимита возвращает пропуск, из-за которого турн и теряется.
 const rateTokenMargin = 10 * time.Millisecond
 
-// сырой результат вызова провайдера до учёта usage.
 type attemptOutcome struct {
-	response Response
-	// canceledErr — сбой на стороне вызывающего (ctx отменён или emit вернул
-	// ошибку): не ошибка провайдера, usage не записывается, cooldown не ставится.
+	response    Response
 	canceledErr error
 	callErr     error
 	firstEvent  time.Time
@@ -37,7 +26,6 @@ type attemptOutcome struct {
 	verdict     verdict
 }
 
-// attemptClass — исход одной попытки.
 type attemptClass uint8
 
 const (
@@ -46,14 +34,10 @@ const (
 	classSkipBusy
 	classSkipRateLimit
 	classCanceled
-	// classPatterned ошибка распознана паттерном конфига: цель закрывается
-	// локдауном, повторов нет.
 	classPatterned
-	// classFailed обычная ошибка: попытка повторяется в пределах цели.
 	classFailed
 )
 
-// attemptAction — что цепочка делает с целью после такого исхода.
 type attemptAction uint8
 
 const (
@@ -64,16 +48,12 @@ const (
 	actionNextTarget
 )
 
-// attemptPolicy строка таблицы политики: что делать с целью и каким событием
-// отметить пропуск (пусто — не пропуск).
 type attemptPolicy struct {
 	action    attemptAction
 	skipEvent string
 	skipErr   error
 }
 
-// attemptPolicies таблица «исход попытки → действие и событие пропуска»: номер
-// записи совпадает с константой класса.
 var attemptPolicies = [...]attemptPolicy{
 	classOK:            {action: actionSuccess},
 	classSkipCooldown:  {action: actionSkip, skipEvent: eventSkipCooldown, skipErr: errSkipProvider},
@@ -91,21 +71,16 @@ func policyFor(class attemptClass) attemptPolicy {
 	return attemptPolicies[class]
 }
 
-// verdict — разобранный исход попытки: класс и параметры локдауна.
 type verdict struct {
 	class   attemptClass
 	wait    time.Duration
 	pattern string
 }
 
-// attemptMeta: метаданные одной попытки, которые цепочка пишет через context;
-// заводятся и читаются только в callProvider, умирают вместе с попыткой.
 type attemptMeta struct {
 	waitStarted time.Time
 	started     time.Time
-	// release — релиз слота, захваченного withSlot: нормальный путь отдаёт
-	// его callProvider после классификации, паника — сам слот-кадр.
-	release func()
+	release     func()
 }
 
 type attemptMetaKey struct{}
@@ -119,15 +94,12 @@ func attemptMetaFrom(ctx context.Context) *attemptMeta {
 	return meta
 }
 
-// stampWaitStarted пишет начало ожидания гейта; побеждает первый гейт цепочки,
-// чтобы в WaitTimeMillis попало ожидание всех гейтов.
 func stampWaitStarted(ctx context.Context, at time.Time) {
 	if meta := attemptMetaFrom(ctx); meta != nil && meta.waitStarted.IsZero() {
 		meta.waitStarted = at
 	}
 }
 
-// stampStarted пишет начало вызова адаптера (после гейтов — как раньше).
 func stampStarted(ctx context.Context, at time.Time) {
 	if meta := attemptMetaFrom(ctx); meta != nil {
 		meta.started = at
@@ -140,14 +112,10 @@ func setSlotRelease(ctx context.Context, release func()) {
 	}
 }
 
-// callerPanic: паника emit'а вызывающего, не адаптера — наружу выходит
-// исходное значение, а не ошибка попытки.
 type callerPanic struct {
 	value any
 }
 
-// sendOnce — конверт одной попытки: копия запроса под цель, мета, тайминг,
-// паника emit'а как маркер вызывающего, вызов клиента и сырой исход.
 func (r *Router) sendOnce(
 	ctx context.Context,
 	target planTarget,
@@ -203,8 +171,6 @@ func (r *Router) sendOnce(
 	return out
 }
 
-// classify — чистая функция: класс исхода попытки и параметры локдауна по
-// готовым правилам провайдера. Состояние роутера не читает и не пишет.
 func classify(out attemptOutcome, rules []patternRule, now time.Time) verdict {
 	if class, ok := skipClass(out.callErr); ok {
 		return verdict{class: class}
@@ -236,8 +202,6 @@ func classify(out attemptOutcome, rules []patternRule, now time.Time) verdict {
 	return verdict{class: classFailed}
 }
 
-// callProvider выполняет одну попытку и классифицирует её исход; сработавший
-// паттерн конфига ставит локдаун по объявленному в нём сроку.
 func (r *Router) callProvider(
 	ctx context.Context,
 	target planTarget,
@@ -261,8 +225,6 @@ func (r *Router) callProvider(
 	return out
 }
 
-// guardEmit помечает панику emit'а вызывающего, чтобы withRecover не принял
-// её за сбой адаптера; маркер ставится только вокруг самого вызова callback'а.
 func guardEmit(emit func(StreamEvent) error, event StreamEvent) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -272,9 +234,6 @@ func guardEmit(emit func(StreamEvent) error, event StreamEvent) (err error) {
 	return emit(event)
 }
 
-// attemptRequest переводит запрос в вид цели: модель провайдера, без
-// фолбэков и пула, с разрешённым по capabilities thinking-параметром;
-// неподдерживаемый уровень отбрасывается с метрикой.
 func (r *Router) attemptRequest(target planTarget, request Request) Request {
 	attemptRequest := request
 	attemptRequest.Model = target.model.ID

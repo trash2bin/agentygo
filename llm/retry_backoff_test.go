@@ -1,5 +1,3 @@
-// Паузы между повторами: объявляются в реестре провайдера, по умолчанию —
-// секунды с удвоением до потолка.
 package llm
 
 import (
@@ -47,7 +45,6 @@ func TestRouterWaitsBetweenRetries(t *testing.T) {
 	registry := testRegistry()
 	spec := rateSpec("p1", 0, 0)
 	spec.Retries = 2
-	// пауза объявлена в спеке так же, как её объявил бы конфиг
 	spec.RetryBackoffMillis = 100
 	spec.RetryBackoffLimitMillis = 100
 	registry.Providers["p1"] = spec

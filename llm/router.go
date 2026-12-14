@@ -1,4 +1,3 @@
-// Router — реализация Client: план (модель × провайдер), попытки с лимитами и cooldown, учёт usage.
 package llm
 
 import (
@@ -17,7 +16,6 @@ import (
 	"github.com/trash2bin/agentygo/store"
 )
 
-// причины переключения цели: попадают в лог LLM target switch.
 const (
 	cooldownReason          = "cooldown"
 	attemptsExhaustedReason = "attempts_exhausted"
@@ -25,9 +23,7 @@ const (
 
 var (
 	ErrNoProvidersAvailable = errors.New("no providers available")
-	// ErrRateLimited все цели пропущены гейтом лимита: маршрут цел, вызов
-	// повторяем после паузы, и фронту это разные действия.
-	ErrRateLimited = errors.New("providers are rate limited")
+	ErrRateLimited          = errors.New("providers are rate limited")
 )
 
 type Router struct {
@@ -36,19 +32,13 @@ type Router struct {
 	usage    store.UsageSink
 	meter    meter.Meter
 	logger   *slog.Logger
-	// waits: лимитеры скорости провайдеров — общие экземпляры, захваченные
-	// замыканием withRateLimit.
-	waits map[string]*rate.Limiter
+	waits    map[string]*rate.Limiter
 
 	mu        sync.RWMutex
 	cooldowns map[cooldownID]cooldownState
-	// affinity: последняя успешная цель (провайдер×модель) каждого диалога;
-	// запись обновляется только на успехе, состояние в памяти процесса.
-	affinity *affinityMap
-	// cacheTTL: объявленный в реестре срок жизни prefix cache модели — предел
-	// межрепличного прилипания; у модели без объявления его нет.
-	cacheTTL map[string]time.Duration
-	now      func() time.Time
+	affinity  *affinityMap
+	cacheTTL  map[string]time.Duration
+	now       func() time.Time
 }
 
 func NewRouter(
@@ -61,7 +51,6 @@ func NewRouter(
 	return newRouter(registry, clients, usage, metrics, logger, time.Now)
 }
 
-// newRouter единственный конструктор: время задаётся здесь и дальше не меняется.
 func newRouter(
 	registry Registry,
 	clients map[string]Client,
@@ -106,8 +95,6 @@ func newRouter(
 	return r, nil
 }
 
-// chainClients заменяет записи clients на цепочки middleware; вызывается после
-// создания Router, чтобы замыкания захватили его состояние (recheck, лимитеры).
 func (r *Router) chainClients() {
 	chained := make(map[string]Client, len(r.clients))
 	for name, raw := range r.clients {
@@ -116,26 +103,19 @@ func (r *Router) chainClients() {
 	r.clients = chained
 }
 
-// cycle — накопленное состояние одного вызова через цепочку целей.
 type cycle struct {
-	failures []error
-	total    core.Usage
-	attempts int
-	// rateLimited цели, пропущенные гейтом лимита: только по ним считается
-	// ожидание, когда роутить больше некуда.
+	failures    []error
+	total       core.Usage
+	attempts    int
 	rateLimited []planTarget
 }
 
-// chainResult — итог одного прохода по цепочке: ответ, терминальная ошибка
-// (выход из цепочки) или исчерпание без ответа.
 type chainResult struct {
 	response Response
 	terminal error
 	ok       bool
 }
 
-// targetResult — итог работы с одной целью: успех, терминальная ошибка
-// (выход из цепочки) или уход по причине reason с продолжением дальше.
 type targetResult struct {
 	response Response
 	ok       bool
@@ -159,8 +139,6 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 	if !r.awaitRateToken(ctx, request, cyc) {
 		return r.exhaust(ctx, request, cyc)
 	}
-	// повтор считается с чистого листа: попытка после паузы — обычная, а не
-	// продолжение пропусков
 	retry := cycle{}
 	res = r.runChain(ctx, request, targets, emit, &retry)
 	if res.ok || res.terminal != nil {
@@ -169,7 +147,6 @@ func (r *Router) Stream(ctx context.Context, request Request, emit func(StreamEv
 	return r.exhaust(ctx, request, retry)
 }
 
-// runChain один проход по цепочке целей.
 func (r *Router) runChain(
 	ctx context.Context, request Request, targets []planTarget, emit func(StreamEvent) error, cyc *cycle,
 ) chainResult {
@@ -194,7 +171,6 @@ func (r *Router) runChain(
 	return chainResult{}
 }
 
-// retryDelay пауза перед повтором попытки: удвоение от базы цели до её потолка.
 func retryDelay(spec ProviderSpec, attempt int) time.Duration {
 	base, limit := spec.RetryBackoff(), spec.RetryBackoffLimit()
 	delay := base
@@ -204,16 +180,10 @@ func retryDelay(spec ProviderSpec, attempt int) time.Duration {
 	return min(delay, limit)
 }
 
-// retryPause пауза перед повтором: объявленная конфигом база с удвоением, но
-// не короче срока, который провайдер назвал в ответе, — раньше него повтор
-// бессмыслен.
 func retryPause(spec ProviderSpec, attempt int, stated time.Duration) time.Duration {
 	return max(retryDelay(spec, attempt), stated)
 }
 
-// awaitRateToken ждёт ближайший токен гейта, когда все цели пропущены лимитом
-// и ни одна не попробована: роутить некуда, и пропуск равнозначен потере турна.
-// Ожидание одно на вызов и только в пределах объявленного у провайдера предела.
 func (r *Router) awaitRateToken(ctx context.Context, request Request, cyc cycle) bool {
 	if cyc.attempts > 0 || len(cyc.rateLimited) == 0 {
 		return false
@@ -229,8 +199,6 @@ func (r *Router) awaitRateToken(ctx context.Context, request Request, cyc cycle)
 	return pause(ctx, wait) == nil
 }
 
-// nearestToken сколько ждать до ближайшего токена среди пропущенных целей;
-// false — ни одна цель не объявила предел, покрывающий ожидание.
 func (r *Router) nearestToken(targets []planTarget) (time.Duration, bool) {
 	best, found := time.Duration(0), false
 	for _, target := range targets {
@@ -250,9 +218,6 @@ func (r *Router) nearestToken(targets []planTarget) (time.Duration, bool) {
 	return best, found
 }
 
-// tokenWait остаток до следующего токена без списания: резервация заняла бы
-// токен, который гейт потом снова попытается взять через Allow. Запас сверх
-// расчёта нужен, чтобы округление вниз не дало промах на границе окна.
 func tokenWait(limiter *rate.Limiter) time.Duration {
 	tokens := limiter.Tokens()
 	if tokens >= 1 {
@@ -266,8 +231,6 @@ func tokenWait(limiter *rate.Limiter) time.Duration {
 	return time.Duration(missing) + rateTokenMargin
 }
 
-// tryTarget обслуживает одну цель: пропуск при активном локдауне или цикл
-// ретраев. Накопленное (usage, failures, попытки) пишется в cyc.
 func (r *Router) tryTarget(ctx context.Context, request Request, target planTarget, emit func(StreamEvent) error, cyc *cycle) targetResult {
 	if r.isCoolingDown(target.spec, target.model.ID) {
 		detail := fmt.Errorf("provider %q model %q is in cooldown", target.provider, target.model.ID)
@@ -317,8 +280,6 @@ func (r *Router) tryTarget(ctx context.Context, request Request, target planTarg
 	return targetResult{reason: attemptsExhaustedReason}
 }
 
-// skipped отмечает пропуск цели: событие, накопленная ошибка (detail) и, для
-// пропуска гейтом лимита, кандидат на ожидание токена.
 func (r *Router) skipped(
 	request Request, target planTarget, cyc *cycle, policy attemptPolicy, detail error,
 ) targetResult {
@@ -330,7 +291,6 @@ func (r *Router) skipped(
 	return targetResult{reason: policy.skipEvent}
 }
 
-// exhaust завершает цепочку: отмена, лог исчерпания и финальная ошибка.
 func (r *Router) exhaust(ctx context.Context, request Request, cyc cycle) (Response, error) {
 	if err := ctx.Err(); err != nil {
 		return Response{Usage: cyc.total}, err

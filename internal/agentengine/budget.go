@@ -8,17 +8,13 @@ import (
 	"github.com/trash2bin/agentygo/core"
 )
 
-// sessionBudget ведёт расход сессии: списание и проверка ресурсов в одной точке, loop читает только вердикт.
-// Счётчики меняет только горутина loop, активное время считается под session.mu.
 type sessionBudget struct {
-	limit        core.Budget
-	turns        int
-	toolCalls    int
-	usage        core.Usage
-	activeMillis int64
-	activeSince  time.Time
-	// toolCallsDenied: ресурс исчерпан в момент отказа, а не при равенстве счётчика лимиту:
-	// израсходованная норма не мешает модели ответить, отказанный вызов терминален.
+	limit           core.Budget
+	turns           int
+	toolCalls       int
+	usage           core.Usage
+	activeMillis    int64
+	activeSince     time.Time
 	toolCallsDenied bool
 }
 
@@ -33,7 +29,6 @@ func newSessionBudget(limit core.Budget) sessionBudget {
 	return sessionBudget{limit: limit}
 }
 
-// budgetFromState продолжает расход из сохранённого состояния, а не начинает его заново.
 func budgetFromState(state core.SessionState) sessionBudget {
 	return sessionBudget{
 		limit:        state.Budget,
@@ -53,7 +48,6 @@ func (b *sessionBudget) startTurn() int {
 	return b.turns
 }
 
-// chargeToolCall: неположительный MaxToolCalls означает «без лимита».
 func (b *sessionBudget) chargeToolCall() error {
 	if b.limit.MaxToolCalls > 0 && b.toolCalls+1 > b.limit.MaxToolCalls {
 		b.toolCallsDenied = true
@@ -74,7 +68,6 @@ func (b *sessionBudget) addUsage(usage core.Usage) {
 	b.usage.ResponseTimeMillis += usage.ResponseTimeMillis
 }
 
-// exhausted проверяется в начале каждого турна; неположительные лимиты стоимости и вызовов означают «без лимита».
 func (b *sessionBudget) exhausted() error {
 	if b.toolCallsDenied {
 		return &BudgetExhausted{Resource: ResourceToolCalls}
@@ -85,7 +78,6 @@ func (b *sessionBudget) exhausted() error {
 	return b.durationExhausted()
 }
 
-// durationExhausted нужна сторожу: он проверяет только время, без стоимости.
 func (b *sessionBudget) durationExhausted() error {
 	if limit := b.durationLimit(); limit > 0 && b.activeTime() >= limit {
 		return &BudgetExhausted{Resource: ResourceDuration}
@@ -97,7 +89,6 @@ func (b *sessionBudget) durationLimit() time.Duration {
 	return time.Duration(b.limit.MaxDurationMillis) * time.Millisecond
 }
 
-// startActive/stopActive вызываются только под session.mu.
 func (b *sessionBudget) startActive() {
 	if b.activeSince.IsZero() {
 		b.activeSince = time.Now()
@@ -119,15 +110,12 @@ func (b *sessionBudget) activeTime() time.Duration {
 	return total
 }
 
-// durationExhausted читает бюджет под session.mu, сторож работает в своей горутине.
 func (session *runtimeSession) durationExhausted() error {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	return session.budget.durationExhausted()
 }
 
-// budgetGuard отменяет сессию по активному времени, не дожидаясь границы турна.
-// Работает только пока loop активен, парковка его снимает.
 type budgetGuard struct {
 	stop chan struct{}
 	once sync.Once
@@ -176,8 +164,6 @@ func (s *Engine) watchBudget(session *runtimeSession, guard *budgetGuard, limit 
 			return
 		case <-ticker.C:
 			if err := session.durationExhausted(); err != nil {
-				// парковка снимает сторож под session.mu: снятый сторож не отменяет контекст,
-				// иначе пауза публикуется с отменённым контекстом
 				if !session.guardHeld(guard) {
 					return
 				}

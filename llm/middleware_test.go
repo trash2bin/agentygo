@@ -1,5 +1,3 @@
-// Цепочка клиента провайдера: слот сериализации, гейт rate-limit, таймаут
-// и повторная проверка локдауна внутри цепочки.
 package llm
 
 import (
@@ -95,7 +93,6 @@ func TestRouterRechecksCooldownAfterGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	router.setCooldown(cooldownID{provider: "p1"}, time.Now().Add(time.Hour), "", 0)
-	// прямой вызов цепочки минует внешние проверки cooldown в Stream
 	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, errSkipProvider) {
 		t.Fatalf("chain error = %v, want errSkipProvider", err)
@@ -191,7 +188,6 @@ func TestRouterRateLimitSkipsWithoutWaiting(t *testing.T) {
 	if err == nil {
 		t.Fatal("call against an exhausted rate limit must not be served")
 	}
-	// burst=1 при 4 rps: исчерпанный лимит — мгновенный пропуск, не ожидание окна
 	if elapsed >= 100*time.Millisecond {
 		t.Fatalf("rate-limit skip took %v, want an immediate switch", elapsed)
 	}
@@ -219,7 +215,6 @@ func TestRouterRechecksCooldownAfterRateLimitWithoutSerialization(t *testing.T) 
 		t.Fatal(err)
 	}
 	router.setCooldown(cooldownID{provider: "p1"}, time.Now().Add(time.Hour), "", 0)
-	// прямой вызов цепочки минует внешние проверки cooldown в Stream
 	_, err = router.clients["p1"].Stream(context.Background(), Request{Model: "m1", Pool: "paid"}, func(StreamEvent) error { return nil })
 	if !errors.Is(err, errSkipProvider) {
 		t.Fatalf("chain error = %v, want errSkipProvider", err)
@@ -253,7 +248,6 @@ func TestBusySkipDoesNotBurnRateLimitToken(t *testing.T) {
 	}
 	emit := func(StreamEvent) error { return nil }
 
-	// A: занимает слот и сжигает первый токен.
 	hold := make(chan error, 1)
 	go func() {
 		_, err := router.Stream(context.Background(), Request{SessionID: "a", Model: "m1", Pool: "paid"}, emit)
@@ -261,10 +255,8 @@ func TestBusySkipDoesNotBurnRateLimitToken(t *testing.T) {
 	}()
 	<-serialized.entered
 
-	// ждём пополнения бакета (один токен раз в 2 c)
 	time.Sleep(2100 * time.Millisecond)
 
-	// B: слот занят -> пропуск; токен должен был остаться нетронутым.
 	_, errB := router.Stream(context.Background(), Request{SessionID: "b", Model: "m1", Pool: "paid"}, emit)
 	if errB == nil {
 		t.Fatal("B must be skipped while the slot is busy")
@@ -276,7 +268,6 @@ func TestBusySkipDoesNotBurnRateLimitToken(t *testing.T) {
 		t.Fatalf("skip_rate_limit = %v after busy skip, want 0: the token must stay untouched", got)
 	}
 
-	// слот свободен, бакет полон (токен не сожжён пропуском B) -> C обязан пройти на p1
 	serialized.release <- struct{}{}
 	if err := <-hold; err != nil {
 		t.Fatalf("A failed: %v", err)
@@ -341,7 +332,6 @@ func TestRouterHundredConcurrentCallsNobodyWaits(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("batch of %d calls took %v, want an immediate switch", concurrent, elapsed)
 	}
-	// слот всё ещё занят: если бы вызовы ждали очередь, партия не завершилась бы
 	if got := serialized.calls.Load(); got != 1 {
 		t.Fatalf("serialized provider calls = %d, want only the holder", got)
 	}

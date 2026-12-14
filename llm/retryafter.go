@@ -1,5 +1,3 @@
-// машиночитаемое ожидание провайдера: разбор ответа и передача по
-// цепочке через ошибку попытки. Ожидание перекрывает объявленное в конфиге.
 package llm
 
 import (
@@ -11,8 +9,6 @@ import (
 	"time"
 )
 
-// providerWaitError ошибка адаптера с названным провайдером ожиданием; текст и
-// цепочка разворачивания исходной ошибки сохраняются.
 type providerWaitError struct {
 	err  error
 	wait time.Duration
@@ -24,9 +20,7 @@ func (e providerWaitError) Unwrap() error { return e.err }
 
 func (e providerWaitError) ProviderWait() time.Duration { return e.wait }
 
-// WithProviderWait разбирает ожидание из ответа провайдера и прикладывает его к
-// ошибке адаптера: заголовок Retry-After важнее поля retry_after в теле.
-// Нечего разбирать — ошибка возвращается как есть.
+// WithProviderWait прикладывает ожидание из Retry-After или retry_after к ошибке адаптера.
 func WithProviderWait(err error, header string, body []byte) error {
 	if err == nil {
 		return nil
@@ -41,7 +35,6 @@ func WithProviderWait(err error, header string, body []byte) error {
 	return providerWaitError{err: err, wait: wait}
 }
 
-// providerWait достаёт названное провайдером ожидание из ошибки попытки.
 func providerWait(err error) (time.Duration, bool) {
 	var reported interface{ ProviderWait() time.Duration }
 	if !errors.As(err, &reported) {
@@ -54,8 +47,6 @@ func providerWait(err error) (time.Duration, bool) {
 	return wait, true
 }
 
-// parseRetryAfter разбирает заголовок Retry-After: число секунд или HTTP-дата.
-// Ноль, прошедшая дата и мусор — ожидания нет.
 func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -73,8 +64,6 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	return wait, wait > 0
 }
 
-// parseRetryAfterBody разбирает retry_after из тела ошибки: число секунд или
-// строка с единицами, на верхнем уровне или внутри error.
 func parseRetryAfterBody(body []byte) (time.Duration, bool) {
 	if len(body) == 0 {
 		return 0, false

@@ -1,5 +1,3 @@
-// Фейки и общие хелперы тестов пакета llm: клиенты провайдеров, приёмник логов,
-// сумма usage и тестовый реестр моделей.
 package llm
 
 import (
@@ -119,7 +117,6 @@ func (c *countingClient) callCount() int {
 	return c.calls
 }
 
-// usageTotal — сумма тех же полей записей попыток: с ней обязан сходиться usage вызова.
 func usageTotal(records []store.UsageRecord) core.Usage {
 	var total core.Usage
 	for _, record := range records {
@@ -135,7 +132,6 @@ func testRegistry() Registry {
 			"m2": {ID: "m2", Provider: "p2", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{
-			// пауза повтора в миллисекунду: тесты проверяют её наличие, а не длительность
 			"p1": {
 				Name: "p1", Pool: "paid", Retries: 2, TimeoutMillis: 1000,
 				RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,

@@ -73,8 +73,6 @@ func ToolArgsInvalidJson(snippet string) string {
 	return mustRender("tool_args_invalid_json.tmpl", struct{ Snippet string }{snippet})
 }
 
-// mustRender паникует: шаблоны вшиты в бинарь, ошибка разбора это баг в коде,
-// а не состояние, которое можно обработать на месте вызова.
 func mustRender(name string, values any) string {
 	parsed, err := template.ParseFS(sources, name)
 	if err != nil {

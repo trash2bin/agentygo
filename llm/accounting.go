@@ -1,4 +1,3 @@
-// accounting: запись одной попытки: usage-запись, метрики и логи провайдера.
 package llm
 
 import (
@@ -19,7 +18,6 @@ const (
 	metricThinkingIncompatible = "llm_thinking_incompatible"
 )
 
-// Классы событий учёта (лейбл class): успех/ошибка/ретрай и пропуски гейтов.
 const (
 	eventSuccess       = "success"
 	eventError         = "error"
@@ -37,9 +35,6 @@ func targetLabels(provider, model, class string) []meter.Label {
 	}
 }
 
-// recordSkip фиксирует пропуск цели: метрика отдельным классом и структурное
-// событие с сессией, провайдером и моделью — включая последнюю цель цепочки,
-// до которой не доходит событие переключения.
 func (r *Router) recordSkip(session string, target planTarget, class string) {
 	r.meter.AddLabels(metricSkips, 1, targetLabels(target.provider, target.model.ID, class)...)
 	r.logger.Warn("LLM target skipped",
@@ -49,8 +44,6 @@ func (r *Router) recordSkip(session string, target planTarget, class string) {
 		"class", class)
 }
 
-// recordAttempt сохраняет попытку отдельной usage-записью и возвращает
-// заполненный usage для успешного ответа.
 func (r *Router) recordAttempt(
 	ctx context.Context,
 	request Request,
@@ -95,8 +88,6 @@ func (r *Router) recordAttempt(
 	return usage, appendErr
 }
 
-// addAttemptUsage складывает расход попытки в итог вызова; идентифицирующие поля
-// не суммируются — их даёт ответившая попытка, иначе итог сессии не сходится с ответом.
 func addAttemptUsage(total, attempt core.Usage) core.Usage {
 	total.InputTokens += attempt.InputTokens
 	total.OutputTokens += attempt.OutputTokens

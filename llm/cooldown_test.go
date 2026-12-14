@@ -1,5 +1,3 @@
-// Локдаун провайдера и модели: охват из конфига, длительность, удержание
-// более длинного лока и структурные события установки и снятия.
 package llm
 
 import (
@@ -87,8 +85,6 @@ func TestRouterCooldownUntilTomorrowMatchesNextUTCMidnight(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	want := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
-	// cooldown считается от времени классификации, а ставится на момент конца
-	// вызова — граница достижима с микросекундным уклоном в обе стороны
 	if delta := want.Sub(router.cooldownUntil("p1", "").UTC()); delta < -time.Second || delta > time.Second {
 		t.Fatalf("cooldown until = %v, want next UTC midnight %v (delta %v)", router.cooldownUntil("p1", ""), want, delta)
 	}

@@ -1,5 +1,3 @@
-// registry_derived: производные значения реестра: разобранные ожидания, скомпилированные
-// паттерны и сроки prefix cache. Считаются один раз, рантайм читает только их.
 package llm
 
 import (
@@ -8,7 +6,6 @@ import (
 	"time"
 )
 
-// patternRule: паттерн ошибки провайдера в готовом к употреблению виде.
 type patternRule struct {
 	source        string
 	re            *regexp.Regexp
@@ -16,8 +13,6 @@ type patternRule struct {
 	untilTomorrow bool
 }
 
-// compilePattern разбирает объявление паттерна: регулярка и срок. Единственное
-// место этого разбора — его зовут Validate (проверка) и derive (хранение).
 func compilePattern(provider string, index int, pattern ErrorPattern) (patternRule, error) {
 	compiled, err := regexp.Compile("(?i)" + pattern.Pattern)
 	if err != nil {
@@ -39,8 +34,6 @@ func compilePattern(provider string, index int, pattern ErrorPattern) (patternRu
 	return rule, nil
 }
 
-// derive разбирает производные значения реестра; ошибки те же, что у Validate,
-// но нужны и для реестров, собранных в коде.
 func (r *Registry) derive() error {
 	rules := make(map[string][]patternRule, len(r.Providers))
 	for name, spec := range r.Providers {
@@ -60,7 +53,6 @@ func (r *Registry) derive() error {
 	return nil
 }
 
-// patternRules паттерны провайдера; nil — провайдер не объявлял ни одного.
 func (r Registry) patternRules(provider string) []patternRule {
 	return r.rules[provider]
 }

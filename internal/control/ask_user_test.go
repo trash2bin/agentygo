@@ -255,7 +255,6 @@ func TestAskUserSchemaValidatesFixtureCall(t *testing.T) {
 
 var updateSchemas = flag.Bool("update", false, "rewrite schema snapshots from the current structs")
 
-// goldenSchemas — каждая сгенерированная typed-схема обязана иметь снапшот.
 var goldenSchemas = []struct {
 	name   string
 	schema func() (json.RawMessage, error)

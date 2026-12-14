@@ -1,5 +1,3 @@
-// План вызова: прилипание диалога к последней успешной цели, порядок целей,
-// выбор провайдера под запрошенные модели.
 package llm
 
 import (
@@ -30,7 +28,6 @@ func affinityRegistry(cacheTTL string) Registry {
 	return registry
 }
 
-// affinityRequest: диалог и прогон в нём; один диалог живёт много прогонов.
 func affinityRequest(conversation, session string) Request {
 	return Request{
 		SessionID: session, ConversationID: conversation,
@@ -38,14 +35,11 @@ func affinityRequest(conversation, session string) Request {
 	}
 }
 
-// affinityRouter: прилипание проверяется на реестре с объявленным сроком prefix cache.
-// Клиенты возвращаются отдельно: цепочка middleware оборачивает их до Router.
 func affinityRouter(t *testing.T, registry Registry, primary, fallback *attemptClient) (*Router, *attemptClient, *attemptClient) {
 	t.Helper()
 	return affinityRouterWith(t, registry, primary, fallback, time.Now)
 }
 
-// affinityRouterWith собирает Router с подменяемым временем.
 func affinityRouterWith(
 	t *testing.T, registry Registry, primary, fallback *attemptClient, now func() time.Time,
 ) (*Router, *attemptClient, *attemptClient) {
@@ -96,7 +90,6 @@ func TestRouterAffinityCrossesReplyWhileCacheIsWarm(t *testing.T) {
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), func(StreamEvent) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// следующая реплика того же диалога — другой прогон, заметка та же
 	plan, err := router.plan(affinityRequest("c1", "s2"))
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +115,6 @@ func TestRouterAffinityExpiresWithDeclaredCacheWindow(t *testing.T) {
 	if plan, _ := router.plan(affinityRequest("c1", "s2")); plan[0].provider != "p1" {
 		t.Fatalf("plan after the cache window starts with %s, want the chain order back", plan[0].provider)
 	}
-	// протухшая заметка не выселяется на чтении: чистка не должна стоить обхода карты
 	if router.affinity.len() != 1 {
 		t.Fatalf("affinity entries = %d, want the expired note kept until evicted by capacity", router.affinity.len())
 	}
@@ -136,12 +128,10 @@ func TestRouterAffinityWithoutDeclaredCacheWindowStaysInRun(t *testing.T) {
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
-	// внутри прогона срок не действует: соседний турн не пробует цель, от которой ушли
 	current = base.Add(24 * time.Hour)
 	if plan, _ := router.plan(affinityRequest("c1", "s1")); plan[0].provider != "p2" {
 		t.Fatalf("turn plan starts with %s, want sticky p2 regardless of age", plan[0].provider)
 	}
-	// между репликами прилипания нет: модель не объявила срок prefix cache
 	if plan, _ := router.plan(affinityRequest("c1", "s2")); plan[0].provider != "p1" {
 		t.Fatalf("next reply plan starts with %s, want the chain order without cache_ttl", plan[0].provider)
 	}
@@ -150,11 +140,9 @@ func TestRouterAffinityWithoutDeclaredCacheWindowStaysInRun(t *testing.T) {
 func TestRouterAffinityFollowsSuccessAndFailure(t *testing.T) {
 	router, primary, _ := affinityRouter(t, affinityRegistry(""), &attemptClient{errors: []error{nil, errors.New("temporary failure")}}, nil)
 	emit := func(StreamEvent) error { return nil }
-	// турн 1: успех на p1 — прилипание к p1/m1
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}
-	// турн 2: прилипшая цель отказалась — успех на соседней перезаписывает прилипание
 	if _, err := router.Stream(context.Background(), affinityRequest("c1", "s1"), emit); err != nil {
 		t.Fatal(err)
 	}

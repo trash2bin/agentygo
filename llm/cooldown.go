@@ -1,16 +1,12 @@
-// cooldown: локдауны по паттернам ошибок из конфига, состояние в памяти процесса.
-// Ключ состояния — провайдер, при охвате «model» — пара (провайдер, модель).
 package llm
 
 import "time"
 
-// Область локдауна из cooldown_scope конфига провайдера; пустое значение — provider.
 const (
 	cooldownScopeProvider = "provider"
 	cooldownScopeModel    = "model"
 )
 
-// cooldownID: ключ состояния локдауна; model пуст при охвате provider.
 type cooldownID struct {
 	provider string
 	model    string
@@ -29,7 +25,6 @@ func cooldownKey(provider, model, scope string) cooldownID {
 	return cooldownID{provider: provider}
 }
 
-// ожидание до следующей полуночи UTC.
 func untilTomorrow(now time.Time) time.Duration {
 	now = now.UTC()
 	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)

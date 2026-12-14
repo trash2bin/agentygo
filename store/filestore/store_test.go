@@ -1,5 +1,3 @@
-// Поведение файлового хранилища: атомарность фиксации, контекст, сбой по
-// требованию и переживание рестарта процесса.
 package filestore
 
 import (
@@ -306,7 +304,6 @@ func TestCommitSequenceRejectsRepeatAndStaleSnapshot(t *testing.T) {
 	if err := storage.CommitTurn(ctx, state, []core.Message{userMessage("hi")}); err != nil {
 		t.Fatalf("repeat commit = %v, want a silent no-op", err)
 	}
-	// отставший снимок без сообщений: пауза или финализация из прошлого
 	stale := state
 	stale.CommitSeq = 1
 	stale.Turns = 0
@@ -343,7 +340,6 @@ func TestCommitSequenceRejectsRepeatAndStaleSnapshot(t *testing.T) {
 	if string(after) != string(committed) {
 		t.Fatal("rejected commit rewrote the dialog file")
 	}
-	// атомарная замена идентичным содержимым тоже была бы записью
 	current, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat dialog: %v", err)

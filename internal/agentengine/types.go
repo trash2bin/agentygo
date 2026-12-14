@@ -1,5 +1,4 @@
-// Package agentengine держит машинерию сессии: цикл, фазы, парковку, возобновление,
-// бюджет. Наружу пакет не виден: контракт и фабрика живут в github.com/trash2bin/agentygo/agent.
+// Package agentengine реализует цикл сессии, фазы, парковку и возобновление.
 package agentengine
 
 import (
