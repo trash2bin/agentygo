@@ -1,6 +1,6 @@
 module github.com/trash2bin/agentygo
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/invopop/jsonschema v0.14.0

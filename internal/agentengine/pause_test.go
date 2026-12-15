@@ -266,7 +266,7 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 
 // Пауза не тратит активное время: бюджет длительности продолжается с накопленного.
 func TestParkingDoesNotSpendActiveTime(t *testing.T) {
-	session := &runtimeSession{budget: sessionBudget{activeMillis: 500}}
+	session := &runtimeSession{budget: &sessionBudget{activeMillis: 500}}
 	session.mu.Lock()
 	session.budget.startActive()
 	session.mu.Unlock()

@@ -19,15 +19,15 @@ def main():
 
     # --- one per process: dependencies go into Service, Service builds one Engine
     d.node("deps", 58, 160, 232, 84, "Dependencies",
-           "llm.Router · Tools(ref)\nstores · Guard · Meter · Loop",
+           "llm.Router · Tools(ref)\nstores+Index · Guard · Meter · Loop",
            GREY, GREY_S, 17, 12, sw=SW)
     d.node("service", 58, 268, 232, 88, "agent.Service",
-           "RegisterFront · Start · Attach\nReply · Stop", BLUE, BLUE_S, 17, 12, sw=SW)
+           "RegisterFront · Start · Attach\nReply · Stop · State · Active", BLUE, BLUE_S, 17, 12, sw=SW)
     d.edge("", "", "NewService(deps)", [(174, 244), (174, 268)],
            fs=12.5, label_pos=(196, 256), label_anchor="start", width=BOX)
     d.node("engine", 58, 380, 232, 228, "agentengine.Engine", "", PURP, PURP_S, 17, vtop=True, sw=SW)
     d.node("ch_mu", 70, 426, 208, 40, "mu · sessions map[id]", "", "#ffffff", PURP_S, 12.5, sw=SW)
-    d.node("ch_user", 70, 470, 208, 40, "byUser", "max 1 active per user", "#ffffff", PURP_S, 12.5, 11, sw=SW)
+    d.node("ch_user", 70, 470, 208, 40, "byConversation", "1 active per conversation", "#ffffff", PURP_S, 12.5, 11, sw=SW)
     d.node("ch_fronts", 70, 514, 208, 40, "fronts{}", "registered front ids", "#ffffff", PURP_S, 12.5, 11, sw=SW)
     d.node("ch_adm", 70, 558, 208, 40, "admission chan", "default 100 · process-wide", "#ffffff", PURP_S, 12.5, 11, sw=SW)
     d.edge("", "", "", [(174, 356), (174, 380)], width=BOX)
@@ -41,7 +41,7 @@ def main():
            "#ffffff", GREY_S, 16, 12, sw=SW)
     sessions = [
         ("a", "running", "alice", "conv 7f1", True, "", "loop goroutine", "slot held"),
-        ("b", "waiting", "bob", "conv 2c9", False, "nil after park · load on Attach",
+        ("b", "waiting", "bob", "conv 2c9", False, "nil after park · reloaded on resume",
          "no goroutine", "slot released"),
         ("c", "running", "carol", "conv 91d", True, "", "loop goroutine", "slot held"),
     ]
@@ -79,7 +79,7 @@ def main():
            GREEN, GREEN_S, 18, vtop=True, sw=SW)
     for nid, title, sub, x, w in (
         ("st_conv", "ConversationStore", "dialogues outlive sessions", 60, 270),
-        ("st_state", "SessionStore", "CommitTurn: state + history", 350, 270),
+        ("st_state", "SessionStore", "CommitTurn · LoadHistory/LoadContext", 350, 270),
         ("st_usage", "UsageSink", "attempts · tool usage", 640, 270),
         ("st_plan", "PlanResolver", "budget per user", 930, 250),
     ):

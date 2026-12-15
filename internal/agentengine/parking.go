@@ -32,7 +32,8 @@ func (s *Engine) park(session *runtimeSession) error {
 		s.abortPark(session, publication)
 		return err
 	}
-	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", session.budget.turns)
+	turns, _, _, _ := session.budget.snapshot()
+	s.deps.Logger.Info("session parked awaiting user reply", "session_id", session.id, "turn", turns)
 	// после публикации парк-горутина состояние не трогает.
 	s.dropHistory(session)
 	if err := s.transition(session, evPublish); err != nil {

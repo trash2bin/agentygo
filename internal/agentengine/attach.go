@@ -44,7 +44,7 @@ func (s *Engine) Attach(ctx context.Context, sessionID, userID string) (Session,
 
 func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Session, error) {
 	if expiredAt(state) {
-		s.settleDetached(state, core.StatusExpired)
+		_ = s.settleDetached(state, core.StatusExpired)
 		return Session{}, ErrSessionExpired
 	}
 	if err := state.Validate(); err != nil {
@@ -80,6 +80,7 @@ func (s *Engine) attachParked(ctx context.Context, state core.SessionState) (Ses
 			return Session{}, err
 		}
 	}
+	s.dropHistory(session)
 	if err := s.registerShell(session); err != nil {
 		session.cancel(nil)
 		return Session{}, err

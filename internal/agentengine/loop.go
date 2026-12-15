@@ -190,7 +190,6 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 		}
 		if parkIndex >= 0 {
 			// порядок обязательный: результаты в историю, park(), затем Interaction фронту.
-			// порядок обязательный: результаты в историю, park(), затем Interaction фронту.
 			if err := s.appendToolResults(session, results, parkIndex); err != nil {
 				return "", err
 			}
@@ -222,16 +221,17 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 func (s *Engine) finalize(session *runtimeSession, status core.SessionStatus, runErr error) {
 	session.finalize.Do(func() {
 		session.stopGuard()
+		turns, toolCalls, usage, _ := session.budget.snapshot()
 		result := core.SessionResult{
 			Status:           status,
-			Turns:            session.budget.turns,
-			CostUSD:          session.budget.usage.CostUSD,
-			ToolCalls:        session.budget.toolCalls,
-			InputTokens:      session.budget.usage.InputTokens,
-			OutputTokens:     session.budget.usage.OutputTokens,
-			ReasoningTokens:  session.budget.usage.ReasoningTokens,
-			CacheReadTokens:  session.budget.usage.CacheReadTokens,
-			CacheWriteTokens: session.budget.usage.CacheWriteTokens,
+			Turns:            turns,
+			CostUSD:          usage.CostUSD,
+			ToolCalls:        toolCalls,
+			InputTokens:      usage.InputTokens,
+			OutputTokens:     usage.OutputTokens,
+			ReasoningTokens:  usage.ReasoningTokens,
+			CacheReadTokens:  usage.CacheReadTokens,
+			CacheWriteTokens: usage.CacheWriteTokens,
 		}
 		result.Error = failureCause(status, runErr)
 		session.mu.Lock()

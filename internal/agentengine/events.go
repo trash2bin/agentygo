@@ -17,7 +17,6 @@ func (s *Engine) emit(session *runtimeSession, event core.Event) error {
 		return errEventStreamClosed
 	}
 	// свободный буфер принимает событие и после отмены сессии.
-	// свободный буфер принимает событие и после отмены сессии.
 	select {
 	case session.events <- event:
 		session.frontStalled.Store(false)

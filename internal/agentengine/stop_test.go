@@ -330,3 +330,70 @@ func TestStopRejectsTerminalSession(t *testing.T) {
 		t.Errorf("stop of a missing session = %v, want ErrSessionNotFound", err)
 	}
 }
+
+func TestDetachedReplyCancelWritesResult(t *testing.T) {
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-cancel-reply", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
+
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
+	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Cancel: true}); err != nil {
+		t.Fatalf("cancel detached pause by reply: %v", err)
+	}
+	state, err := storage.LoadState(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if state.Status != core.StatusCancelled || state.PendingInput != nil {
+		t.Errorf("cancelled detached pause = status %q pending %+v, want cancelled without pending", state.Status, state.PendingInput)
+	}
+	records := storage.SessionRecords()
+	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
+		t.Fatalf("session records = %+v, want one cancelled record", records)
+	}
+}
+
+func TestConcurrentDetachedCancelWritesOneResult(t *testing.T) {
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-park-cancel-race", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
+
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs <- restarted.Reply(context.Background(), session.ID, core.Reply{Cancel: true})
+	}()
+	go func() {
+		defer wg.Done()
+		errs <- restarted.Stop(context.Background(), session.ID)
+	}()
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrSessionFinished), errors.Is(err, ErrSessionNotFound):
+		default:
+			t.Errorf("concurrent cancel error = %v, want nil or a finished-session error", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Errorf("successful cancels = %d, want 1", succeeded)
+	}
+	if records := storage.SessionRecords(); len(records) != 1 {
+		t.Fatalf("session records = %d (%+v), want exactly one", len(records), records)
+	}
+}

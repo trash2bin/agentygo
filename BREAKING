@@ -1,0 +1,11 @@
+v0.1.5
+
+core.ToolDef.CallLimit changed from *int to int (call_limit <= 0 means "not declared").
+tools.(*Registry).ExecuteAllWithHook callback receives core.ToolFailure.
+agent.Agent gained State and Active methods (breaks implementers of the interface).
+store.SessionStore gained LoadContext (breaks implementers of the interface).
+System prompt moved out of history into llm.Request.SystemPrompt and SessionState.SystemPrompt.
+Invalid provider tools fail Start unless agent.Options.SkipInvalidProviderTools is set.
+Session occupancy is keyed by conversation (ErrActiveSession text changed).
+Stop and Reply on a detached pause return a store persistence error instead of logging it.
+go directive bumped to 1.27.5 (the module requires Go 1.27.5 or newer).

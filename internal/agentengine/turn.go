@@ -67,7 +67,7 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 			limit = definition.CallLimit
 		}
 		// лимит тула проверяется до списания: отклонённый вызов не расходует общий лимит.
-		if limit > 0 && session.toolCounts[call.Name]+1 > limit {
+		if limit > 0 && session.toolCount(call.Name)+1 > limit {
 			if err := s.rejectToolCall(session, results, i, call, core.ToolFailureCallLimit, prompts.ToolCallLimit(call.Name)); err != nil {
 				return results, err
 			}
@@ -79,7 +79,7 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 			}
 			continue
 		}
-		session.toolCounts[call.Name]++
+		session.incToolCount(call.Name)
 		eligible = append(eligible, call)
 		indices = append(indices, i)
 		if err := s.emit(session, core.Event{Kind: core.EventToolStarted, ToolCallID: call.ID, ToolName: call.Name}); err != nil {

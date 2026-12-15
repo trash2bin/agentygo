@@ -214,7 +214,6 @@ func phaseOfStatus(status core.SessionStatus) sessionPhase {
 }
 
 // запись идёт на отвязанном контексте, чтобы отмена не оборвала уже случившийся исход.
-// запись идёт на отвязанном контексте, чтобы отмена не оборвала уже случившийся исход.
 func (s *Engine) persistDetached(session *runtimeSession) error {
 	if session.ephemeral {
 		return nil

@@ -62,7 +62,7 @@ func TestBudgetExhaustionIsTyped(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			budget := newSessionBudget(test.limit)
-			test.spend(&budget)
+			test.spend(budget)
 			err := budget.exhausted()
 			var exhausted *BudgetExhausted
 			if !errors.As(err, &exhausted) {
@@ -274,7 +274,7 @@ func TestDurationBudgetUsesAccumulatedActiveTime(t *testing.T) {
 		id: "s-budget", userID: "u-budget", ctx: context.Background(), cancel: func(error) {},
 		events: make(chan core.Event, 8),
 		state:  core.SessionState{ID: "s-budget"},
-		budget: sessionBudget{
+		budget: &sessionBudget{
 			limit:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
 			activeMillis: 1001,
 		},

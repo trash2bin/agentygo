@@ -9,6 +9,7 @@ import (
 )
 
 type sessionBudget struct {
+	mu              sync.Mutex
 	limit           core.Budget
 	turns           int
 	toolCalls       int
@@ -25,12 +26,12 @@ func validateBudget(budget core.Budget) error {
 	return nil
 }
 
-func newSessionBudget(limit core.Budget) sessionBudget {
-	return sessionBudget{limit: limit}
+func newSessionBudget(limit core.Budget) *sessionBudget {
+	return &sessionBudget{limit: limit}
 }
 
-func budgetFromState(state core.SessionState) sessionBudget {
-	return sessionBudget{
+func budgetFromState(state core.SessionState) *sessionBudget {
+	return &sessionBudget{
 		limit:        state.Budget,
 		turns:        state.Turns,
 		toolCalls:    state.ToolCalls,
@@ -39,16 +40,27 @@ func budgetFromState(state core.SessionState) sessionBudget {
 	}
 }
 
+// Счётчики пишет loop, а спрашивает фронт, поэтому читаются под локом бюджета.
+func (b *sessionBudget) snapshot() (turns, toolCalls int, usage core.Usage, activeMillis int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.turns, b.toolCalls, b.usage, b.activeTimeLocked().Milliseconds()
+}
+
 func (b *sessionBudget) turnLimit() int {
 	return b.limit.MaxTurns
 }
 
 func (b *sessionBudget) startTurn() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.turns++
 	return b.turns
 }
 
 func (b *sessionBudget) chargeToolCall() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.limit.MaxToolCalls > 0 && b.toolCalls+1 > b.limit.MaxToolCalls {
 		b.toolCallsDenied = true
 		return &BudgetExhausted{Resource: ResourceToolCalls}
@@ -58,6 +70,8 @@ func (b *sessionBudget) chargeToolCall() error {
 }
 
 func (b *sessionBudget) addUsage(usage core.Usage) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.usage.InputTokens += usage.InputTokens
 	b.usage.OutputTokens += usage.OutputTokens
 	b.usage.ReasoningTokens += usage.ReasoningTokens
@@ -69,17 +83,25 @@ func (b *sessionBudget) addUsage(usage core.Usage) {
 }
 
 func (b *sessionBudget) exhausted() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.toolCallsDenied {
 		return &BudgetExhausted{Resource: ResourceToolCalls}
 	}
 	if b.limit.MaxCostUSD > 0 && b.usage.CostUSD >= b.limit.MaxCostUSD {
 		return &BudgetExhausted{Resource: ResourceCost}
 	}
-	return b.durationExhausted()
+	return b.durationExhaustedLocked()
 }
 
 func (b *sessionBudget) durationExhausted() error {
-	if limit := b.durationLimit(); limit > 0 && b.activeTime() >= limit {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.durationExhaustedLocked()
+}
+
+func (b *sessionBudget) durationExhaustedLocked() error {
+	if limit := b.durationLimit(); limit > 0 && b.activeTimeLocked() >= limit {
 		return &BudgetExhausted{Resource: ResourceDuration}
 	}
 	return nil
@@ -90,12 +112,16 @@ func (b *sessionBudget) durationLimit() time.Duration {
 }
 
 func (b *sessionBudget) startActive() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.activeSince.IsZero() {
 		b.activeSince = time.Now()
 	}
 }
 
 func (b *sessionBudget) stopActive() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if !b.activeSince.IsZero() {
 		b.activeMillis += time.Since(b.activeSince).Milliseconds()
 		b.activeSince = time.Time{}
@@ -103,6 +129,12 @@ func (b *sessionBudget) stopActive() {
 }
 
 func (b *sessionBudget) activeTime() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.activeTimeLocked()
+}
+
+func (b *sessionBudget) activeTimeLocked() time.Duration {
 	total := time.Duration(b.activeMillis) * time.Millisecond
 	if !b.activeSince.IsZero() {
 		total += time.Since(b.activeSince)
@@ -112,8 +144,9 @@ func (b *sessionBudget) activeTime() time.Duration {
 
 func (session *runtimeSession) durationExhausted() error {
 	session.mu.Lock()
-	defer session.mu.Unlock()
-	return session.budget.durationExhausted()
+	budget := session.budget
+	session.mu.Unlock()
+	return budget.durationExhausted()
 }
 
 type budgetGuard struct {

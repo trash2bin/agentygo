@@ -79,7 +79,7 @@ type runtimeSession struct {
 	state         core.SessionState
 	history       []core.Message // под mu: сырой append-only лог диалога
 	context       []core.Message // под mu: то, что уходит модели; потребитель вправе сжать
-	budget        sessionBudget
+	budget        *sessionBudget // подмена только под mu и до старта loop
 	toolCounts    map[string]int
 	toolSet       *tools.Registry
 	toolProvider  tools.ToolProvider

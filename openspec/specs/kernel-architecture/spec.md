@@ -111,7 +111,8 @@ Completions), в историю он не пишется. Необязатель
 |---|---|---|
 | `llm.Client` (один метод `Stream`) | `llm.Router`; `llm.ScriptedClient` для демо и тестов | да |
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
-| `store.UsageReader`, `store.SessionIndex` (чтение для фронта; `SessionIndex` ещё и необязательный `Dependencies.Index` для замещения сохранённой паузы) | те же реализации | нет для ядра, да для фронта с живым usage и `:attach` по диалогу |
+| `store.UsageReader` (чтение usage для фронта) | те же реализации | нет для ядра, да для фронта с живым usage |
+| `store.SessionIndex` (последняя сессия диалога; ещё и необязательный `Dependencies.Index` для замещения сохранённой паузы) | те же реализации | необязателен для ядра, да для фронта с `:attach` по диалогу |
 | `tools.ToolProvider` (Discover, Execute), выданный фабрикой `agent.Dependencies.Tools` на сессию | `tools.Provider` поверх `tools.Registry`, реестр собирает потребитель | да |
 | `agent.InputGuard` (Validate) | `agent.NilGuard` (проверок нет); правила проверки ввода — приложение | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |

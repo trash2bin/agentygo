@@ -28,11 +28,12 @@ func (s *Engine) captureParked(session *runtimeSession) error {
 }
 
 func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
 	state, err := s.detachedState(ctx, sessionID)
 	if err != nil {
 		if reply.Cancel && errors.Is(err, ErrSessionDetached) {
-			s.settleDetached(state, core.StatusCancelled)
-			return nil
+			return s.cancelDetached(state)
 		}
 		return err
 	}
@@ -53,10 +54,16 @@ func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
 		return ErrSessionFinished
 	}
 	if expiredAt(state) {
-		s.settleDetached(state, core.StatusExpired)
+		_ = s.settleDetached(state, core.StatusExpired)
 		return ErrSessionExpired
 	}
-	s.settleDetached(state, core.StatusCancelled)
+	return s.cancelDetached(state)
+}
+
+func (s *Engine) cancelDetached(state core.SessionState) error {
+	if err := s.settleDetached(state, core.StatusCancelled); err != nil {
+		return err
+	}
 	s.recordDetachedResult(state)
 	return nil
 }
@@ -93,27 +100,29 @@ func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.Sess
 		return core.SessionState{}, ErrSessionNotFound
 	}
 	if expiredAt(state) {
-		s.settleDetached(state, core.StatusExpired)
+		_ = s.settleDetached(state, core.StatusExpired)
 		return state, ErrSessionExpired
 	}
 	return state, ErrSessionDetached
 }
 
-func (s *Engine) settleDetached(state core.SessionState, status core.SessionStatus) {
+func (s *Engine) settleDetached(state core.SessionState, status core.SessionStatus) error {
 	event, ok := terminalEvent(status)
 	if !ok {
 		s.deps.Logger.Error("unknown detached outcome", "session_id", state.ID, "status", status)
-		return
+		return fmt.Errorf("unknown detached outcome %q", status)
 	}
 	session := detachedSession(state)
 	session.clearPending()
 	if err := s.transition(session, event); err != nil {
 		s.deps.Logger.Error("settle detached session", "session_id", state.ID, "status", status, "error", err)
-		return
+		return err
 	}
 	if err := s.persistDetached(session); err != nil {
 		s.deps.Logger.Error("save detached session status", "session_id", state.ID, "status", status, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (s *Engine) resume(session *runtimeSession, reply core.Reply) {

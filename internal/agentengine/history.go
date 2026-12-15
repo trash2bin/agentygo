@@ -46,11 +46,12 @@ func (s *Engine) stateSnapshot(session *runtimeSession) core.SessionState {
 	defer session.mu.Unlock()
 	session.state.CommitSeq++
 	session.state.UpdatedAtUnix = time.Now().Unix()
-	session.state.Turns = session.budget.turns
-	session.state.ToolCalls = session.budget.toolCalls
-	session.state.ToolCounts = copyCounts(session.toolCounts)
-	session.state.Usage = session.budget.usage
-	session.state.ActiveMillis = session.budget.activeTime().Milliseconds()
+	turns, toolCalls, toolCounts, usage, activeMillis := session.countersLocked()
+	session.state.Turns = turns
+	session.state.ToolCalls = toolCalls
+	session.state.ToolCounts = toolCounts
+	session.state.Usage = usage
+	session.state.ActiveMillis = activeMillis
 	return session.state
 }
 
@@ -58,12 +59,25 @@ func (s *Engine) liveState(session *runtimeSession) core.SessionState {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	state := session.state
-	state.Turns = session.budget.turns
-	state.ToolCalls = session.budget.toolCalls
-	state.ToolCounts = copyCounts(session.toolCounts)
-	state.Usage = session.budget.usage
-	state.ActiveMillis = session.budget.activeTime().Milliseconds()
+	state.Turns, state.ToolCalls, state.ToolCounts, state.Usage, state.ActiveMillis = session.countersLocked()
 	return state
+}
+
+func (session *runtimeSession) countersLocked() (turns, toolCalls int, toolCounts map[string]int, usage core.Usage, activeMillis int64) {
+	turns, toolCalls, usage, activeMillis = session.budget.snapshot()
+	return turns, toolCalls, copyCounts(session.toolCounts), usage, activeMillis
+}
+
+func (session *runtimeSession) toolCount(name string) int {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.toolCounts[name]
+}
+
+func (session *runtimeSession) incToolCount(name string) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.toolCounts[name]++
 }
 
 func cloneHistory(messages []core.Message) []core.Message {
@@ -98,7 +112,6 @@ func toolName(call *core.ToolCall) string {
 	return call.Name
 }
 
-// DanglingCalls возвращает вызовы без парного результата; результат закрывает один вызов FIFO.
 // DanglingCalls возвращает вызовы без парного результата; результат закрывает один вызов FIFO.
 func DanglingCalls(history []core.Message) []core.ToolCall {
 	var open []core.ToolCall

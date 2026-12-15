@@ -259,3 +259,29 @@ func TestAttachToLivePauseRedeliversInteraction(t *testing.T) {
 		t.Fatalf("terminal event = %q, want completion on the rebound channel", terminal.Kind)
 	}
 }
+
+// Привязанная из store пауза не держит историю в памяти: её перечитает возобновление.
+func TestAttachedParkedSessionHoldsNoHistory(t *testing.T) {
+	service, storage := newParkedService(t, &llm.ScriptedClient{Responses: []llm.Response{{Message: askUserCall("ask-1")}}})
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-attach-shell", Text: "find a laptop"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readKind(t, session.Events, core.EventInteraction)
+	waitParked(t, storage, session.ID, 2*time.Second)
+
+	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
+	if _, err := restarted.Attach(context.Background(), session.ID, "u-attach-shell"); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	shell, ok := restarted.session(session.ID)
+	if !ok {
+		t.Fatal("attached parked session is missing from memory")
+	}
+	shell.mu.Lock()
+	history, contextMessages := len(shell.history), len(shell.context)
+	shell.mu.Unlock()
+	if history != 0 || contextMessages != 0 {
+		t.Errorf("attached parked shell holds history %d and context %d, want both empty", history, contextMessages)
+	}
+}

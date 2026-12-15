@@ -13,10 +13,10 @@
         <mxCell id="f2" value="PER-SESSION STATE ×3" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#c9d1d9;verticalAlign=top;align=left;spacingLeft=14;spacingTop=8;fontSize=12;fontColor=#5f6773;dashed=0;" vertex="1" parent="1">
           <mxGeometry x="322" y="120" width="878" height="520" as="geometry"/>
         </mxCell>
-        <mxCell id="deps" value="Dependencies&#10;llm.Router · Tools(ref)&#10;stores · Guard · Meter · Loop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="deps" value="Dependencies&#10;llm.Router · Tools(ref)&#10;stores+Index · Guard · Meter · Loop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#f2f3f5;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="58" y="160" width="232" height="84" as="geometry"/>
         </mxCell>
-        <mxCell id="service" value="agent.Service&#10;RegisterFront · Start · Attach&#10;Reply · Stop" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#dbe8fb;strokeColor=#4a7ebb;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="service" value="agent.Service&#10;RegisterFront · Start · Attach&#10;Reply · Stop · State · Active" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#dbe8fb;strokeColor=#4a7ebb;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="58" y="268" width="232" height="88" as="geometry"/>
         </mxCell>
         <mxCell id="engine" value="agentengine.Engine" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#e8ddf2;strokeColor=#8257a8;strokeWidth=2.2;align=center;verticalAlign=top;spacingTop=8;fontSize=17;fontColor=#1f2328;" vertex="1" parent="1">
@@ -25,7 +25,7 @@
         <mxCell id="ch_mu" value="mu · sessions map[id]" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#8257a8;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=12;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="70" y="426" width="208" height="40" as="geometry"/>
         </mxCell>
-        <mxCell id="ch_user" value="byUser&#10;max 1 active per user" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#8257a8;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=12;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="ch_user" value="byConversation&#10;1 active per conversation" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#8257a8;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=12;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="70" y="470" width="208" height="40" as="geometry"/>
         </mxCell>
         <mxCell id="ch_fronts" value="fronts{}&#10;registered front ids" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#8257a8;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=12;fontColor=#1f2328;" vertex="1" parent="1">
@@ -73,7 +73,7 @@
         <mxCell id="b_mu" value="mu · phase · budget" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=13;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="644" y="408" width="242" height="42" as="geometry"/>
         </mxCell>
-        <mxCell id="b_hist" value="history []Message&#10;nil after park · load on Attach" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=13;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="b_hist" value="history []Message&#10;nil after park · reloaded on resume" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=13;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="644" y="458" width="242" height="42" as="geometry"/>
         </mxCell>
         <mxCell id="b_tools" value="toolSet (Registry)&#10;control + Discover · per-tool rate" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa0a6;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=13;fontColor=#1f2328;" vertex="1" parent="1">
@@ -109,7 +109,7 @@
         <mxCell id="st_conv" value="ConversationStore&#10;dialogues outlive sessions" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#4e8a4e;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=14;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="60" y="740" width="270" height="76" as="geometry"/>
         </mxCell>
-        <mxCell id="st_state" value="SessionStore&#10;CommitTurn: state + history" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#4e8a4e;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=14;fontColor=#1f2328;" vertex="1" parent="1">
+        <mxCell id="st_state" value="SessionStore&#10;CommitTurn · LoadHistory/LoadContext" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#4e8a4e;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=14;fontColor=#1f2328;" vertex="1" parent="1">
           <mxGeometry x="350" y="740" width="270" height="76" as="geometry"/>
         </mxCell>
         <mxCell id="st_usage" value="UsageSink&#10;attempts · tool usage" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#4e8a4e;strokeWidth=2.2;align=center;verticalAlign=middle;spacingTop=0;fontSize=14;fontColor=#1f2328;" vertex="1" parent="1">

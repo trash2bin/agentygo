@@ -278,7 +278,7 @@ func TestFinalTextEvent(t *testing.T) {
 func TestFailedSessionWithoutRunErrorUsesGenericReason(t *testing.T) {
 	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, testMemoryStore())
 	events := make(chan core.Event, 4)
-	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func(error) {}, events: events, state: core.SessionState{ID: "s1"}}
+	runtime := &runtimeSession{id: "s1", userID: "u1", cancel: func(error) {}, events: events, state: core.SessionState{ID: "s1"}, budget: newSessionBudget(core.Budget{MaxTurns: 1, Model: "m", MaxDurationMillis: 1000})}
 	service.finalize(runtime, core.StatusFailed, nil)
 	event := <-events
 	if event.Kind != core.EventFailed || event.Error != "Could not complete the request." {

@@ -70,7 +70,6 @@ func (s *Engine) Start(ctx context.Context, request StartRequest) (Session, erro
 		}
 	}
 	// пауза замещается последней: до этой точки её не трогает ни один отказ старта.
-	// пауза замещается последней: до этой точки её не трогает ни один отказ старта.
 	if superseded != nil {
 		status := core.StatusSuperseded
 		if superseded.expiryReached() {
@@ -147,8 +146,8 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 		"model", budget.Model, "pool", budget.Pool, "thinking", budget.Thinking,
 		"max_turns", budget.MaxTurns, "max_cost_usd", budget.MaxCostUSD,
 		"max_tool_calls", budget.MaxToolCalls, "max_duration_ms", budget.MaxDurationMillis)
-	session.budget = newSessionBudget(budget)
 	session.mu.Lock()
+	session.budget = newSessionBudget(budget)
 	session.history = history
 	session.context = contextMessages
 	session.state = core.SessionState{
@@ -219,7 +218,7 @@ func (s *Engine) settleStoredPause(state core.SessionState, superseded *runtimeS
 	if expiredAt(state) {
 		status = core.StatusExpired
 	}
-	s.settleDetached(state, status)
+	_ = s.settleDetached(state, status)
 }
 
 func (s *Engine) createConversation(ctx context.Context, conversation conversationPlan, userID string) error {

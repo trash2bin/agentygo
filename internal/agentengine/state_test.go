@@ -450,3 +450,58 @@ func TestServiceRunsTwoConversationsOfSameUserInParallel(t *testing.T) {
 	readKind(t, first.Events, core.EventCancelled)
 	readKind(t, second.Events, core.EventCancelled)
 }
+
+func TestStateReadsLiveCountersDuringToolCalls(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "call-1", `{"query":"laptop"}`)},
+		{Message: toolMessage("search_market", "call-2", `{"query":"laptop"}`)},
+		{Message: answerMessage("done")},
+	}}
+	provider := &fakeProvider{delay: 20 * time.Millisecond}
+	service := newServiceWithProvider(t, model, provider, storage, LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2})
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-state-tools", Text: "find"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	liveReads := 0
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			state, err := service.State(context.Background(), session.ID, "u-state-tools")
+			if err != nil {
+				t.Errorf("state of a live session: %v", err)
+				return
+			}
+			if state.Status != core.StatusRunning {
+				return
+			}
+			liveReads++
+			_ = state.ToolCounts
+		}
+	}()
+	collectUntilCompleted(t, session.Events)
+	close(done)
+	wg.Wait()
+	if liveReads == 0 {
+		t.Fatal("the reader never observed the running session")
+	}
+	state, err := service.State(context.Background(), session.ID, "u-state-tools")
+	if err != nil {
+		t.Fatalf("state after completion: %v", err)
+	}
+	if state.ToolCalls != 2 || state.ToolCounts["search_market"] != 2 {
+		t.Errorf("stored counters = calls %d counts %+v, want 2 search_market calls", state.ToolCalls, state.ToolCounts)
+	}
+}
