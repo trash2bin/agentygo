@@ -69,6 +69,18 @@ func ToolUnavailableFinal() string {
 	return mustRender("tool_unavailable_final.tmpl", nil)
 }
 
+func ToolNotInteractive(name string) string {
+	return mustRender("tool_not_interactive.tmpl", struct{ Name string }{name})
+}
+
+func InteractionKindRequired() string {
+	return mustRender("interaction_kind_required.tmpl", nil)
+}
+
+func ToolParkDuplicate() string {
+	return mustRender("tool_park_duplicate.tmpl", nil)
+}
+
 func ToolArgsInvalidJson(snippet string) string {
 	return mustRender("tool_args_invalid_json.tmpl", struct{ Snippet string }{snippet})
 }

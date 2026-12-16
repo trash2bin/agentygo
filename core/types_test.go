@@ -239,3 +239,78 @@ func TestSessionResultWithoutReasonReadsAsUnclassified(t *testing.T) {
 		t.Fatalf("empty reason is not omitted: %s", empty)
 	}
 }
+
+func TestInteractionEventRoundTripKeepsKindAndPayload(t *testing.T) {
+	payload := json.RawMessage(`{"plan":"restart nginx"}`)
+	want := Event{
+		SessionID: "session-1", Kind: EventInteraction,
+		Interaction: &Interaction{ID: "call-1", Kind: "approval", Title: "Approve", Payload: payload},
+	}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Event
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Interaction == nil || got.Interaction.Kind != "approval" || string(got.Interaction.Payload) != string(payload) {
+		t.Fatalf("round trip interaction = %+v", got.Interaction)
+	}
+}
+
+func TestInteractionWithoutKindAndPayloadOmitsFields(t *testing.T) {
+	interaction, err := json.Marshal(Interaction{ID: "call-1", Title: "Question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(interaction), `"kind"`) || strings.Contains(string(interaction), `"payload"`) {
+		t.Fatalf("empty kind and payload are serialized: %s", interaction)
+	}
+	reply, err := json.Marshal(Reply{Declined: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(reply), `"payload"`) {
+		t.Fatalf("empty payload is serialized: %s", reply)
+	}
+}
+
+func TestReplyRoundTripKeepsPayload(t *testing.T) {
+	want := Reply{Payload: json.RawMessage(`{"approved":true}`)}
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Reply
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Payload) != string(want.Payload) {
+		t.Fatalf("round trip payload = %s", got.Payload)
+	}
+}
+
+func TestToolDefControlMarkIsSerializedOnlyWhenSet(t *testing.T) {
+	plain, err := json.Marshal(ToolDef{Name: "search"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), `"control"`) {
+		t.Fatalf("plain tool is marked control: %s", plain)
+	}
+	control, err := json.Marshal(ToolDef{Name: "request_approval", Control: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(control), `"control":true`) {
+		t.Fatalf("control mark is lost: %s", control)
+	}
+	var decoded ToolDef
+	if err := json.Unmarshal(control, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.Control {
+		t.Fatalf("decoded tool lost the control mark: %+v", decoded)
+	}
+}

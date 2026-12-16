@@ -299,9 +299,12 @@ func newSessionID() (string, error) {
 }
 
 func replyTexts(reply core.Reply) []string {
-	texts := make([]string, 0, 1+len(reply.Answers))
+	texts := make([]string, 0, 2+len(reply.Answers))
 	if reply.Text != "" {
 		texts = append(texts, reply.Text)
+	}
+	if len(reply.Payload) > 0 {
+		texts = append(texts, string(reply.Payload))
 	}
 	for _, answer := range reply.Answers {
 		texts = append(texts, answer.Values...)

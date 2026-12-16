@@ -338,6 +338,7 @@ func cloneState(state core.SessionState) core.SessionState {
 	}
 	if state.PendingInput != nil {
 		pending := *state.PendingInput
+		pending.Payload = append(json.RawMessage(nil), pending.Payload...)
 		pending.FreeText = append([]core.FreeTextQuestion(nil), pending.FreeText...)
 		pending.Choices = append([]core.ChoiceQuestion(nil), pending.Choices...)
 		for i := range pending.Choices {

@@ -680,3 +680,132 @@ func TestProviderAdapterCarriesTypedFailure(t *testing.T) {
 		})
 	}
 }
+
+type approvalInput struct {
+	Summary string `json:"summary"`
+}
+
+func registerApproval(t *testing.T, r *Registry, handler func(context.Context, string, approvalInput) (struct{}, error)) {
+	t.Helper()
+	err := Register(r, Typed[approvalInput, struct{}]{
+		Name: "request_approval", Control: true,
+		Handler: func(ctx context.Context, callID string, in approvalInput) (struct{}, error) {
+			return handler(ctx, callID, in)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParkDeclarationSurvivesExecutionAndProvider(t *testing.T) {
+	registry := NewRegistry()
+	payload := json.RawMessage(`{"plan":"restart nginx"}`)
+	registerApproval(t, registry, func(context.Context, string, approvalInput) (struct{}, error) {
+		return struct{}{}, Park(core.Interaction{Kind: "approval", Title: "Approve", Payload: payload})
+	})
+	call := core.ToolCall{ID: "c1", Name: "request_approval", Arguments: json.RawMessage(`{"summary":"restart nginx"}`)}
+	_, err := registry.Execute(context.Background(), call)
+	declared, ok := ParkOf(err)
+	if !ok {
+		t.Fatalf("registry error = %v, want a park declaration", err)
+	}
+	if declared.Kind != "approval" || string(declared.Payload) != string(payload) {
+		t.Fatalf("declared interaction = %+v", declared)
+	}
+	_, providerErr := NewProvider(registry).Execute(context.Background(), "request_approval", call.Arguments)
+	throughProvider, ok := ParkOf(providerErr)
+	if !ok || throughProvider.Kind != "approval" {
+		t.Fatalf("provider error = %v, want the same declaration", providerErr)
+	}
+}
+
+func TestParkWithoutKindDeclaresNothing(t *testing.T) {
+	err := Park(core.Interaction{Title: "Approve"})
+	if err == nil || err.Error() != prompts.InteractionKindRequired() {
+		t.Fatalf("park without kind = %v, want the kind requirement text", err)
+	}
+	if _, ok := ParkOf(err); ok {
+		t.Fatal("park without kind produced a declaration")
+	}
+	registry := NewRegistry()
+	registerApproval(t, registry, func(context.Context, string, approvalInput) (struct{}, error) {
+		return struct{}{}, Park(core.Interaction{Title: "Approve"})
+	})
+	_, err = registry.Execute(context.Background(), core.ToolCall{ID: "c1", Name: "request_approval", Arguments: json.RawMessage(`{"summary":"x"}`)})
+	if err == nil || err.Error() != prompts.InteractionKindRequired() || core.FailureOf(err) != core.ToolFailureToolError {
+		t.Fatalf("execution error = %v (failure %q)", err, core.FailureOf(err))
+	}
+}
+
+func TestRemoteControlToolKeepsControlMark(t *testing.T) {
+	registry := NewRegistry()
+	definition := core.ToolDef{
+		Name: "request_approval", Description: "Approve",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}},"additionalProperties":false}`),
+		Control:     true,
+	}
+	if err := registry.RegisterRemote(definition, testProvider{}); err != nil {
+		t.Fatalf("control definition without timeout_millis rejected: %v", err)
+	}
+	if !registry.IsControl("request_approval") {
+		t.Fatal("remote control tool lost the control mark")
+	}
+	found := false
+	for _, discovered := range registry.Discover() {
+		if discovered.Name == "request_approval" {
+			found = discovered.Control
+		}
+	}
+	if !found {
+		t.Fatal("discovered definitions lost the control mark")
+	}
+}
+
+func TestNonControlToolCannotPark(t *testing.T) {
+	registry := NewRegistry()
+	err := Register(registry, Typed[approvalInput, struct{}]{
+		Name: "request_approval", TimeoutMillis: 30_000,
+		Handler: func(context.Context, string, approvalInput) (struct{}, error) {
+			return struct{}{}, Park(core.Interaction{Kind: "approval", Title: "Approve"})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "c1", Name: "request_approval", Arguments: json.RawMessage(`{"summary":"x"}`)})
+	if err == nil || result.Error != prompts.ToolNotInteractive("request_approval") {
+		t.Fatalf("result = %+v, err = %v, want the interactive-tool rejection", result, err)
+	}
+	if core.FailureOf(err) != core.ToolFailureToolError {
+		t.Fatalf("failure = %q, want tool_error", core.FailureOf(err))
+	}
+	if _, ok := ParkOf(err); ok {
+		t.Fatal("non-control park declaration survived the execution boundary")
+	}
+}
+
+func TestDuplicateParkDeclarationRejected(t *testing.T) {
+	registry := NewRegistry()
+	registerApproval(t, registry, func(context.Context, string, approvalInput) (struct{}, error) {
+		return struct{}{}, errors.Join(
+			Park(core.Interaction{Kind: "approval", Title: "First"}),
+			Park(core.Interaction{Kind: "approval", Title: "Second"}),
+		)
+	})
+	result, err := registry.Execute(context.Background(), core.ToolCall{ID: "c1", Name: "request_approval", Arguments: json.RawMessage(`{"summary":"x"}`)})
+	if err == nil || result.Error != prompts.ToolParkDuplicate() {
+		t.Fatalf("result = %+v, err = %v, want the duplicate declaration rejection", result, err)
+	}
+	if _, ok := ParkOf(err); ok {
+		t.Fatal("duplicate declaration was accepted as a single one")
+	}
+}
+
+type testProvider struct{}
+
+func (testProvider) Discover(context.Context, []string) ([]core.ToolDef, error) { return nil, nil }
+
+func (testProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errors.New("remote execution is not expected")
+}

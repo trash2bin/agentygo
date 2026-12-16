@@ -1,5 +1,5 @@
-// Package control — контракт control-тулов агента (ask_user):
-// структуры-аргументы, генерируемые схемы и хендлеры на узком интерфейсе сессии.
+// Package control — контракт встроенных control-тулов агента (ask_user):
+// структуры-аргументы, генерируемые схемы и хендлеры, объявляющие ожидаемый ввод.
 package control
 
 import (
@@ -29,7 +29,7 @@ func (AskUserInput) JSONSchemaExtend(s *jsonschema.Schema) {
 	}
 }
 
-func (in AskUserInput) interaction(callID string) (core.Interaction, error) {
+func (in AskUserInput) interaction() (core.Interaction, error) {
 	seen := make(map[string]struct{}, len(in.FreeText)+len(in.Choices))
 	for _, question := range in.FreeText {
 		if _, duplicate := seen[question.ID]; duplicate {
@@ -43,5 +43,5 @@ func (in AskUserInput) interaction(callID string) (core.Interaction, error) {
 		}
 		seen[question.ID] = struct{}{}
 	}
-	return core.Interaction{ID: callID, Title: in.Title, FreeText: in.FreeText, Choices: in.Choices}, nil
+	return core.Interaction{Kind: core.InteractionKindQuestion, Title: in.Title, FreeText: in.FreeText, Choices: in.Choices}, nil
 }

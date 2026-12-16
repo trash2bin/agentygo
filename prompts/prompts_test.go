@@ -75,6 +75,21 @@ func TestPromptTexts(t *testing.T) {
 			want: "this call was cancelled before it returned a result: its outcome is unknown, do not assume it did not run\n",
 		},
 		{
+			name: "ToolNotInteractive",
+			got:  ToolNotInteractive("change_server"),
+			want: `tool "change_server" cannot wait for the user: only a control tool may declare pending user input`,
+		},
+		{
+			name: "InteractionKindRequired",
+			got:  InteractionKindRequired(),
+			want: "an interactive tool must declare the kind of the interaction it waits for",
+		},
+		{
+			name: "ToolParkDuplicate",
+			got:  ToolParkDuplicate(),
+			want: "the tool declared pending user input more than once in one call",
+		},
+		{
 			name: "AskUserSinglePending",
 			got:  AskUserSinglePending(),
 			want: "another questionnaire is already waiting for the user, so this call was rejected",
@@ -106,6 +121,9 @@ func TestModelTextsHaveNoCyrillic(t *testing.T) {
 		"ToolTimeout":                ToolTimeout("name", 30*time.Second),
 		"ToolCallInterrupted":        ToolCallInterrupted(),
 		"ToolCallCancelled":          ToolCallCancelled(),
+		"ToolNotInteractive":         ToolNotInteractive("name"),
+		"InteractionKindRequired":    InteractionKindRequired(),
+		"ToolParkDuplicate":          ToolParkDuplicate(),
 	}
 	for name, text := range accessors {
 		t.Run(name, func(t *testing.T) {

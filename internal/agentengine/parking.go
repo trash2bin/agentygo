@@ -2,6 +2,7 @@ package agentengine
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync/atomic"
 	"time"
@@ -11,7 +12,12 @@ import (
 
 var afterParkPublish atomic.Pointer[func(*runtimeSession)]
 
-func (s *Engine) park(session *runtimeSession) error {
+// park объявляет ожидаемый ввод и фиксирует паузу: состояние ожидания появляется
+// только здесь, а не в хендлере тула.
+func (s *Engine) park(session *runtimeSession, pending core.Interaction) error {
+	if session.ephemeral {
+		return errors.New("ephemeral session cannot wait for user input")
+	}
 	// сторож снимается до проверки контекста, чтобы пауза не публиковалась с отменой.
 	session.stopGuard()
 	if err := session.ctx.Err(); err != nil {
@@ -22,8 +28,11 @@ func (s *Engine) park(session *runtimeSession) error {
 	session.mu.Lock()
 	session.budget.stopActive()
 	session.state.ExpiresAtUnixMillis = expiresAt(s.deps.Loop.ParkingTTLMillis)
+	session.state.PendingInput = &pending
+	session.state.PendingCallID = pending.ID
 	session.mu.Unlock()
 	if err := s.transition(session, evPark); err != nil {
+		session.clearPending()
 		return err
 	}
 	publication := session.publicationSignal()
@@ -49,7 +58,7 @@ func (s *Engine) park(session *runtimeSession) error {
 
 func (s *Engine) abortPark(session *runtimeSession, publication chan struct{}) {
 	session.mu.Lock()
-	session.state.ExpiresAtUnixMillis = 0
+	session.clearPendingLocked()
 	session.mu.Unlock()
 	if err := s.transition(session, evAbortPark); err != nil {
 		s.deps.Logger.Error("abort failed pause", "session_id", session.id, "error", err)

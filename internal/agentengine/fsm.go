@@ -235,6 +235,10 @@ func (s *Engine) detachedContext() (context.Context, context.CancelFunc) {
 func (session *runtimeSession) clearPending() {
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	session.clearPendingLocked()
+}
+
+func (session *runtimeSession) clearPendingLocked() {
 	session.state.PendingInput = nil
 	session.state.PendingCallID = ""
 	session.state.ExpiresAtUnixMillis = 0

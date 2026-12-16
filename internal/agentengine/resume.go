@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/trash2bin/agentygo/core"
-	"github.com/trash2bin/agentygo/internal/control"
 	"github.com/trash2bin/agentygo/prompts"
 	"github.com/trash2bin/agentygo/store"
 )
@@ -178,7 +177,7 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 		}
 		s.startBudgetGuard(session)
 		text, err := s.runLoop(session)
-		if !errors.Is(err, control.ErrParked) {
+		if !errors.Is(err, errParked) {
 			session.setFinalText(text)
 		}
 		return err
@@ -229,12 +228,21 @@ func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionSt
 	if state.PendingInput == nil || state.PendingCallID == "" {
 		return nil
 	}
-	declined := reply.Declined || reply.Text != "" || len(reply.Answers) == 0
-	result := core.ToolResult{CallID: state.PendingCallID, Name: control.AskUserName}
-	if declined {
+	name := pendingCallName(session.historySnapshot(), state.PendingCallID)
+	if name == "" {
+		return fmt.Errorf("pending tool call %q is missing from history", state.PendingCallID)
+	}
+	declined := reply.Declined || reply.Text != "" || len(reply.Answers) == 0 && len(reply.Payload) == 0
+	result := core.ToolResult{CallID: state.PendingCallID, Name: name}
+	switch {
+	case declined:
 		result.Error = prompts.AskUserDeclined()
-	} else if encoded, err := json.Marshal(reply); err == nil {
-		result.Output = encoded
+	case len(reply.Payload) > 0:
+		result.Output = reply.Payload
+	default:
+		if encoded, err := json.Marshal(reply); err == nil {
+			result.Output = encoded
+		}
 	}
 	if err := s.appendMessage(session, core.Message{
 		Role:  core.RoleTool,
@@ -246,6 +254,17 @@ func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionSt
 		return s.appendMessage(session, core.Message{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: reply.Text}}})
 	}
 	return nil
+}
+
+func pendingCallName(history []core.Message, callID string) string {
+	for _, message := range history {
+		for _, part := range message.Parts {
+			if part.ToolCall != nil && part.ToolCall.ID == callID {
+				return part.ToolCall.Name
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Engine) stopParked(session *runtimeSession) {

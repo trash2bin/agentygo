@@ -191,11 +191,28 @@ The factory is a required dependency and returning nil from it is an error: the
 consumer is responsible for handing it a provider usable for request-less sessions.
 The engine builds a per-session registry from those definitions, so schema validation,
 timeouts and per-tool rate limits stay inside the kernel and the provider only
-executes. Every definition has to declare `timeout_millis`; a provider tool that is
-invalid — broken schema, missing `timeout_millis`, or a name taken by a control tool —
-refuses the start of the session, so the model never silently gets a set that lost a
-tool. `Options: agent.Options{SkipInvalidProviderTools: true}` restores the old
+executes. Every non-control definition has to declare `timeout_millis`; a provider
+tool that is invalid — broken schema, missing `timeout_millis`, a name taken by a
+control tool, or a control tool in an ephemeral session — refuses the start of the
+session, so the model never silently gets a set that lost a tool. `Options: agent.Options{SkipInvalidProviderTools: true}` restores the old
 behaviour: the tool is logged and skipped, the session runs with the rest.
+
+A control tool of your own parks the session the same way `ask_user` does. Mark it
+with `Control: true` in `tools.Typed` — the mark travels in the tool description
+(`core.ToolDef.Control`), so a tool coming from a provider keeps it — and return
+`tools.Park(core.Interaction{...})` from the handler. `Interaction.Kind` names the
+request for the front: the built-in questionnaire uses `question` and is described
+by its `free_text`/`choices` lists; any other kind is yours, and the opaque
+`Payload` carries whatever the card needs. The handler writes nothing into the
+session state: the pending input appears only when the engine actually parks, so a
+handler that returns another error parks nothing, and the request id is assigned by
+the runtime from the call id. Only a control tool may park: a plain tool returning
+`tools.Park` closes with a `tool_error`, and control tools take no call quota, usage
+record, declared timeout or rate limit. The answer arrives as
+`core.Reply{Payload: ...}` — the parked call is closed with its own name from the
+history and the payload becomes the tool output verbatim (the built-in questionnaire
+keeps the old JSON `Reply` output), a decline closes it with an error, and the tool
+handler is not called again on resume.
 
 `Guard` has no default on purpose: `agent.NilGuard{}` disables input checking
 visibly instead of by omission. `Options: agent.Options{DisableAskUser: true}`
@@ -270,11 +287,12 @@ this process — an orphaned running session from a dead process or a pause with
 channel: the state turns `cancelled`, one result record with the stored counters and
 usage is written, and a finished session rejects the call with `ErrSessionFinished`.
 
-The questionnaire a session parks on is a `core.Interaction` with two lists:
-`free_text` for questions the user answers in their own words, and `choices` for
-questions answered from `options`, where `multiple` marks a multi-select. Question
-ids are unique across both lists; a `core.Reply` references them by `question_id`
-and carries `values` for a selection or `text` for free-form words. Upgrading across
+The questionnaire a session parks on is a `core.Interaction` of kind `question` with
+two lists: `free_text` for questions the user answers in their own words, and
+`choices` for questions answered from `options`, where `multiple` marks a
+multi-select. Question ids are unique across both lists; a `core.Reply` references
+them by `question_id` and carries `values` for a selection or `text` for free-form
+words. A request saved before the kind existed reads as `question`. Upgrading across
 a parked session is not supported: `pending_input` written by an older version
 decodes silently and loses its choices, so finish or cancel parked sessions before
 the upgrade.

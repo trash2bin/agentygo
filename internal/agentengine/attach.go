@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/trash2bin/agentygo/core"
-	"github.com/trash2bin/agentygo/internal/control"
 	"github.com/trash2bin/agentygo/prompts"
 	"github.com/trash2bin/agentygo/store"
 )
@@ -137,7 +136,7 @@ func (s *Engine) resumeInterrupted(session *runtimeSession) {
 		}
 		s.startBudgetGuard(session)
 		text, err := s.runLoop(session)
-		if !errors.Is(err, control.ErrParked) {
+		if !errors.Is(err, errParked) {
 			session.setFinalText(text)
 		}
 		return err

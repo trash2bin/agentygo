@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -408,5 +409,34 @@ func TestLoadContextReturnsHistory(t *testing.T) {
 	empty, err := storage.LoadContext(ctx, "missing")
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("context of an unknown dialogue = %+v, %v, want empty", empty, err)
+	}
+}
+
+// Снимок состояния с ожидающим вводом не разделяет полезную нагрузку с сохранённым
+// состоянием: правка прочитанного запроса не меняет store.
+func TestLoadStateClonesPendingKindAndPayload(t *testing.T) {
+	memory := NewMemory(core.Budget{})
+	ctx := context.Background()
+	state := resumeState()
+	payload := json.RawMessage(`{"plan":"restart nginx"}`)
+	state.PendingInput = &core.Interaction{ID: "ask-1", Kind: "approval", Title: "Approve", Payload: payload}
+	if err := memory.CommitTurn(ctx, state, nil); err != nil {
+		t.Fatalf("commit state: %v", err)
+	}
+	loaded, err := memory.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.PendingInput.Kind != "approval" || string(loaded.PendingInput.Payload) != string(payload) {
+		t.Fatalf("loaded pending input = %+v, want kind and payload", loaded.PendingInput)
+	}
+	loaded.PendingInput.Kind = "tampered"
+	loaded.PendingInput.Payload[0] = '['
+	again, err := memory.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state again: %v", err)
+	}
+	if again.PendingInput.Kind != "approval" || string(again.PendingInput.Payload) != string(payload) {
+		t.Fatalf("stored pending input changed through the snapshot: %+v", again.PendingInput)
 	}
 }

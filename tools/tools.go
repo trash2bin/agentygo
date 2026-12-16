@@ -26,7 +26,6 @@ type ToolProvider = core.ToolProvider
 type registeredTool struct {
 	definition core.ToolDef
 	schema     *jsonschema.Schema
-	control    bool
 	execute    func(context.Context, core.ToolCall) (json.RawMessage, error)
 }
 
@@ -91,11 +90,10 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 	}
 	return r.register(registeredTool{
 		definition: core.ToolDef{
-			Name: tool.Name, Description: tool.Description, InputSchema: raw,
-			CallLimit: tool.CallLimit, TimeoutMillis: tool.TimeoutMillis, MaxArgumentsBytes: tool.MaxArgumentsBytes,
+			Name: tool.Name, Description: tool.Description, InputSchema: raw, CallLimit: tool.CallLimit,
+			TimeoutMillis: tool.TimeoutMillis, MaxArgumentsBytes: tool.MaxArgumentsBytes, Control: tool.Control,
 		},
-		schema:  compiled,
-		control: tool.Control,
+		schema: compiled,
 		execute: func(ctx context.Context, call core.ToolCall) (json.RawMessage, error) {
 			var in In
 			if err := json.Unmarshal(call.Arguments, &in); err != nil {
@@ -112,6 +110,49 @@ func Register[In, Out any](r *Registry, tool Typed[In, Out]) error {
 			return encoded, nil
 		},
 	})
+}
+
+// объявление ожидаемого ввода человека: его возвращает хендлер control-тула, а ядро паркует по нему сессию.
+type parkDeclaration struct {
+	interaction core.Interaction
+}
+
+func (d *parkDeclaration) Error() string { return "tool declared pending user input" }
+
+// Park объявляет ожидаемый ввод человека; пустой вид запроса объявления не создаёт.
+func Park(interaction core.Interaction) error {
+	if interaction.Kind == "" {
+		return errors.New(prompts.InteractionKindRequired())
+	}
+	return &parkDeclaration{interaction: interaction}
+}
+
+// ParkOf извлекает объявление ожидаемого ввода из ошибки хендлера.
+func ParkOf(err error) (core.Interaction, bool) {
+	declarations := parkDeclarations(err)
+	if len(declarations) != 1 {
+		return core.Interaction{}, false
+	}
+	return declarations[0].interaction, true
+}
+
+func parkDeclarations(err error) []*parkDeclaration {
+	var found []*parkDeclaration
+	if err == nil {
+		return found
+	}
+	if declaration, ok := err.(*parkDeclaration); ok {
+		return append(found, declaration)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return parkDeclarations(wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, inner := range wrapped.Unwrap() {
+			found = append(found, parkDeclarations(inner)...)
+		}
+	}
+	return found
 }
 
 // Provider адаптер реестра к ToolProvider: описания отдаются в порядке имени.
@@ -165,7 +206,7 @@ func (r *Registry) register(item registeredTool) error {
 	if !validName.MatchString(definition.Name) {
 		return fmt.Errorf("tool name %q is invalid", definition.Name)
 	}
-	if !item.control && definition.TimeoutMillis == 0 {
+	if !definition.Control && definition.TimeoutMillis == 0 {
 		return fmt.Errorf("tool %q must declare timeout_millis", definition.Name)
 	}
 	if len(definition.InputSchema) > maxSchemaBytes {
@@ -207,7 +248,7 @@ func (r *Registry) IsControl(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	item, ok := r.items[name]
-	return ok && item.control
+	return ok && item.definition.Control
 }
 
 func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolResult, error) {
@@ -233,6 +274,9 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 		}
 	}
 	output, err := r.run(ctx, tool, call)
+	if err != nil {
+		err = rejectPark(err, tool.definition, call.Name)
+	}
 	result := core.ToolResult{CallID: call.ID, Name: call.Name, Output: output}
 	if err != nil {
 		err = classifyFailure(ctx, err)
@@ -242,8 +286,22 @@ func (r *Registry) Execute(ctx context.Context, call core.ToolCall) (core.ToolRe
 	return result, nil
 }
 
+// граница исполнения: парковать вправе только control-тул,
+// второе объявление в одном вызове — баг тула.
+func rejectPark(err error, definition core.ToolDef, toolName string) error {
+	declarations := parkDeclarations(err)
+	switch {
+	case len(declarations) == 0 || definition.Control && len(declarations) == 1:
+		return err
+	case !definition.Control:
+		return failureError(core.ToolFailureToolError, errors.New(prompts.ToolNotInteractive(toolName)))
+	default:
+		return failureError(core.ToolFailureToolError, errors.New(prompts.ToolParkDuplicate()))
+	}
+}
+
 func (r *Registry) run(ctx context.Context, tool registeredTool, call core.ToolCall) (json.RawMessage, error) {
-	if tool.control || tool.definition.TimeoutMillis < 1 {
+	if tool.definition.Control || tool.definition.TimeoutMillis < 1 {
 		return tool.execute(ctx, call)
 	}
 	timeout := time.Duration(tool.definition.TimeoutMillis) * time.Millisecond

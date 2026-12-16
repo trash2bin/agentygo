@@ -61,6 +61,8 @@ type ToolDef struct {
 	TimeoutMillis int `json:"timeout_millis,omitempty"`
 	// MaxArgumentsBytes > 0 предел аргументов вызова, ≤ 0 не объявлен.
 	MaxArgumentsBytes int `json:"max_arguments_bytes,omitempty"`
+	// Control метка control-тула: исполнение вне квот, учёта usage и гейта частоты.
+	Control bool `json:"control,omitempty"`
 }
 
 type Usage struct {
@@ -148,10 +150,19 @@ func FailureOf(err error) ToolFailure {
 	return ToolFailureToolError
 }
 
-// Interaction опросник: вопросы свободного текста и выбора идут двумя списками.
+// InteractionKind вид интерактивного запроса: фронт выбирает форму показа по нему.
+type InteractionKind string
+
+// InteractionKindQuestion опросник: форма запроса описана списками вопросов.
+const InteractionKindQuestion InteractionKind = "question"
+
+// Interaction запрос человеку: вид и непрозрачная полезная нагрузка тула приложения,
+// у опросника — вопросы свободного текста и выбора двумя списками.
 type Interaction struct {
 	ID       string             `json:"id,omitempty"`
+	Kind     InteractionKind    `json:"kind,omitempty"`
 	Title    string             `json:"title,omitempty"`
+	Payload  json.RawMessage    `json:"payload,omitempty"`
 	FreeText []FreeTextQuestion `json:"free_text,omitempty" jsonschema:"minItems=1"`
 	Choices  []ChoiceQuestion   `json:"choices,omitempty" jsonschema:"minItems=1"`
 }
@@ -176,10 +187,12 @@ type Option struct {
 }
 
 type Reply struct {
-	Text     string   `json:"text,omitempty"`
-	Answers  []Answer `json:"answers,omitempty"`
-	Declined bool     `json:"declined,omitempty"`
-	Cancel   bool     `json:"cancel,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Answers []Answer `json:"answers,omitempty"`
+	// Payload ответ тулу приложения в форме этого тула: ядро его не толкует.
+	Payload  json.RawMessage `json:"payload,omitempty"`
+	Declined bool            `json:"declined,omitempty"`
+	Cancel   bool            `json:"cancel,omitempty"`
 }
 
 type Answer struct {

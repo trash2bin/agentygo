@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -21,18 +20,10 @@ import (
 	"github.com/trash2bin/agentygo/tools"
 )
 
-type fakeSession struct {
-	pending []core.Interaction
-}
-
-func (s *fakeSession) SetPending(interaction core.Interaction) {
-	s.pending = append(s.pending, interaction)
-}
-
-func newControlRegistry(t *testing.T, session Session) *tools.Registry {
+func newControlRegistry(t *testing.T) *tools.Registry {
 	t.Helper()
 	registry := tools.NewRegistry()
-	if err := RegisterAll(registry, session); err != nil {
+	if err := RegisterAll(registry); err != nil {
 		t.Fatal(err)
 	}
 	return registry
@@ -51,28 +42,28 @@ func rejected(t *testing.T, registry *tools.Registry, call string) string {
 }
 
 func TestAskUserRejectsEmptyQuestionID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"","title":"Title"}]}`)
+	message := rejected(t, newControlRegistry(t), `{"free_text":[{"id":"","title":"Title"}]}`)
 	if !strings.Contains(message, "/free_text/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyQuestionTitle(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"q","title":""}]}`)
+	message := rejected(t, newControlRegistry(t), `{"free_text":[{"id":"q","title":""}]}`)
 	if !strings.Contains(message, "/free_text/0/title") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"","label":"Red"}]}]}`)
+	message := rejected(t, newControlRegistry(t), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"","label":"Red"}]}]}`)
 	if !strings.Contains(message, "/choices/0/options/0/id") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyOptionLabel(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"red","label":""}]}]}`)
+	message := rejected(t, newControlRegistry(t), `{"choices":[{"id":"q","title":"Pick","options":[{"id":"red","label":""}]}]}`)
 	if !strings.Contains(message, "/choices/0/options/0/label") || !strings.Contains(message, "minLength") {
 		t.Fatalf("message = %q", message)
 	}
@@ -81,14 +72,14 @@ func TestAskUserRejectsEmptyOptionLabel(t *testing.T) {
 // Обязательность вариантов у выбора выражена обычным required: отказ указывает
 // на конкретное поле списка выбора, а не на невыполненное условие.
 func TestAskUserRejectsChoiceWithoutOptions(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"choices":[{"id":"color","title":"Pick a color"}]}`)
+	message := rejected(t, newControlRegistry(t), `{"choices":[{"id":"color","title":"Pick a color"}]}`)
 	if !strings.Contains(message, "missing property 'options'") || !strings.Contains(message, "/choices/0") {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestAskUserRejectsEmptyQuestionnaire(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{}`)
+	message := rejected(t, newControlRegistry(t), `{}`)
 	if !strings.Contains(message, "anyOf") || !strings.Contains(message, "missing property 'free_text'") {
 		t.Fatalf("message = %q", message)
 	}
@@ -96,7 +87,7 @@ func TestAskUserRejectsEmptyQuestionnaire(t *testing.T) {
 
 // Поле kind осталось только у старой формы: для новой это поле вне схемы.
 func TestAskUserRejectsKindField(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"free_text":[{"id":"q","kind":"text","title":"Title"}]}`)
+	message := rejected(t, newControlRegistry(t), `{"free_text":[{"id":"q","kind":"text","title":"Title"}]}`)
 	if !strings.Contains(message, "additional properties 'kind' not allowed") {
 		t.Fatalf("message = %q", message)
 	}
@@ -105,36 +96,46 @@ func TestAskUserRejectsKindField(t *testing.T) {
 // Идентификаторы уникальны в пределах опросника: схема это правило не выражает,
 // поэтому отказ приходит из хендлера текстом из источника промптов.
 func TestAskUserRejectsDuplicateQuestionID(t *testing.T) {
-	session := &fakeSession{}
-	message := rejected(t, newControlRegistry(t, session), `{"free_text":[{"id":"q","title":"One"}],"choices":[{"id":"q","title":"Two","options":[{"id":"a","label":"A"}]}]}`)
-	if message != prompts.AskUserDuplicateQuestionID("q") {
-		t.Fatalf("message = %q", message)
+	registry := newControlRegistry(t)
+	result, err := registry.Execute(context.Background(), core.ToolCall{
+		ID: "ask-1", Name: AskUserName,
+		Arguments: json.RawMessage(`{"free_text":[{"id":"q","title":"One"}],"choices":[{"id":"q","title":"Two","options":[{"id":"a","label":"A"}]}]}`),
+	})
+	if err == nil || result.Error != prompts.AskUserDuplicateQuestionID("q") {
+		t.Fatalf("result = %+v, err = %v", result, err)
 	}
-	if len(session.pending) != 0 {
-		t.Fatalf("rejected call parked the session: %+v", session)
+	if _, ok := tools.ParkOf(err); ok {
+		t.Fatal("rejected call declared pending input")
 	}
 }
 
 func TestAskUserRejectedCallNeverReachesHandler(t *testing.T) {
-	session := &fakeSession{}
-	registry := newControlRegistry(t, session)
-	rejected(t, registry, `{}`)
-	if len(session.pending) != 0 {
-		t.Fatalf("handler ran on rejected call: %+v", session)
+	registry := newControlRegistry(t)
+	_, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: AskUserName, Arguments: json.RawMessage(`{}`)})
+	if err == nil {
+		t.Fatal("empty questionnaire accepted")
+	}
+	if _, ok := tools.ParkOf(err); ok {
+		t.Fatal("rejected call declared pending input")
 	}
 }
 
 // Валидный вызов не ждёт ответа в горутине: он объявляет ожидаемый ввод
-// и возвращает сентинел парковки.
+// видом question, а идентификатор назначает ядро.
 func TestAskUserValidCallParksSession(t *testing.T) {
-	session := &fakeSession{}
-	registry := newControlRegistry(t, session)
-	_, err := registry.Execute(context.Background(), core.ToolCall{ID: "ask-1", Name: "ask_user", Arguments: json.RawMessage(`{"free_text":[{"id":"q","title":"Question?"}]}`)})
-	if !errors.Is(err, ErrParked) {
-		t.Fatalf("valid call error = %v, want ErrParked", err)
+	registry := newControlRegistry(t)
+	_, err := registry.Execute(context.Background(), core.ToolCall{
+		ID: "ask-1", Name: AskUserName, Arguments: json.RawMessage(`{"free_text":[{"id":"q","title":"Question?"}]}`),
+	})
+	interaction, ok := tools.ParkOf(err)
+	if !ok {
+		t.Fatalf("valid call error = %v, want a park declaration", err)
 	}
-	if len(session.pending) != 1 || session.pending[0].ID != "ask-1" {
-		t.Fatalf("interaction id not filled from call id: %+v", session.pending)
+	if interaction.Kind != core.InteractionKindQuestion || len(interaction.FreeText) != 1 {
+		t.Fatalf("declared interaction = %+v", interaction)
+	}
+	if interaction.ID != "" {
+		t.Fatalf("declared interaction carries an id: %q", interaction.ID)
 	}
 }
 
@@ -306,7 +307,7 @@ func jsonEqual(got, want []byte) bool {
 
 // Идентификатор опроса назначает runtime: присланное моделью поле отклоняется схемой.
 func TestAskUserRejectsModelChosenID(t *testing.T) {
-	message := rejected(t, newControlRegistry(t, &fakeSession{}), `{"id":"model-chosen","free_text":[{"id":"q","title":"Question?"}]}`)
+	message := rejected(t, newControlRegistry(t), `{"id":"model-chosen","free_text":[{"id":"q","title":"Question?"}]}`)
 	if !strings.Contains(message, "additional properties 'id' not allowed") {
 		t.Errorf("rejection does not point at the model-chosen field: %q", message)
 	}
@@ -315,7 +316,7 @@ func TestAskUserRejectsModelChosenID(t *testing.T) {
 // Модель читает Description как есть: кириллица здесь регрессия контракта.
 func TestAskUserDescriptionIsEnglishFromPrompts(t *testing.T) {
 	want := prompts.AskUserDescription()
-	definition, ok := newControlRegistry(t, &fakeSession{}).Definition("ask_user")
+	definition, ok := newControlRegistry(t).Definition("ask_user")
 	if !ok {
 		t.Fatal("ask_user is not registered")
 	}

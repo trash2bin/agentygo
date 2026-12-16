@@ -197,6 +197,18 @@ func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
 	}
 }
 
+// Ответ тулу приложения приходит нагрузкой и не обязан быть опросником:
+// ответы на вопросы, которых не задавали, отклоняются как раньше.
+func TestValidateReplyAcceptsPayloadReply(t *testing.T) {
+	approval := &core.Interaction{ID: "call-1", Kind: "approval", Payload: json.RawMessage(`{"plan":"restart nginx"}`)}
+	if err := validateReply(approval, core.Reply{Payload: json.RawMessage(`{"approved":true}`)}); err != nil {
+		t.Fatalf("payload reply rejected: %v", err)
+	}
+	if err := validateReply(approval, core.Reply{Answers: []core.Answer{{QuestionID: "ghost", Text: "x"}}}); err == nil {
+		t.Fatal("answer to an unasked question was accepted")
+	}
+}
+
 // TestValidateReplyAcceptsOwnWordsOnChoice: фронт может дать свой ответ словами —
 // вместо выбора у одиночного вопроса и вместе с ним у множественного.
 func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {

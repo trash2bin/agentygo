@@ -6,11 +6,14 @@ import (
 	"fmt"
 
 	"github.com/trash2bin/agentygo/core"
-	"github.com/trash2bin/agentygo/internal/control"
 	"github.com/trash2bin/agentygo/llm"
 	"github.com/trash2bin/agentygo/prompts"
 	"github.com/trash2bin/agentygo/store"
+	"github.com/trash2bin/agentygo/tools"
 )
+
+// внутренний сигнал loop: сессия припаркована, горутина завершается.
+var errParked = errors.New("session parked awaiting user reply")
 
 func (s *Engine) run(session *runtimeSession, initialText string) {
 	s.execute(session, func() error {
@@ -18,7 +21,7 @@ func (s *Engine) run(session *runtimeSession, initialText string) {
 			return err
 		}
 		text, err := s.runLoop(session)
-		if !errors.Is(err, control.ErrParked) {
+		if !errors.Is(err, errParked) {
 			session.setFinalText(text)
 		}
 		return err
@@ -46,7 +49,7 @@ func (s *Engine) execute(session *runtimeSession, body func() error) {
 			status = core.StatusFailed
 			s.deps.Logger.Error("agent loop panic", "session_id", session.id, "panic", recovered)
 		}
-		if errors.Is(runErr, control.ErrParked) {
+		if errors.Is(runErr, errParked) {
 			return
 		}
 		s.finalize(session, status, runErr)
@@ -169,6 +172,7 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 			return "", err
 		}
 		parkIndex := -1
+		var parked core.Interaction
 		for i, call := range calls {
 			if !session.toolSet.IsControl(call.Name) {
 				continue
@@ -179,7 +183,10 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 			}
 			result, err := session.toolSet.Execute(session.ctx, call)
 			if err != nil {
-				if errors.Is(err, control.ErrParked) {
+				if interaction, ok := tools.ParkOf(err); ok {
+					// идентификатор запроса назначает runtime из идентификатора вызова.
+					interaction.ID = call.ID
+					parked = interaction
 					parkIndex = i
 					continue
 				}
@@ -193,24 +200,18 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 			if err := s.appendToolResults(session, results, parkIndex); err != nil {
 				return "", err
 			}
-			session.mu.Lock()
-			pending := session.state.PendingInput
-			session.mu.Unlock()
-			if pending == nil {
-				return "", errors.New("parked session has no pending interaction")
-			}
-			if err := s.park(session); err != nil {
+			if err := s.park(session, parked); err != nil {
 				return "", err
 			}
-			interaction := *pending
+			interaction := parked
 			// закрытый канал после замещения паузы — пауза без финализации.
 			if err := s.emit(session, core.Event{Kind: core.EventInteraction, Interaction: &interaction}); err != nil {
 				if errors.Is(err, errEventStreamClosed) {
-					return "", control.ErrParked
+					return "", errParked
 				}
 				return "", err
 			}
-			return "", control.ErrParked
+			return "", errParked
 		}
 		if err := s.appendToolResults(session, results, -1); err != nil {
 			return "", err

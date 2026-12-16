@@ -9,7 +9,7 @@ import (
 )
 
 func TestFinishIsNotRegistered(t *testing.T) {
-	registry := newControlRegistry(t, &fakeSession{})
+	registry := newControlRegistry(t)
 	if registry.IsControl("finish") {
 		t.Fatal("finish must not be a control tool")
 	}

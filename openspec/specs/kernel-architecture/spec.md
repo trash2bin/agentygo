@@ -20,7 +20,8 @@
    ├── agent                          фасад сессии: Service + Dependencies
    │      └── internal/agentengine    движок: FSM, loop, parking, budget, attach/resume,
    │                                  сверка висящих вызовов истории
-   │              └── internal/control    control-тулы (ask_user): аргументы, схемы, хендлеры
+   │              └── internal/control    встроенный control-тул (ask_user): аргументы, схемы,
+   │                                       хендлеры; объявляет вид запроса, в состояние не пишет
    ├── core                           значения протокола: Message, Part, Event, Session, Usage
    ├── store                          интерфейсы записи и чтения + Memory
    │      └── store/filestore         файловая реализация для прода
@@ -45,10 +46,10 @@
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
 | `agent` | `NewService`, `Dependencies`, `Agent` (включая `State` и `Active`), `InputGuard`, `NilGuard` | единственная точка сборки сессии |
-| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `SessionResult`, `StopReason`, `BudgetResource`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
+| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `SessionResult`, `StopReason`, `BudgetResource`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, `Interaction`, `InteractionKind`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
-| `tools` | `ToolProvider` (алиас `core.ToolProvider`), `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |
+| `tools` | `ToolProvider` (алиас `core.ToolProvider`), `NewRegistry`, `Register[In,Out]`, `Typed`, `SchemaOf`, `Park`, `ParkOf`, `Provider`, `NewProvider` | тулы потребителя |
 | `store` | интерфейсы хранилищ, `UsageReader`, `SessionIndex`, `NewMemory`, `LoadDefaultBudget` | хранилища, чтение для фронта и их дефолт |
 | `store/filestore` | `Open(cfg)` | прод-хранилище на диске |
 | `meter` | `Meter`, `NewMemory`, `Noop` | метрики |
@@ -97,8 +98,19 @@ Completions), в историю он не пишется. Необязатель
 собирает сессию без него. Имя тула резервируется его регистрацией, а не литералом
 в `tools`: пока control-тул в наборе, одноимённый тул провайдера отклоняется на
 границе, а без control-тула имя свободно. Невалидный тул провайдера (битая схема,
-имя control-тула, отсутствие `timeout_millis`) роняет запуск сессии;
-`Options.SkipInvalidProviderTools` возвращает прежнее поведение — лог и пропуск.
+имя control-тула, отсутствие `timeout_millis` у не-control тула, control-тул в
+эфемерной сессии) роняет запуск сессии; `Options.SkipInvalidProviderTools`
+возвращает прежнее поведение — лог и пропуск.
+
+Паркующий тул — точка расширения приложения, а не привилегия `ask_user`: метка
+control едет в описании тула (`core.ToolDef.Control`), хендлер объявляет ожидаемый
+ввод через `tools.Park`, ядро читает объявление `tools.ParkOf` и паркует сессию;
+объявление от не-control тула отклоняется на границе реестра. Ожидаемый ввод
+попадает в состояние только на шаге парковки, поэтому «объявил и упал» и двойное
+объявление состояние не портят. `core.Interaction` несёт вид (`Interaction.Kind`) и
+непрозрачную нагрузку (`Payload`), `core.Reply` — `Payload`; ядро их не толкует, а
+возобновление закрывает паркованный вызов его именем из истории и ответом в форме
+тула. Control-тул провайдера не требует `timeout_millis` и не получает гейт частоты.
 
 Провайдер тулов не общий на процесс: запуск может нести своего провайдера
 (`StartRequest.Tools`, необязательное поле) — тогда ядро берёт его для первого
@@ -135,6 +147,11 @@ Completions), в историю он не пишется. Необязатель
 
 ### Отложено
 
+- Хук возобновления паркующего тула (приложение действует внутри ядра в момент
+  ответа человека) — ответ и так приходит результатом вызова в историю.
+- Настройки поведения и цикла на сессию (`Options`/`LoopConfig` в запросе запуска):
+  выключатели остаются на процесс, а разные по правам агенты — это разные сессии
+  со своим провайдером тулов.
 - Связанная с пользователем ручка фасада (`svc.User(userID)` с короткими дверями):
   убирает `userID` из аргументов и делает смешение пользователей невозможным по
   построению; аутентификация и capability-адресация по одному id — возможны, в будущем.

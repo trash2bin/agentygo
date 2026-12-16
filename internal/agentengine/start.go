@@ -312,24 +312,37 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 	toolSet := tools.NewRegistry()
 	// control-тул регистрируется раньше тулов провайдера и занимает имя.
 	if !s.deps.Options.DisableAskUser && !session.ephemeral {
-		if err := control.RegisterAll(toolSet, controlSession{runtime: session}); err != nil {
+		if err := control.RegisterAll(toolSet); err != nil {
 			return fmt.Errorf("register control tools: %w", err)
 		}
 	}
 	for _, definition := range definitions {
-		if err := toolSet.RegisterRemote(definition, provider); err != nil {
+		if err := s.addProviderTool(toolSet, session, provider, definition); err != nil {
 			if !s.deps.Options.SkipInvalidProviderTools {
 				return fmt.Errorf("register tool %q: %w", definition.Name, err)
 			}
-			s.deps.Logger.Error("register parser tool", "session_id", session.id, "tool", definition.Name, "error", err)
-			continue
-		}
-		if err := toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst); err != nil {
-			return err
+			s.deps.Logger.Error("register provider tool", "session_id", session.id, "tool", definition.Name, "error", err)
 		}
 	}
 	session.toolSet = toolSet
 	return nil
+}
+
+// control-описание провайдера не получает гейт частоты и не входит в эфемерную
+// сессию: там парковка невозможна по построению.
+func (s *Engine) addProviderTool(
+	toolSet *tools.Registry, session *runtimeSession, provider tools.ToolProvider, definition core.ToolDef,
+) error {
+	if session.ephemeral && definition.Control {
+		return errors.New("control tool is not allowed in an ephemeral session")
+	}
+	if err := toolSet.RegisterRemote(definition, provider); err != nil {
+		return err
+	}
+	if definition.Control {
+		return nil
+	}
+	return toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst)
 }
 
 func (s *Engine) sessionProvider(session *runtimeSession) (tools.ToolProvider, error) {
