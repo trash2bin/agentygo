@@ -45,7 +45,7 @@
 | Пакет | Что берёт потребитель | Роль |
 |---|---|---|
 | `agent` | `NewService`, `Dependencies`, `Agent` (включая `State` и `Active`), `InputGuard`, `NilGuard` | единственная точка сборки сессии |
-| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
+| `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `SessionResult`, `StopReason`, `BudgetResource`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
 | `tools` | `ToolProvider` (алиас `core.ToolProvider`), `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |

@@ -84,6 +84,7 @@ func (s *Engine) cancelDetached(state core.SessionState) error {
 func (s *Engine) recordDetachedResult(state core.SessionState) {
 	result := core.SessionResult{
 		Status:           core.StatusCancelled,
+		Reason:           core.StopReasonCancelled,
 		Turns:            state.Turns,
 		CostUSD:          state.Usage.CostUSD,
 		ToolCalls:        state.ToolCalls,
@@ -142,18 +143,18 @@ func (s *Engine) resume(session *runtimeSession, reply core.Reply) {
 	}
 	s.execute(session, func() error {
 		if stateErr != nil {
-			return fmt.Errorf("load parked session state: %w", stateErr)
+			return tagStorage(fmt.Errorf("load parked session state: %w", stateErr))
 		}
 		if err := state.Validate(); err != nil {
 			return fmt.Errorf("parked session state is incomplete: %w", err)
 		}
 		history, err := s.deps.Sessions.LoadHistory(session.ctx, state.ConversationID)
 		if err != nil {
-			return fmt.Errorf("load parked conversation history: %w", err)
+			return tagStorage(fmt.Errorf("load parked conversation history: %w", err))
 		}
 		contextMessages, err := s.deps.Sessions.LoadContext(session.ctx, state.ConversationID)
 		if err != nil {
-			return fmt.Errorf("load parked conversation context: %w", err)
+			return tagStorage(fmt.Errorf("load parked conversation context: %w", err))
 		}
 		repairs := interruptedResults(history, state.PendingCallID)
 		repaired := append(append([]core.Message{}, history...), repairs...)

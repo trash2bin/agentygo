@@ -194,3 +194,48 @@ func TestStartRequestJSONDoesNotCarryProvider(t *testing.T) {
 		t.Fatalf("start request JSON leaks the provider field: %s", data)
 	}
 }
+
+func TestStopReasonKnown(t *testing.T) {
+	for _, reason := range []StopReason{
+		StopReasonCompleted, StopReasonBudget, StopReasonCancelled,
+		StopReasonLLMError, StopReasonStorageError, StopReasonInternalError,
+	} {
+		if !reason.Known() {
+			t.Errorf("reason %q is not known", reason)
+		}
+	}
+	for _, reason := range []StopReason{"", "mystery", "COMPLETED"} {
+		if reason.Known() {
+			t.Errorf("reason %q is known", reason)
+		}
+	}
+}
+
+// Запись результата без причины читается пустой причиной: поле аддитивно.
+func TestSessionResultWithoutReasonReadsAsUnclassified(t *testing.T) {
+	legacy := `{"status":"cancelled","turns":2,"cost_usd":0.25,"tool_calls":1,"input_tokens":10,` +
+		`"output_tokens":5,"reasoning_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0}`
+	var result SessionResult
+	if err := json.Unmarshal([]byte(legacy), &result); err != nil {
+		t.Fatalf("decode legacy result: %v", err)
+	}
+	if result.Status != StatusCancelled || result.Reason != "" || result.Reason.Known() || result.BudgetResource != "" {
+		t.Fatalf("legacy result = %+v, want an empty unclassified reason", result)
+	}
+	data, err := json.Marshal(SessionResult{Status: StatusFailed, Reason: StopReasonBudget, BudgetResource: ResourceTurns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"reason":"budget"`, `"budget_resource":"turns"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("result JSON %s misses %s", data, want)
+		}
+	}
+	empty, err := json.Marshal(SessionResult{Status: StatusSucceeded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), `"reason":`) || strings.Contains(string(empty), `"budget_resource":`) {
+		t.Fatalf("empty reason is not omitted: %s", empty)
+	}
+}

@@ -89,6 +89,9 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
 		t.Fatalf("session records = %+v, want one cancelled record", records)
 	}
+	if records[0].Result.Reason != core.StopReasonCancelled {
+		t.Fatalf("detached stop reason = %q, want cancelled", records[0].Result.Reason)
+	}
 	if err := restarted.Stop(context.Background(), session.ID, "u-park-stop-restart"); !errors.Is(err, ErrSessionFinished) {
 		t.Errorf("repeated stop without process = %v, want ErrSessionFinished", err)
 	}
@@ -355,6 +358,9 @@ func TestDetachedReplyCancelWritesResult(t *testing.T) {
 	records := storage.SessionRecords()
 	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
 		t.Fatalf("session records = %+v, want one cancelled record", records)
+	}
+	if records[0].Result.Reason != core.StopReasonCancelled {
+		t.Fatalf("detached stop reason = %q, want cancelled", records[0].Result.Reason)
 	}
 }
 

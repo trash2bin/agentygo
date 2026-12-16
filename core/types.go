@@ -218,17 +218,40 @@ const (
 	StatusCancelled  SessionStatus = "cancelled"
 )
 
+// типизированная причина остановки сессии.
+type StopReason string
+
+const (
+	StopReasonCompleted     StopReason = "completed"
+	StopReasonBudget        StopReason = "budget"
+	StopReasonCancelled     StopReason = "cancelled"
+	StopReasonLLMError      StopReason = "llm_error"
+	StopReasonStorageError  StopReason = "storage_error"
+	StopReasonInternalError StopReason = "internal_error"
+)
+
+func (reason StopReason) Known() bool {
+	switch reason {
+	case StopReasonCompleted, StopReasonBudget, StopReasonCancelled,
+		StopReasonLLMError, StopReasonStorageError, StopReasonInternalError:
+		return true
+	}
+	return false
+}
+
 type SessionResult struct {
-	Status           SessionStatus `json:"status"`
-	Turns            int           `json:"turns"`
-	CostUSD          float64       `json:"cost_usd"`
-	ToolCalls        int           `json:"tool_calls"`
-	InputTokens      int64         `json:"input_tokens"`
-	OutputTokens     int64         `json:"output_tokens"`
-	ReasoningTokens  int64         `json:"reasoning_tokens"`
-	CacheReadTokens  int64         `json:"cache_read_tokens"`
-	CacheWriteTokens int64         `json:"cache_write_tokens"`
-	Error            string        `json:"error,omitempty"`
+	Status           SessionStatus  `json:"status"`
+	Reason           StopReason     `json:"reason,omitempty"`
+	BudgetResource   BudgetResource `json:"budget_resource,omitempty"`
+	Turns            int            `json:"turns"`
+	CostUSD          float64        `json:"cost_usd"`
+	ToolCalls        int            `json:"tool_calls"`
+	InputTokens      int64          `json:"input_tokens"`
+	OutputTokens     int64          `json:"output_tokens"`
+	ReasoningTokens  int64          `json:"reasoning_tokens"`
+	CacheReadTokens  int64          `json:"cache_read_tokens"`
+	CacheWriteTokens int64          `json:"cache_write_tokens"`
+	Error            string         `json:"error,omitempty"`
 }
 
 type Budget struct {

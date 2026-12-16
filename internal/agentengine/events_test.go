@@ -299,6 +299,9 @@ func TestFailedEventCarriesReason(t *testing.T) {
 	if !strings.Contains(failed.Error, "scripted LLM has no response remaining") {
 		t.Fatalf("failed event error = %q, want provider reason", failed.Error)
 	}
+	if failed.Result == nil || failed.Result.Reason != core.StopReasonLLMError {
+		t.Fatalf("failed event result = %+v, want reason llm_error", failed.Result)
+	}
 }
 
 func TestStreamedToolArgumentFragmentsReachFront(t *testing.T) {

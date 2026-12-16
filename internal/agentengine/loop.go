@@ -133,7 +133,7 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 		})
 		session.budget.addUsage(response.Usage)
 		if err != nil {
-			return "", err
+			return "", tagLLM(err)
 		}
 		calls := toolCalls(response.Message)
 		if err := s.appendMessage(session, response.Message); err != nil {
@@ -222,8 +222,11 @@ func (s *Engine) finalize(session *runtimeSession, status core.SessionStatus, ru
 	session.finalize.Do(func() {
 		session.stopGuard()
 		turns, toolCalls, usage, _ := session.budget.snapshot()
+		reason, resource := classifyStopReason(status, runErr)
 		result := core.SessionResult{
 			Status:           status,
+			Reason:           reason,
+			BudgetResource:   resource,
 			Turns:            turns,
 			CostUSD:          usage.CostUSD,
 			ToolCalls:        toolCalls,

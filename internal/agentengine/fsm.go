@@ -221,7 +221,10 @@ func (s *Engine) persistDetached(session *runtimeSession) error {
 	state := s.stateSnapshot(session)
 	ctx, cancel := s.detachedContext()
 	defer cancel()
-	return s.deps.Sessions.CommitTurn(ctx, state, nil)
+	if err := s.deps.Sessions.CommitTurn(ctx, state, nil); err != nil {
+		return tagStorage(err)
+	}
+	return nil
 }
 
 func (s *Engine) detachedContext() (context.Context, context.CancelFunc) {

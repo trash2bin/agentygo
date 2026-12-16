@@ -154,6 +154,15 @@ The clients map is keyed by provider name, so one router can carry several: `ope
 here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both ship
 in `llm/`, and the registry decides which model goes to which provider.
 
+Every session ends with a result that carries a typed stop reason next to the status:
+`completed` (the model answered), `budget` (a budget resource ran out, named separately
+in `budget_resource`: `turns`, `tool_calls`, `cost`, `duration`), `cancelled` (stopped
+by the caller), `llm_error` (the model call failed), `storage_error` (a store read or
+commit failed) and `internal_error` (everything else, including a panic or a broken
+tool set). The reason is classified where the failure happened, travels in the result
+record and in the terminal event, and an old record without it reads as an empty,
+unclassified reason.
+
 Tools you have in the process need no provider of their own: `tools.Register` puts a
 `tools.Typed` tool into a `tools.Registry`, and `tools.NewProvider` hands that
 registry to the kernel as a `tools.ToolProvider` (another name for `core.ToolProvider`). `Discover` then returns the

@@ -30,7 +30,7 @@ func (s *Engine) appendMessageCtx(ctx context.Context, session *runtimeSession, 
 	state := s.stateSnapshot(session)
 	if !session.ephemeral {
 		if err := s.deps.Sessions.CommitTurn(ctx, state, []core.Message{message}); err != nil {
-			return err
+			return tagStorage(err)
 		}
 	}
 	session.mu.Lock()
