@@ -58,7 +58,10 @@ shell — the channel and the mutex — so a reply has somewhere to land, with t
 messages left in the store until then. `Attach` doesn't need that shell: it rebuilds
 one from the store when the process that held it is gone. Fronts are not sessions:
 `front A` covers two of them, because a front id is registered once per process and
-`Start` only checks that the id is known.
+`Start` only checks that the id is known. Roles that differ in behaviour live in the
+same process as separate sessions, not as a second service: a start request carries its
+own `Options` group (`StartRequest.Options`), so an ops session can keep `ask_user`
+while a verify session in the same process never gets the tool.
 
 ## Integration
 
@@ -218,10 +221,21 @@ handler is not called again on resume.
 visibly instead of by omission. `Options: agent.Options{DisableAskUser: true}`
 does the same for the built-in `ask_user` tool: the tool leaves the session
 registry entirely, so the model never sees its description, sessions never park,
-and `Reply` with answers fails like any reply without a pending call. A session
-parked before the switch was flipped still resumes: the pause lives in the store,
-not in the registry. The name `ask_user` is reserved by registering the control
-tool, so with the tool disabled a provider may claim that name. The budget is
+and `Reply` with answers fails like any reply without a pending call. The name
+`ask_user` is reserved by registering the control tool, so with the tool disabled
+a provider may claim that name.
+
+`Options` is process default, not a process verdict: `Dependencies.Options` is the
+group every session gets unless its start request carries `StartRequest.Options` —
+a pointer, so an explicit empty `&core.Options{}` is a choice ("switches off") and
+overrides a build that disabled something. The effective group is snapshotted into
+the session state on start (`SessionState.Options`) and travels with it, so a paused
+session, a resume after a restart and an attach to an interrupted run rebuild the
+tool set from the session's own group, not from the build of the new process. A
+session never inherits the group of the pause it supersedes in its conversation.
+The state of an older version has no snapshot and reads as the build group; the JSON
+field names (`disable_ask_user`, `skip_invalid_provider_tools`) are now part of the
+state shape. The budget is
 resolved per user from `Plans`, unless the start request carries one: a ready
 `StartRequest.Budget` is used as is and the resolver is never asked. Either way the
 budget has to name a model, a turn limit and a duration limit; cost and tool-call

@@ -440,3 +440,28 @@ func TestLoadStateClonesPendingKindAndPayload(t *testing.T) {
 		t.Fatalf("stored pending input changed through the snapshot: %+v", again.PendingInput)
 	}
 }
+
+func TestLoadStateClonesOptions(t *testing.T) {
+	memory := NewMemory(core.Budget{})
+	ctx := context.Background()
+	state := resumeState()
+	state.Options = &core.Options{DisableAskUser: true}
+	if err := memory.CommitTurn(ctx, state, nil); err != nil {
+		t.Fatalf("commit state: %v", err)
+	}
+	loaded, err := memory.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if loaded.Options == nil || !loaded.Options.DisableAskUser {
+		t.Fatalf("loaded options = %+v, want the stored group", loaded.Options)
+	}
+	loaded.Options.DisableAskUser = false
+	again, err := memory.LoadState(ctx, state.ID)
+	if err != nil {
+		t.Fatalf("load state again: %v", err)
+	}
+	if again.Options == nil || !again.Options.DisableAskUser {
+		t.Fatalf("stored options changed through the snapshot: %+v", again.Options)
+	}
+}

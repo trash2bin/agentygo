@@ -510,3 +510,32 @@ func TestContextAndSystemPromptSurviveReopen(t *testing.T) {
 		t.Fatalf("context of an unknown dialogue = %+v, %v, want empty", empty, err)
 	}
 }
+
+func TestSessionOptionsSurviveReopen(t *testing.T) {
+	root := t.TempDir()
+	storage := openStore(t, root)
+	withGroup := testState("s-options", "c-options")
+	withGroup.Options = &core.Options{DisableAskUser: true}
+	if err := storage.CommitTurn(context.Background(), withGroup, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("commit state with options: %v", err)
+	}
+	withoutGroup := testState("s-no-options", "c-no-options")
+	if err := storage.CommitTurn(context.Background(), withoutGroup, []core.Message{userMessage("hi")}); err != nil {
+		t.Fatalf("commit state without options: %v", err)
+	}
+	reopened := openStore(t, root)
+	loaded, err := reopened.LoadState(context.Background(), "s-options")
+	if err != nil {
+		t.Fatalf("load state with options: %v", err)
+	}
+	if loaded.Options == nil || !loaded.Options.DisableAskUser || loaded.Options.SkipInvalidProviderTools {
+		t.Fatalf("options after reopen = %+v", loaded.Options)
+	}
+	plain, err := reopened.LoadState(context.Background(), "s-no-options")
+	if err != nil {
+		t.Fatalf("load state without options: %v", err)
+	}
+	if plain.Options != nil {
+		t.Fatalf("state without options came back with %+v", plain.Options)
+	}
+}

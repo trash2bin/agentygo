@@ -156,6 +156,7 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 		ConversationID: session.conversationID,
 		Budget:         budget,
 		SystemPrompt:   request.SystemPrompt,
+		Options:        effectiveOptions(s.deps.Options, request.Options),
 		Sources:        append([]string{}, request.Sources...),
 	}
 	session.mu.Unlock()
@@ -310,15 +311,16 @@ func (s *Engine) buildTools(ctx context.Context, session *runtimeSession, source
 		return fmt.Errorf("discover marketplace tools: %w", err)
 	}
 	toolSet := tools.NewRegistry()
+	options := s.optionsOf(session)
 	// control-тул регистрируется раньше тулов провайдера и занимает имя.
-	if !s.deps.Options.DisableAskUser && !session.ephemeral {
+	if !options.DisableAskUser && !session.ephemeral {
 		if err := control.RegisterAll(toolSet); err != nil {
 			return fmt.Errorf("register control tools: %w", err)
 		}
 	}
 	for _, definition := range definitions {
 		if err := s.addProviderTool(toolSet, session, provider, definition); err != nil {
-			if !s.deps.Options.SkipInvalidProviderTools {
+			if !options.SkipInvalidProviderTools {
 				return fmt.Errorf("register tool %q: %w", definition.Name, err)
 			}
 			s.deps.Logger.Error("register provider tool", "session_id", session.id, "tool", definition.Name, "error", err)
@@ -343,6 +345,25 @@ func (s *Engine) addProviderTool(
 		return nil
 	}
 	return toolSet.SetRateLimit(definition.Name, s.deps.Loop.ToolRatePerSecond, s.deps.Loop.ToolRateBurst)
+}
+
+// effectiveOptions берёт группу запроса копией, а без неё — копию группы сборки.
+func effectiveOptions(build core.Options, request *core.Options) *core.Options {
+	group := build
+	if request != nil {
+		group = *request
+	}
+	return &group
+}
+
+// optionsOf отдаёт группу сессии, а для состояния без снимка — группу сборки.
+func (s *Engine) optionsOf(session *runtimeSession) core.Options {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.state.Options != nil {
+		return *session.state.Options
+	}
+	return s.deps.Options
 }
 
 func (s *Engine) sessionProvider(session *runtimeSession) (tools.ToolProvider, error) {

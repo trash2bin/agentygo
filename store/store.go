@@ -336,6 +336,10 @@ func cloneState(state core.SessionState) core.SessionState {
 		maps.Copy(counts, state.ToolCounts)
 		state.ToolCounts = counts
 	}
+	if state.Options != nil {
+		options := *state.Options
+		state.Options = &options
+	}
 	if state.PendingInput != nil {
 		pending := *state.PendingInput
 		pending.Payload = append(json.RawMessage(nil), pending.Payload...)

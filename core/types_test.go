@@ -314,3 +314,93 @@ func TestToolDefControlMarkIsSerializedOnlyWhenSet(t *testing.T) {
 		t.Fatalf("decoded tool lost the control mark: %+v", decoded)
 	}
 }
+
+func TestOptionsJSONKeepsOnlyEnabledSwitches(t *testing.T) {
+	empty, err := json.Marshal(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(empty) != "{}" {
+		t.Fatalf("zero options = %s, want an empty object", empty)
+	}
+	data, err := json.Marshal(Options{DisableAskUser: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"disable_ask_user":true}` {
+		t.Fatalf("options with a switch = %s", data)
+	}
+	data, err = json.Marshal(Options{SkipInvalidProviderTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"skip_invalid_provider_tools":true}` {
+		t.Fatalf("options with the skip switch = %s", data)
+	}
+	var decoded Options
+	if err := json.Unmarshal([]byte(`{"disable_ask_user":true,"skip_invalid_provider_tools":true}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded != (Options{DisableAskUser: true, SkipInvalidProviderTools: true}) {
+		t.Fatalf("decoded options = %+v", decoded)
+	}
+}
+
+func TestStartRequestAndStateCarrySessionOptions(t *testing.T) {
+	request := StartRequest{FrontID: "cli", UserID: "u1", Text: "hi"}
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "options") {
+		t.Fatalf("start request without options writes the field: %s", data)
+	}
+	request.Options = &Options{DisableAskUser: true}
+	data, err = json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedRequest StartRequest
+	if err := json.Unmarshal(data, &decodedRequest); err != nil {
+		t.Fatal(err)
+	}
+	if decodedRequest.Options == nil || !decodedRequest.Options.DisableAskUser || decodedRequest.Options.SkipInvalidProviderTools {
+		t.Fatalf("decoded request options = %+v", decodedRequest.Options)
+	}
+
+	state := SessionState{ID: "s1", Options: &Options{}}
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"options":{}`) {
+		t.Fatalf("state with an explicit empty group = %s", data)
+	}
+	state = SessionState{ID: "s1"}
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "options") {
+		t.Fatalf("state without a group writes the field: %s", data)
+	}
+	state = SessionState{ID: "s1", Options: &Options{SkipInvalidProviderTools: true}}
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedState SessionState
+	if err := json.Unmarshal(data, &decodedState); err != nil {
+		t.Fatal(err)
+	}
+	if decodedState.Options == nil || !decodedState.Options.SkipInvalidProviderTools || decodedState.Options.DisableAskUser {
+		t.Fatalf("decoded state options = %+v", decodedState.Options)
+	}
+	var legacy SessionState
+	if err := json.Unmarshal([]byte(`{"id":"s1","status":"waiting"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Options != nil {
+		t.Fatalf("state without options decoded as %+v", legacy.Options)
+	}
+}

@@ -473,9 +473,9 @@ func TestValidatePauseAcceptsReusedCallID(t *testing.T) {
 	}
 }
 
-// Пауза, зафиксированная до смены флага, доотвечается: возобновление читает
-// состояние из store и не зависит от того, что тула больше нет в наборе.
-func TestParkedSessionAnsweredAfterAskUserDisabled(t *testing.T) {
+// Группа выключателей принадлежит сессии: пауза, паркованная ask_user, возобновляется
+// под сервисом с выключенным умолчанием и сохраняет тул в наборе.
+func TestParkedSessionKeepsItsOptionsAcrossServiceRebuild(t *testing.T) {
 	ctx := context.Background()
 	storage := testMemoryStore()
 	loop := LoopConfig{ExtraTurns: 2, MaxToolParallelism: 2}
@@ -546,7 +546,9 @@ func TestParkedSessionAnsweredAfterAskUserDisabled(t *testing.T) {
 	if loaded.Turns <= parked.Turns {
 		t.Fatalf("turns after resume = %d, want them continued past %d", loaded.Turns, parked.Turns)
 	}
-	assertToolNotOffered(t, resumedModel.Requests, "ask_user")
+	if !offeredToolNames(resumedModel.Requests[0])["ask_user"] {
+		t.Fatal("resumed pause lost the ask_user tool its own group allowed")
+	}
 }
 
 func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {

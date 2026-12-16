@@ -60,6 +60,10 @@ func (s *Engine) liveState(session *runtimeSession) core.SessionState {
 	defer session.mu.Unlock()
 	state := session.state
 	state.Turns, state.ToolCalls, state.ToolCounts, state.Usage, state.ActiveMillis = session.countersLocked()
+	if state.Options != nil {
+		options := *state.Options
+		state.Options = &options
+	}
 	return state
 }
 

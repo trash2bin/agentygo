@@ -25,6 +25,8 @@ type StartRequest struct {
 	Budget *Budget `json:"budget,omitempty"`
 	// Ephemeral сессия без диалога, истории и состояния; только с пустым ConversationID.
 	Ephemeral bool `json:"ephemeral,omitempty"`
+	// Options выключатели поведения этой сессии; nil означает группу сборки сервиса.
+	Options *Options `json:"options,omitempty"`
 	// Tools провайдер тулов запуска; nil означает провайдера от фабрики зависимостей.
 	Tools ToolProvider `json:"-"`
 }

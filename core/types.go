@@ -293,11 +293,13 @@ type SessionState struct {
 	Status         SessionStatus `json:"status"`
 	Budget         Budget        `json:"budget"`
 	// SystemPrompt инструкция прогона: в историю не пишется, переживает паузу.
-	SystemPrompt string         `json:"system_prompt,omitempty"`
-	Turns        int            `json:"turns"`
-	ToolCalls    int            `json:"tool_calls"`
-	ToolCounts   map[string]int `json:"tool_counts,omitempty"`
-	Usage        Usage          `json:"usage"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	// Options снимок эффективной группы выключателей сессии; nil означает группу сборки.
+	Options    *Options       `json:"options,omitempty"`
+	Turns      int            `json:"turns"`
+	ToolCalls  int            `json:"tool_calls"`
+	ToolCounts map[string]int `json:"tool_counts,omitempty"`
+	Usage      Usage          `json:"usage"`
 	// ActiveMillis накопленное активное время loop; пауза его не расходует.
 	ActiveMillis  int64        `json:"active_millis"`
 	Sources       []string     `json:"sources"`
