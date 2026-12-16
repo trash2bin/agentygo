@@ -232,7 +232,7 @@ func TestParkingKeepsSinglePendingInput(t *testing.T) {
 		t.Fatalf("pending input = %+v, want the first call to keep the session parked", state.PendingInput)
 	}
 
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-park-two-calls", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -355,7 +355,7 @@ func TestCancelledSessionStoresNoPendingInput(t *testing.T) {
 	if phase != phasePaused || pending == nil {
 		t.Fatalf("session is not waiting for a reply: phase=%s pending=%+v", phase, pending)
 	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u41"); err != nil {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
@@ -405,11 +405,11 @@ func TestReparkOnDuplicateCallIDDoesNotFailSession(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventInteraction)
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}
-	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-repark-dup", reply); err != nil {
 		t.Fatalf("first reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-repark-dup", reply); err != nil {
 		t.Fatalf("second reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -505,7 +505,7 @@ func TestParkedSessionAnsweredAfterAskUserDisabled(t *testing.T) {
 	}
 	readKind(t, attached.Events, core.EventInteraction)
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}
-	if err := resumed.Reply(ctx, session.ID, reply); err != nil {
+	if err := resumed.Reply(ctx, session.ID, "u-flag-flip", reply); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	if terminal := readTerminal(t, attached.Events); terminal.Kind != core.EventCompleted {
@@ -572,7 +572,7 @@ func TestServiceQuestionnaireToolAndCompletion(t *testing.T) {
 	if interaction.Interaction == nil || len(interaction.Interaction.FreeText) != 1 {
 		t.Fatalf("interaction = %+v", interaction)
 	}
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u1", core.Reply{Text: "computers"}); err != nil {
 		t.Fatal(err)
 	}
 	finalText := readKind(t, session.Events, core.EventFinalText)

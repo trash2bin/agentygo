@@ -40,7 +40,7 @@ func TestAttachRebindsLiveSessionChannel(t *testing.T) {
 	}
 	for range session.Events {
 	}
-	if err := service.Stop(context.Background(), attached.ID); err != nil {
+	if err := service.Stop(context.Background(), attached.ID, "u-attach-live"); err != nil {
 		t.Fatalf("stop through the attached channel: %v", err)
 	}
 	readKind(t, attached.Events, core.EventCancelled)
@@ -81,7 +81,7 @@ func TestAttachRestoresParkedSession(t *testing.T) {
 		t.Fatalf("attached session emitted %+v, want the pending interaction", interaction)
 	}
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}
-	if err := service.Reply(context.Background(), attached.ID, reply); err != nil {
+	if err := service.Reply(context.Background(), attached.ID, "u1", reply); err != nil {
 		t.Fatalf("reply to the restored session: %v", err)
 	}
 	readKind(t, attached.Events, core.EventCompleted)
@@ -108,7 +108,7 @@ func TestAttachAndReplyToExpiredSessionReportExpiry(t *testing.T) {
 		t.Fatalf("attach to an expired pause = %v, want ErrSessionExpired", err)
 	}
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}
-	if err := service.Reply(context.Background(), state.ID, reply); !errors.Is(err, ErrSessionExpired) {
+	if err := service.Reply(context.Background(), state.ID, "u1", reply); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("reply to an expired pause = %v, want ErrSessionExpired", err)
 	}
 }
@@ -252,7 +252,7 @@ func TestAttachToLivePauseRedeliversInteraction(t *testing.T) {
 	if _, ok := <-session.Events; ok {
 		t.Fatal("old channel still delivers events after the rebind")
 	}
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, userID, core.Reply{Text: "computers"}); err != nil {
 		t.Fatalf("reply after attach: %v", err)
 	}
 	if terminal := readTerminal(t, attached.Events); terminal.Kind != core.EventCompleted {

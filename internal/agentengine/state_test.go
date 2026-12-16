@@ -269,7 +269,7 @@ func TestStateReadsLiveSessionFromMemoryWithoutSideEffects(t *testing.T) {
 		t.Fatal("live session is missing from memory")
 	}
 	events := runtime.events
-	active := service.Active(session.ConversationID)
+	active := service.Active(session.ConversationID, "u-state-live")
 	live, err := service.State(context.Background(), session.ID, "u-state-live")
 	if err != nil {
 		t.Fatalf("state of a live session: %v", err)
@@ -303,11 +303,11 @@ func TestStateReadsLiveSessionFromMemoryWithoutSideEffects(t *testing.T) {
 	if !active {
 		t.Fatal("Active is false while the loop is running")
 	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-state-live"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
-	if service.Active(session.ConversationID) {
+	if service.Active(session.ConversationID, "u-state-live") {
 		t.Fatal("Active is true after the session finished")
 	}
 }
@@ -344,17 +344,17 @@ func TestActiveIsFalseAtPauseAndDoesNotKnowForeignConversations(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, parked.Events, core.EventInteraction)
-	if service.Active(parked.ConversationID) {
+	if service.Active(parked.ConversationID, "u-active-park") {
 		t.Fatal("parked session is reported as active")
 	}
-	if service.Active("conversation-of-another-process") {
+	if service.Active("conversation-of-another-process", "u-active-park") {
 		t.Fatal("unknown conversation is reported as active")
 	}
-	if err := service.Stop(context.Background(), parked.ID); err != nil {
+	if err := service.Stop(context.Background(), parked.ID, "u-active-park"); err != nil {
 		t.Fatalf("stop parked: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCancelled)
-	if service.Active(parked.ConversationID) {
+	if service.Active(parked.ConversationID, "u-active-park") {
 		t.Fatal("finished session is reported as active")
 	}
 }
@@ -388,7 +388,7 @@ func TestConversationOwnershipAndBusyOutrankAdmission(t *testing.T) {
 	if !errors.Is(err, ErrActiveSession) {
 		t.Fatalf("start into a busy conversation over capacity = %v, want ErrActiveSession", err)
 	}
-	if err := service.Stop(context.Background(), owner.ID); err != nil {
+	if err := service.Stop(context.Background(), owner.ID, "u-owner"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, owner.Events, core.EventCancelled)
@@ -415,7 +415,7 @@ func TestServiceRejectsConcurrentSessionInSameConversation(t *testing.T) {
 	}); !errors.Is(err, ErrActiveSession) {
 		t.Fatalf("active session error = %v", err)
 	}
-	_ = service.Stop(context.Background(), first.ID)
+	_ = service.Stop(context.Background(), first.ID, "u3")
 	readKind(t, first.Events, core.EventCancelled)
 }
 
@@ -441,12 +441,12 @@ func TestServiceRunsTwoConversationsOfSameUserInParallel(t *testing.T) {
 	if first.ConversationID == second.ConversationID {
 		t.Fatalf("two starts without a conversation id shared %q", first.ConversationID)
 	}
-	if !service.Active(first.ConversationID) || !service.Active(second.ConversationID) {
+	if !service.Active(first.ConversationID, "u-parallel") || !service.Active(second.ConversationID, "u-parallel") {
 		t.Fatalf("active by conversation = %v/%v, want both running",
-			service.Active(first.ConversationID), service.Active(second.ConversationID))
+			service.Active(first.ConversationID, "u-parallel"), service.Active(second.ConversationID, "u-parallel"))
 	}
-	_ = service.Stop(context.Background(), first.ID)
-	_ = service.Stop(context.Background(), second.ID)
+	_ = service.Stop(context.Background(), first.ID, "u-parallel")
+	_ = service.Stop(context.Background(), second.ID, "u-parallel")
 	readKind(t, first.Events, core.EventCancelled)
 	readKind(t, second.Events, core.EventCancelled)
 }

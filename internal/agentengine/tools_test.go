@@ -109,7 +109,7 @@ func TestControlToolOutlivesToolTimeout(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventInteraction)
 	time.Sleep(100 * time.Millisecond)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "answer"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u1", core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply after a pause longer than the tool timeout: %v", err)
 	}
 	if completed := readKind(t, session.Events, core.EventCompleted); completed.Result.Status != core.StatusSucceeded {
@@ -300,7 +300,7 @@ func TestCancelledToolCallCarriesCancelledCause(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	provider.await(t)
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-cancel"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	finished := map[string]core.Event{}
@@ -351,7 +351,7 @@ func TestSecondControlCallInTurnEmitsNoFailureEvent(t *testing.T) {
 		}
 	}
 	waitParked(t, storage, session.ID, 2*time.Second)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-two-ask", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/trash2bin/agentygo/core"
@@ -123,5 +124,38 @@ func TestServiceWithAskUserDisabledDoesNotPark(t *testing.T) {
 		if len(request.Tools) != 0 {
 			t.Fatalf("request %d offers tools with an empty set: %+v", i, request.Tools)
 		}
+	}
+}
+
+// Двери фасада сверяют владельца и на сессии, которой в этом процессе нет:
+// чужая дверь отклоняется до любых переходов состояния.
+func TestServiceDoorsRejectForeignOwner(t *testing.T) {
+	deps := fullDeps(t)
+	service, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("assemble service: %v", err)
+	}
+	state := core.SessionState{
+		ID: "s-owned", UserID: "u-owner", ConversationID: "c-owned", Status: core.StatusWaiting,
+		Turns:         1,
+		Budget:        core.Budget{MaxTurns: 5, MaxDurationMillis: 1000, Model: "fake", Pool: "free"},
+		PendingInput:  &core.Interaction{ID: "ask-1", FreeText: []core.FreeTextQuestion{{ID: "q", Title: "Question?"}}},
+		PendingCallID: "ask-1",
+	}
+	if err := deps.Sessions.CommitTurn(context.Background(), state, nil); err != nil {
+		t.Fatalf("seed pause: %v", err)
+	}
+	reply := core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}
+	if err := service.Reply(context.Background(), state.ID, "stranger", reply); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("foreign reply = %v, want ErrSessionOwned", err)
+	}
+	if err := service.Stop(context.Background(), state.ID, "stranger"); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("foreign stop = %v, want ErrSessionOwned", err)
+	}
+	if service.Active(state.ConversationID, "stranger") {
+		t.Fatal("foreign conversation is reported as active")
+	}
+	if err := service.Reply(context.Background(), state.ID, "u-owner", reply); !errors.Is(err, ErrSessionDetached) {
+		t.Fatalf("owner reply to a detached pause = %v, want ErrSessionDetached", err)
 	}
 }

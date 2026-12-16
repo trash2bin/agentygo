@@ -26,7 +26,7 @@ func TestProviderContextIsAppendOnlyAcrossTurnsAndResume(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-append", core.Reply{Text: "computers"}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -250,7 +250,7 @@ func TestSystemPromptSurvivesPauseRestart(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	readKind(t, attached.Events, core.EventInteraction)
-	if err := after.Reply(context.Background(), session.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := after.Reply(context.Background(), session.ID, "u-prompt-pause", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, attached.Events, core.EventCompleted)
@@ -309,7 +309,7 @@ func TestShortenedContextDoesNotBreakPauseChecks(t *testing.T) {
 		{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "summary of the dialogue"}}},
 	}
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}
-	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-compressed", reply); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -358,7 +358,7 @@ func TestResumeClosesOldDanglingCall(t *testing.T) {
 	}
 	commitState(t, storage, state, []core.Message{toolMessage("search_market", "old-call", `{"query":"laptop"}`)})
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}
-	if err := service.Reply(context.Background(), session.ID, reply); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-old-dangling", reply); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -436,7 +436,7 @@ func TestFailedResumeAfterCaptureFinalizesSession(t *testing.T) {
 	}
 	readKind(t, attached.Events, core.EventInteraction)
 	swap.history = []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "find a laptop"}}}}
-	if err := service.Reply(context.Background(), state.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), state.ID, state.UserID, core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply was rejected at admission instead of failing the session: %v", err)
 	}
 	readKind(t, attached.Events, core.EventFailed)
@@ -457,7 +457,7 @@ func TestFailedResumeAfterCaptureFinalizesSession(t *testing.T) {
 	if len(model.Requests) != 0 {
 		t.Fatalf("model was called %d times for a session that failed before the loop", len(model.Requests))
 	}
-	if err := service.Reply(context.Background(), state.ID, core.Reply{Text: "again"}); err == nil {
+	if err := service.Reply(context.Background(), state.ID, state.UserID, core.Reply{Text: "again"}); err == nil {
 		t.Fatal("repeated reply was accepted after the failure")
 	} else if !errors.Is(err, ErrSessionNotFound) && !errors.Is(err, ErrSessionNotWaiting) {
 		t.Fatalf("repeated reply error = %v, want an inapplicable reply", err)
@@ -582,7 +582,7 @@ func TestNewMessagesReachHistoryAndContext(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-both-reads", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)

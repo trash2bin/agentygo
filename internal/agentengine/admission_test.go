@@ -84,7 +84,7 @@ func TestAdmissionWaitsForFreeSlot(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	if err := service.Stop(context.Background(), first.ID); err != nil {
+	if err := service.Stop(context.Background(), first.ID, "u1"); err != nil {
 		t.Fatalf("stop first: %v", err)
 	}
 	select {
@@ -112,7 +112,7 @@ func TestParkedSessionFreesAdmissionSlot(t *testing.T) {
 	if occupied(service) != 0 {
 		t.Fatalf("occupied = %d, want 0 while the session waits for the user", occupied(service))
 	}
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "answer"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u1", core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	if completed := readKind(t, parked.Events, core.EventCompleted); completed.Result.Status != core.StatusSucceeded {
@@ -181,7 +181,7 @@ func TestReplyAdmissionRejectionKeepsPause(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := service.Reply(ctx, parked.ID, core.Reply{Text: "answer"}); !errors.Is(err, ErrAdmissionFull) {
+	if err := service.Reply(ctx, parked.ID, "u1", core.Reply{Text: "answer"}); !errors.Is(err, ErrAdmissionFull) {
 		t.Fatalf("reply over capacity = %v, want the admission error", err)
 	}
 	stored, err := storage.LoadState(context.Background(), parked.ID)
@@ -192,10 +192,10 @@ func TestReplyAdmissionRejectionKeepsPause(t *testing.T) {
 		t.Fatalf("parked state = %+v, want the pause untouched by the refusal", stored)
 	}
 
-	if err := service.Stop(context.Background(), busy.ID); err != nil {
+	if err := service.Stop(context.Background(), busy.ID, "u2"); err != nil {
 		t.Fatalf("stop occupying session: %v", err)
 	}
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "answer"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u1", core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply after the slot was freed: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -227,7 +227,7 @@ func TestAdmissionMetrics(t *testing.T) {
 	if got := metrics.Value(metricSessionsAdmitted); got != 1 {
 		t.Errorf("%s = %v, want 1 granted slot", metricSessionsAdmitted, got)
 	}
-	if err := service.Stop(context.Background(), first.ID); err != nil {
+	if err := service.Stop(context.Background(), first.ID, "u1"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, first.Events, core.EventCancelled)
@@ -268,7 +268,7 @@ func TestReplyOnRunningSessionKeepsAdmissionSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "late"}); !errors.Is(err, ErrSessionNotWaiting) {
+	if err := service.Reply(context.Background(), session.ID, "u1", core.Reply{Text: "late"}); !errors.Is(err, ErrSessionNotWaiting) {
 		t.Fatalf("reply to a running session = %v, want %v", err, ErrSessionNotWaiting)
 	}
 	if got := occupied(service); got != 1 {
@@ -277,7 +277,7 @@ func TestReplyOnRunningSessionKeepsAdmissionSlot(t *testing.T) {
 	if got := metrics.Value(metricSessionsActive); got != 1 {
 		t.Errorf("%s = %v, want 1", metricSessionsActive, got)
 	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u1"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
@@ -304,7 +304,7 @@ func TestDoubleReplyKeepsSlotAccounting(t *testing.T) {
 
 	accepted := make(chan error, 2)
 	for range 2 {
-		go func() { accepted <- service.Reply(context.Background(), session.ID, core.Reply{Text: "answer"}) }()
+		go func() { accepted <- service.Reply(context.Background(), session.ID, "u1", core.Reply{Text: "answer"}) }()
 	}
 	first, second := <-accepted, <-accepted
 	if (first == nil) == (second == nil) {
@@ -374,7 +374,7 @@ func TestAdmissionLogsWaitAcquireAndRelease(t *testing.T) {
 	}()
 	waitForLog(t, logs, `msg="waiting for admission slot"`)
 
-	if err := service.Stop(context.Background(), first.ID); err != nil {
+	if err := service.Stop(context.Background(), first.ID, "u1"); err != nil {
 		t.Fatalf("stop first: %v", err)
 	}
 	got := <-second
@@ -382,7 +382,7 @@ func TestAdmissionLogsWaitAcquireAndRelease(t *testing.T) {
 		t.Fatalf("second start after the slot was freed: %v", got.err)
 	}
 	waitForLog(t, logs, `msg="admission slot acquired" session_id=`+got.session.ID)
-	if err := service.Stop(context.Background(), got.session.ID); err != nil {
+	if err := service.Stop(context.Background(), got.session.ID, "u2"); err != nil {
 		t.Fatalf("stop second: %v", err)
 	}
 	waitForLog(t, logs, `msg="admission slot released" session_id=`+first.ID)
@@ -397,7 +397,7 @@ func TestAdmissionLogsWaitAcquireAndRelease(t *testing.T) {
 		t.Fatalf("start over capacity = %v, want the admission error", err)
 	}
 	waitForLog(t, logs, `msg="admission rejected"`)
-	if err := service.Stop(context.Background(), blocked.ID); err != nil {
+	if err := service.Stop(context.Background(), blocked.ID, "u3"); err != nil {
 		t.Fatalf("stop blocked: %v", err)
 	}
 

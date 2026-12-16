@@ -89,7 +89,7 @@ func TestTurnCancelKeepsFinishedToolResults(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	provider.await(t)
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u1"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if terminal := readTerminal(t, session.Events); terminal.Kind != core.EventCancelled {
@@ -124,7 +124,7 @@ func TestTurnCancelKeepsDanglingCallsWhenWriteFails(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	provider.await(t)
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u1"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if terminal := readTerminal(t, session.Events); terminal.Kind != core.EventFailed {

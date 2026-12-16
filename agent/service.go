@@ -51,12 +51,12 @@ func (s *Service) Attach(ctx context.Context, sessionID, userID string) (Session
 	return s.engine.Attach(ctx, sessionID, userID)
 }
 
-func (s *Service) Reply(ctx context.Context, sessionID string, reply core.Reply) error {
-	return s.engine.Reply(ctx, sessionID, reply)
+func (s *Service) Reply(ctx context.Context, sessionID, userID string, reply core.Reply) error {
+	return s.engine.Reply(ctx, sessionID, userID, reply)
 }
 
-func (s *Service) Stop(ctx context.Context, sessionID string) error {
-	return s.engine.Stop(ctx, sessionID)
+func (s *Service) Stop(ctx context.Context, sessionID, userID string) error {
+	return s.engine.Stop(ctx, sessionID, userID)
 }
 
 // State читает состояние сессии: из памяти ядра или из store.
@@ -64,9 +64,9 @@ func (s *Service) State(ctx context.Context, sessionID, userID string) (core.Ses
 	return s.engine.State(ctx, sessionID, userID)
 }
 
-// Active сообщает, исполняется ли диалог в этом процессе.
-func (s *Service) Active(conversationID string) bool {
-	return s.engine.Active(conversationID)
+// Active сообщает, исполняется ли диалог владельца в этом процессе.
+func (s *Service) Active(conversationID, userID string) bool {
+	return s.engine.Active(conversationID, userID)
 }
 
 var _ Agent = (*Service)(nil)

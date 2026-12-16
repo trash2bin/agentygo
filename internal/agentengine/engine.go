@@ -151,15 +151,19 @@ func (s *Engine) RegisterFront(id string) error {
 	return nil
 }
 
-func (s *Engine) Reply(ctx context.Context, sessionID string, reply core.Reply) error {
-	if !reply.Cancel {
-		if err := s.deps.Guard.Validate(strings.Join(replyTexts(reply), "\n")); err != nil {
-			return err
-		}
+func (s *Engine) Reply(ctx context.Context, sessionID, userID string, reply core.Reply) error {
+	if sessionID == "" || userID == "" {
+		return errors.New("session id and user id are required")
 	}
 	session, ok := s.session(sessionID)
 	if !ok {
-		return s.replyDetached(ctx, sessionID, reply)
+		return s.replyDetached(ctx, sessionID, userID, reply)
+	}
+	if session.userID != userID {
+		return ErrSessionOwned
+	}
+	if err := s.validateReplyInput(reply); err != nil {
+		return err
 	}
 	if reply.Cancel {
 		s.stopParked(session)
@@ -187,6 +191,14 @@ func (s *Engine) Reply(ctx context.Context, sessionID string, reply core.Reply) 
 	return nil
 }
 
+// проверяет ввод владельца сессии, поэтому идёт после сверки владельца.
+func (s *Engine) validateReplyInput(reply core.Reply) error {
+	if reply.Cancel {
+		return nil
+	}
+	return s.deps.Guard.Validate(strings.Join(replyTexts(reply), "\n"))
+}
+
 func (s *Engine) rejectReply(session *runtimeSession) {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
@@ -199,10 +211,16 @@ func (s *Engine) rejectReply(session *runtimeSession) {
 	}
 }
 
-func (s *Engine) Stop(ctx context.Context, sessionID string) error {
+func (s *Engine) Stop(ctx context.Context, sessionID, userID string) error {
+	if sessionID == "" || userID == "" {
+		return errors.New("session id and user id are required")
+	}
 	session, ok := s.session(sessionID)
 	if !ok {
-		return s.stopDetached(ctx, sessionID)
+		return s.stopDetached(ctx, sessionID, userID)
+	}
+	if session.userID != userID {
+		return ErrSessionOwned
 	}
 	s.stopParked(session)
 	return nil
@@ -256,13 +274,13 @@ func (s *Engine) State(ctx context.Context, sessionID, userID string) (core.Sess
 	return state, nil
 }
 
-// Active сообщает, исполняется ли диалог в этом процессе; пауза не активна.
-func (s *Engine) Active(conversationID string) bool {
-	if conversationID == "" {
+// Active сообщает, исполняется ли диалог владельца в этом процессе; пауза не активна.
+func (s *Engine) Active(conversationID, userID string) bool {
+	if conversationID == "" || userID == "" {
 		return false
 	}
 	session, ok := s.conversationSession(conversationID)
-	if !ok {
+	if !ok || session.userID != userID {
 		return false
 	}
 	switch session.currentPhase() {

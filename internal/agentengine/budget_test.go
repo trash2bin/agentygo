@@ -180,7 +180,7 @@ func TestDurationGuardSleepsWhileParked(t *testing.T) {
 	}
 	readKind(t, session.Events, core.EventInteraction)
 	time.Sleep(200 * time.Millisecond)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Text: "answer"}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u1", core.Reply{Text: "answer"}); err != nil {
 		t.Fatalf("reply after a long pause: %v", err)
 	}
 	completed := readKind(t, session.Events, core.EventCompleted)

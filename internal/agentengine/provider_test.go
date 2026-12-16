@@ -88,7 +88,7 @@ func TestProviderToolShadowIsSkippedWithSwitch(t *testing.T) {
 	if !runtime.toolSet.IsControl("ask_user") {
 		t.Fatalf("name ask_user no longer belongs to the control tool: %+v", runtime.toolSet.Discover())
 	}
-	if err := engine.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}); err != nil {
+	if err := engine.Reply(context.Background(), session.ID, "u-shadow", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -218,7 +218,7 @@ func TestProviderRefSurvivesParkAndResume(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{
+	if err := service.Reply(context.Background(), session.ID, "u-scope", core.Reply{
 		Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}},
 	}); err != nil {
 		t.Fatalf("reply: %v", err)
@@ -265,7 +265,7 @@ func TestAttachAfterRestartKeepsStoredAddress(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	readKind(t, attached.Events, core.EventInteraction)
-	if err := restarted.Reply(ctx, session.ID, core.Reply{
+	if err := restarted.Reply(ctx, session.ID, "u-restart", core.Reply{
 		Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}},
 	}); err != nil {
 		t.Fatalf("reply: %v", err)

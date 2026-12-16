@@ -50,7 +50,7 @@ func parkedResuming(t *testing.T, client *resumeClient, storage *store.Memory) (
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-contract-resume", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	select {
@@ -78,7 +78,7 @@ func TestHistoryShapeAfterResume(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	readKind(t, session.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-contract-shape", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)
@@ -160,7 +160,7 @@ func TestFastReplyOnMixedTurnKeepsWholeTurn(t *testing.T) {
 		t.Fatalf("parked history leaves open %v, want exactly the pending call %q: %+v", open, parked.PendingCallID, parkedHistory)
 	}
 
-	if err := service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
+	if err := service.Reply(context.Background(), session.ID, "u-contract-fast-reply", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, session.Events, core.EventCompleted)

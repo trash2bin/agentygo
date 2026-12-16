@@ -97,11 +97,11 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 	if err != nil {
 		return fmt.Errorf("start: %w", err)
 	}
-	return follow(ctx, service, session)
+	return follow(ctx, service, session, userID)
 }
 
 // follow prints the typed events and answers ask_user from stdin.
-func follow(ctx context.Context, service *agent.Service, session agent.Session) error {
+func follow(ctx context.Context, service *agent.Service, session agent.Session, userID string) error {
 	stdin := bufio.NewReader(os.Stdin)
 	streamed := false
 	for event := range session.Events {
@@ -116,7 +116,7 @@ func follow(ctx context.Context, service *agent.Service, session agent.Session) 
 				fmt.Printf("\n[tool] %s failed: %s\n", event.ToolName, event.Failure)
 			}
 		case core.EventInteraction:
-			if err := answer(ctx, service, session, event, stdin); err != nil {
+			if err := answer(ctx, service, session, userID, event, stdin); err != nil {
 				return err
 			}
 		case core.EventFinalText:
@@ -133,7 +133,7 @@ func follow(ctx context.Context, service *agent.Service, session agent.Session) 
 	return nil
 }
 
-func answer(ctx context.Context, service *agent.Service, session agent.Session,
+func answer(ctx context.Context, service *agent.Service, session agent.Session, userID string,
 	event core.Event, stdin *bufio.Reader,
 ) error {
 	interaction := event.Interaction
@@ -163,7 +163,7 @@ func answer(ctx context.Context, service *agent.Service, session agent.Session,
 			Values:     []string{strings.TrimSpace(line)},
 		})
 	}
-	return service.Reply(ctx, session.ID, reply)
+	return service.Reply(ctx, session.ID, userID, reply)
 }
 
 // demoTools собирает набор реестром типизированных тулов, как это делает приложение:

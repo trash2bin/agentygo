@@ -18,8 +18,8 @@ type Agent interface {
 	RegisterFront(id string) error
 	Start(ctx context.Context, request StartRequest) (Session, error)
 	Attach(ctx context.Context, sessionID, userID string) (Session, error)
-	Reply(ctx context.Context, sessionID string, reply core.Reply) error
-	Stop(ctx context.Context, sessionID string) error
+	Reply(ctx context.Context, sessionID, userID string, reply core.Reply) error
+	Stop(ctx context.Context, sessionID, userID string) error
 	State(ctx context.Context, sessionID, userID string) (core.SessionState, error)
-	Active(conversationID string) bool
+	Active(conversationID, userID string) bool
 }

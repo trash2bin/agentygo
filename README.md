@@ -200,9 +200,19 @@ Occupancy is counted per conversation, not per user: two dialogues of the same u
 run in parallel, and a parked session is superseded only by a start in its own
 conversation. `service.State(ctx, sessionID, userID)` returns the live state from
 memory for a session of this process and the stored snapshot otherwise, without
-rebinding the event channel or resuming anything; `service.Active(conversationID)`
-tells whether a loop is running in that conversation right now — a pause is not
-active.
+rebinding the event channel or resuming anything; `service.Active(conversationID, userID)`
+tells whether a loop of that owner is running in the conversation right now — a pause
+is not active.
+
+Every door addresses the session by its owner: `Attach(ctx, sessionID, userID)`,
+`Reply(ctx, sessionID, userID, reply)`, `Stop(ctx, sessionID, userID)`,
+`State(ctx, sessionID, userID)` and `Active(conversationID, userID)`. The owner named
+by the caller is checked against the live session or the stored `SessionState.UserID`
+before anything else (in `Reply` even before the input guard); a mismatch is
+`agent.ErrSessionOwned` and changes nothing, while `Active` just answers `false`.
+This is an addressing invariant, not authentication: the kernel sees no cookies and
+authenticates nobody — the application authenticates the caller, passes its user id
+and keeps the id out of foreign hands.
 
 `SystemPrompt` in the start request is the run's instruction, not a dialogue
 message: it goes into `SessionState.SystemPrompt` (so a pause resumed after a

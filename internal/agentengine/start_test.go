@@ -97,7 +97,7 @@ func TestParkedSessionSurvivesStartInOtherConversation(t *testing.T) {
 	}
 	assertParkedUntouched(t, storage, parked, before)
 
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u-park-other", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply to the untouched parked session: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -200,7 +200,7 @@ func TestStartPrepareFailureKeepsParkedSession(t *testing.T) {
 	}
 
 	storage.failPlan.Store(false)
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u-start-prepare", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply to a parked session after a failed start: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -230,7 +230,7 @@ func TestStartSaveFailureRestoresParkedSession(t *testing.T) {
 		t.Fatalf("slot after a rollback = %d sessions, %q, want the parked %q", sessions, slot, parked.ID)
 	}
 
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u-start-rollback", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply to a parked session after a rollback: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -262,7 +262,7 @@ func TestStartAndReplyRaceOnParkedSession(t *testing.T) {
 	}()
 	go func() {
 		<-release
-		replyErr <- service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"})
+		replyErr <- service.Reply(context.Background(), parked.ID, "u-start-race", core.Reply{Text: "laptops"})
 	}()
 	close(release)
 
@@ -347,7 +347,7 @@ func TestStartPreparationStopsOnRequestCancel(t *testing.T) {
 	}
 
 	service.deps.Tools = staticProvider(testToolProvider{})
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Text: "laptops"}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u-start-cancel", core.Reply{Text: "laptops"}); err != nil {
 		t.Fatalf("reply to a parked session after a cancelled start: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -379,7 +379,7 @@ func TestStartStoresStateBeforeLoopRuns(t *testing.T) {
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Fatalf("result record appeared before the session finished: %+v", records)
 	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-start-order"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	readKind(t, session.Events, core.EventCancelled)

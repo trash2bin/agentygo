@@ -22,7 +22,7 @@ func TestParkedSessionWithoutProcessIsDetached(t *testing.T) {
 	waitParked(t, storage, session.ID, 2*time.Second)
 
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
-	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionDetached) {
+	if err := restarted.Reply(context.Background(), session.ID, "u-park-detached", core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionDetached) {
 		t.Fatalf("reply without attached front = %v, want ErrSessionDetached", err)
 	}
 	state, err := storage.LoadState(context.Background(), session.ID)
@@ -47,7 +47,7 @@ func TestParkedSessionExpiresWithoutProcess(t *testing.T) {
 
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
 	time.Sleep(3 * ttl)
-	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionExpired) {
+	if err := restarted.Reply(context.Background(), session.ID, "u-park-expiry-restart", core.Reply{Text: "computers"}); !errors.Is(err, ErrSessionExpired) {
 		t.Errorf("reply after expiry without attached front = %v, want ErrSessionExpired", err)
 	}
 	state, err := storage.LoadState(context.Background(), session.ID)
@@ -72,7 +72,7 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	waitParked(t, storage, session.ID, 2*time.Second)
 
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
-	if err := restarted.Stop(context.Background(), session.ID); err != nil {
+	if err := restarted.Stop(context.Background(), session.ID, "u-park-stop-restart"); err != nil {
 		t.Fatalf("stop without attached front: %v", err)
 	}
 	state, err := storage.LoadState(context.Background(), session.ID)
@@ -89,7 +89,7 @@ func TestParkedSessionStopWithoutProcessCancels(t *testing.T) {
 	if len(records) != 1 || records[0].Result.Status != core.StatusCancelled {
 		t.Fatalf("session records = %+v, want one cancelled record", records)
 	}
-	if err := restarted.Stop(context.Background(), session.ID); !errors.Is(err, ErrSessionFinished) {
+	if err := restarted.Stop(context.Background(), session.ID, "u-park-stop-restart"); !errors.Is(err, ErrSessionFinished) {
 		t.Errorf("repeated stop without process = %v, want ErrSessionFinished", err)
 	}
 	if records := storage.SessionRecords(); len(records) != 1 {
@@ -103,7 +103,7 @@ func TestStopAfterResumeStartCancelsLoop(t *testing.T) {
 	client := newResumeClient()
 	storage := testMemoryStore()
 	service, session := parkedResuming(t, client, storage)
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-contract-resume"); err != nil {
 		t.Fatalf("stop a resumed session: %v", err)
 	}
 
@@ -134,7 +134,7 @@ func TestStopAfterResumeStartCancelsLoop(t *testing.T) {
 func TestStopLosingCaptureReachesTerminalState(t *testing.T) {
 	storage := testMemoryStore()
 	service, session := parkedResuming(t, newResumeClient(), storage)
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-contract-resume"); err != nil {
 		t.Fatalf("stop a resumed session: %v", err)
 	}
 
@@ -160,7 +160,8 @@ func TestConcurrentReplyAndStopTerminatesSession(t *testing.T) {
 		client := newResumeClient()
 		storage := testMemoryStore()
 		service := newStoreService(t, storage, client)
-		session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: fmt.Sprintf("u-contract-race-%d", i), Text: "find a laptop"})
+		userID := fmt.Sprintf("u-contract-race-%d", i)
+		session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: userID, Text: "find a laptop"})
 		if err != nil {
 			t.Fatalf("iteration %d: start: %v", i, err)
 		}
@@ -177,12 +178,12 @@ func TestConcurrentReplyAndStopTerminatesSession(t *testing.T) {
 		for range 2 {
 			wg.Go(func() {
 				<-start
-				replies <- service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}})
+				replies <- service.Reply(context.Background(), session.ID, userID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}})
 			})
 		}
 		wg.Go(func() {
 			<-client.resumed
-			stop <- service.Stop(context.Background(), session.ID)
+			stop <- service.Stop(context.Background(), session.ID, userID)
 		})
 		close(start)
 		wg.Wait()
@@ -247,7 +248,7 @@ func TestServiceStopCancelsAnActiveModelCall(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("model call did not start")
 	}
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u6"); err != nil {
 		t.Fatal(err)
 	}
 	readKind(t, session.Events, core.EventCancelled)
@@ -267,7 +268,7 @@ func TestStopClosesOrphanedRunningSession(t *testing.T) {
 	}
 	seedStoredPause(t, storage, state, nil)
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
-	if err := restarted.Stop(context.Background(), state.ID); err != nil {
+	if err := restarted.Stop(context.Background(), state.ID, "u-orphan-run"); err != nil {
 		t.Fatalf("stop an orphaned running session: %v", err)
 	}
 
@@ -296,7 +297,7 @@ func TestStopClosesOrphanedRunningSession(t *testing.T) {
 		t.Errorf("result usage = %+v, want the stored usage", result)
 	}
 
-	if err := restarted.Stop(context.Background(), state.ID); !errors.Is(err, ErrSessionFinished) {
+	if err := restarted.Stop(context.Background(), state.ID, "u-orphan-run"); !errors.Is(err, ErrSessionFinished) {
 		t.Errorf("repeated stop = %v, want ErrSessionFinished", err)
 	}
 	if records := storage.SessionRecords(); len(records) != 1 {
@@ -313,7 +314,7 @@ func TestStopRejectsTerminalSession(t *testing.T) {
 	}
 	seedStoredPause(t, storage, state, nil)
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
-	if err := restarted.Stop(context.Background(), state.ID); !errors.Is(err, ErrSessionFinished) {
+	if err := restarted.Stop(context.Background(), state.ID, "u-finished"); !errors.Is(err, ErrSessionFinished) {
 		t.Fatalf("stop a finished session = %v, want ErrSessionFinished", err)
 	}
 	loaded, err := storage.LoadState(context.Background(), state.ID)
@@ -326,7 +327,7 @@ func TestStopRejectsTerminalSession(t *testing.T) {
 	if records := storage.SessionRecords(); len(records) != 0 {
 		t.Errorf("stop of a finished session wrote records: %+v", records)
 	}
-	if err := restarted.Stop(context.Background(), "s-missing"); !errors.Is(err, ErrSessionNotFound) {
+	if err := restarted.Stop(context.Background(), "s-missing", "u-finished"); !errors.Is(err, ErrSessionNotFound) {
 		t.Errorf("stop of a missing session = %v, want ErrSessionNotFound", err)
 	}
 }
@@ -341,7 +342,7 @@ func TestDetachedReplyCancelWritesResult(t *testing.T) {
 	waitParked(t, storage, session.ID, 2*time.Second)
 
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})
-	if err := restarted.Reply(context.Background(), session.ID, core.Reply{Cancel: true}); err != nil {
+	if err := restarted.Reply(context.Background(), session.ID, "u-park-cancel-reply", core.Reply{Cancel: true}); err != nil {
 		t.Fatalf("cancel detached pause by reply: %v", err)
 	}
 	state, err := storage.LoadState(context.Background(), session.ID)
@@ -372,11 +373,11 @@ func TestConcurrentDetachedCancelWritesOneResult(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		errs <- restarted.Reply(context.Background(), session.ID, core.Reply{Cancel: true})
+		errs <- restarted.Reply(context.Background(), session.ID, "u-park-cancel-race", core.Reply{Cancel: true})
 	}()
 	go func() {
 		defer wg.Done()
-		errs <- restarted.Stop(context.Background(), session.ID)
+		errs <- restarted.Stop(context.Background(), session.ID, "u-park-cancel-race")
 	}()
 	wg.Wait()
 	close(errs)

@@ -67,7 +67,7 @@ func TestCommitSequenceContinuesFromStoredState(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	readKind(t, attached.Events, core.EventInteraction)
-	if err := service.Reply(context.Background(), attached.ID, core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}); err != nil {
+	if err := service.Reply(context.Background(), attached.ID, "u1", core.Reply{Answers: []core.Answer{{QuestionID: "q", Text: "any"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, attached.Events, core.EventCompleted)
@@ -97,7 +97,7 @@ func TestCommitSequenceMovesOnMessageLessCommits(t *testing.T) {
 		t.Fatalf("pause commit seq %d is not after %d: %v", pause.CommitSeq, previous.CommitSeq, commitNumbers(saved))
 	}
 
-	if err := service.Reply(context.Background(), parked.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "any"}}}); err != nil {
+	if err := service.Reply(context.Background(), parked.ID, "u-seq-park", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "any"}}}); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
@@ -156,7 +156,7 @@ func TestParkedSessionSurvivesServiceRestart(t *testing.T) {
 	}
 	readKind(t, attached.Events, core.EventInteraction)
 	reply := core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "laptops"}}}
-	if err := second.Reply(ctx, session.ID, reply); err != nil {
+	if err := second.Reply(ctx, session.ID, "u-restart", reply); err != nil {
 		t.Fatalf("reply after restart: %v", err)
 	}
 	if terminal := readTerminal(t, attached.Events); terminal.Kind != core.EventCompleted {

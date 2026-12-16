@@ -137,7 +137,7 @@ func TestStopDuringPublicationIsNotLost(t *testing.T) {
 	<-gate.entered
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- service.Stop(context.Background(), session.ID) }()
+	go func() { stopped <- service.Stop(context.Background(), session.ID, "u-publication") }()
 	select {
 	case err := <-stopped:
 		t.Fatalf("stop returned before publication: %v", err)
@@ -165,7 +165,7 @@ func TestReplyDuringPublicationWaits(t *testing.T) {
 
 	replied := make(chan error, 1)
 	go func() {
-		replied <- service.Reply(context.Background(), session.ID, core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}})
+		replied <- service.Reply(context.Background(), session.ID, "u-publication", core.Reply{Answers: []core.Answer{{QuestionID: "category", Text: "computers"}}})
 	}()
 	select {
 	case err := <-replied:
@@ -189,7 +189,7 @@ func TestFailedPublicationWakesWaiters(t *testing.T) {
 	<-gate.entered
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- service.Stop(context.Background(), session.ID) }()
+	go func() { stopped <- service.Stop(context.Background(), session.ID, "u-publication") }()
 	select {
 	case err := <-stopped:
 		t.Fatalf("stop returned before the pause was fixed: %v", err)
@@ -269,7 +269,7 @@ func TestFailedPublicationStaysFailedUnderStop(t *testing.T) {
 	<-gate.entered
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- service.Stop(context.Background(), session.ID) }()
+	go func() { stopped <- service.Stop(context.Background(), session.ID, "u-publication") }()
 	<-time.After(50 * time.Millisecond)
 	close(gate.release)
 	if err := <-stopped; err != nil {
@@ -300,7 +300,7 @@ func TestCancelledSessionHasNoErrorCause(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	<-client.started
-	if err := service.Stop(context.Background(), session.ID); err != nil {
+	if err := service.Stop(context.Background(), session.ID, "u-stop-cause"); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if event := readTerminal(t, session.Events); event.Kind != core.EventCancelled {
@@ -396,7 +396,7 @@ func TestPauseWriteDeadlineStaysFailedUnderStop(t *testing.T) {
 		<-gate.entered
 
 		stopped := make(chan error, 1)
-		go func() { stopped <- service.Stop(context.Background(), session.ID) }()
+		go func() { stopped <- service.Stop(context.Background(), session.ID, "u-publication") }()
 		time.Sleep(20 * time.Millisecond)
 		close(gate.release)
 		if err := <-stopped; err != nil {
@@ -468,7 +468,7 @@ func TestFastReplyKeepsHistoryAfterPublication(t *testing.T) {
 
 	setParkHook(t, func(session *runtimeSession) {
 		provider.armed.Store(true)
-		if err := service.Reply(context.Background(), session.id, core.Reply{Text: "computers"}); err != nil {
+		if err := service.Reply(context.Background(), session.id, "u-fast-reply", core.Reply{Text: "computers"}); err != nil {
 			t.Errorf("fast reply: %v", err)
 			return
 		}
@@ -507,7 +507,7 @@ func TestFinalTextSurvivesFastResume(t *testing.T) {
 	setParkHook(t, func(session *runtimeSession) {
 		runtime = session
 		sink.armed.Store(true)
-		if err := service.Reply(context.Background(), session.id, core.Reply{Text: "computers"}); err != nil {
+		if err := service.Reply(context.Background(), session.id, "u-final-text", core.Reply{Text: "computers"}); err != nil {
 			t.Errorf("fast reply: %v", err)
 			return
 		}

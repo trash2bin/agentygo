@@ -27,10 +27,20 @@ func (s *Engine) captureParked(session *runtimeSession) error {
 	return nil
 }
 
-func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core.Reply) error {
+func (s *Engine) replyDetached(ctx context.Context, sessionID, userID string, reply core.Reply) error {
 	s.stopMu.Lock()
 	defer s.stopMu.Unlock()
-	state, err := s.detachedState(ctx, sessionID)
+	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
+	if err != nil {
+		return ErrSessionNotFound
+	}
+	if state.UserID != userID {
+		return ErrSessionOwned
+	}
+	if err := s.validateReplyInput(reply); err != nil {
+		return err
+	}
+	state, err = s.classifyDetached(state)
 	if err != nil {
 		if reply.Cancel && errors.Is(err, ErrSessionDetached) {
 			return s.cancelDetached(state)
@@ -40,7 +50,7 @@ func (s *Engine) replyDetached(ctx context.Context, sessionID string, reply core
 	return ErrSessionDetached
 }
 
-func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
+func (s *Engine) stopDetached(ctx context.Context, sessionID, userID string) error {
 	s.stopMu.Lock()
 	defer s.stopMu.Unlock()
 	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
@@ -49,6 +59,9 @@ func (s *Engine) stopDetached(ctx context.Context, sessionID string) error {
 			return ErrSessionNotFound
 		}
 		return fmt.Errorf("load session state: %w", err)
+	}
+	if state.UserID != userID {
+		return ErrSessionOwned
 	}
 	if !state.Status.Live() {
 		return ErrSessionFinished
@@ -87,11 +100,7 @@ func (s *Engine) recordDetachedResult(state core.SessionState) {
 	}
 }
 
-func (s *Engine) detachedState(ctx context.Context, sessionID string) (core.SessionState, error) {
-	state, err := s.deps.Sessions.LoadState(ctx, sessionID)
-	if err != nil {
-		return core.SessionState{}, ErrSessionNotFound
-	}
+func (s *Engine) classifyDetached(state core.SessionState) (core.SessionState, error) {
 	switch {
 	case state.Status == core.StatusExpired:
 		return state, ErrSessionExpired
