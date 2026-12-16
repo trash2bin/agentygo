@@ -136,8 +136,13 @@ for event := range session.Events {
 ```
 
 A tool call is a pair of events: `tool_started` names the call, `tool_finished` closes
-it with an empty `failure` on success. A failed call closes with diagnostics in
-`error` and the cause in `failure`: `unknown_tool`, `arguments_too_large`,
+it with an empty `failure` on success and the call output in `output` — a verbatim
+copy of the result recorded in the dialogue history. The field is a mirror, not a
+record: delivery is not guaranteed (a send timeout drops the event, metric
+`events_dropped` accounts for it), so on a lost event read the history; the kernel
+does not parse, rewrite or size-limit the output, only the tool provider bounds it.
+A failed call closes with diagnostics in `error` and the cause in `failure`, and its
+`output` is empty: `unknown_tool`, `arguments_too_large`,
 `arguments_invalid_json`, `schema_violation`, `call_limit`, `budget`, `timeout`,
 `cancelled`, `interrupted`, `unavailable`, `tool_error`. The last one is whatever
 the tool handler returned: the kernel does not classify domain errors. `warning` is
@@ -151,7 +156,7 @@ in `llm/`, and the registry decides which model goes to which provider.
 
 Tools you have in the process need no provider of their own: `tools.Register` puts a
 `tools.Typed` tool into a `tools.Registry`, and `tools.NewProvider` hands that
-registry to the kernel as a `tools.ToolProvider`. `Discover` then returns the
+registry to the kernel as a `tools.ToolProvider` (another name for `core.ToolProvider`). `Discover` then returns the
 descriptions sorted by name (sources are ignored: the set is whoever built the
 registry) and `Execute` runs the call by name and arguments, so schema, decoding and
 sorting stay in the kernel. Build the registry per session: the factory is called once
@@ -162,9 +167,19 @@ turn limit applies instead.
 
 Write your own `ToolProvider` — `Discover(ctx, sources)` returning the definitions and
 `Execute(ctx, name, args)` running one call — when the tools live somewhere else, for
-example behind an MCP wrapper. The factory receives a `core.SessionRef` — session, user
-and conversation — and builds one instance per session, so a stateful provider keeps
+example behind an MCP wrapper.
+
+There are two ways to hand a provider to a session, and the rule is one line: a
+provider built for the run travels in `StartRequest.Tools`; the `Dependencies.Tools`
+factory serves sessions that have no request. When the request field is set, the
+kernel takes it for the session's tool set and caches it for the lifetime of the
+session — the factory is never called, and a pause resumed in the same process keeps
+the same instance. Sessions with no request are a resume after a process restart
+and an attach to an interrupted run: for those the factory is called once, with a
+`core.SessionRef` — session, user and conversation — so a stateful provider keeps
 that address and uses it in `Execute`; that is what lets it write to the right user.
+The factory is a required dependency and returning nil from it is an error: the
+consumer is responsible for handing it a provider usable for request-less sessions.
 The engine builds a per-session registry from those definitions, so schema validation,
 timeouts and per-tool rate limits stay inside the kernel and the provider only
 executes. Every definition has to declare `timeout_millis`; a provider tool that is

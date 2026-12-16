@@ -270,6 +270,9 @@ func TestToolFailureComesAsFinishedEventWithCause(t *testing.T) {
 				if event.Failure != want {
 					t.Fatalf("failure of %s = %q, want %q (%+v)", callID, event.Failure, want, event)
 				}
+				if len(event.Output) != 0 {
+					t.Fatalf("failed tool_finished of %s carries output: %s", callID, event.Output)
+				}
 			}
 			assertToolCallsHaveResults(t, historyOf(t, storage, session.ID))
 		})

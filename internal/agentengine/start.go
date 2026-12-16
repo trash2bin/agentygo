@@ -159,6 +159,10 @@ func (s *Engine) prepareStart(ctx context.Context, session *runtimeSession, requ
 		Sources:        append([]string{}, request.Sources...),
 	}
 	session.mu.Unlock()
+	// провайдер из запроса сильнее фабрики и живёт в сессии до её конца.
+	if request.Tools != nil {
+		session.toolProvider = request.Tools
+	}
 	if err := s.buildTools(ctx, session, request.Sources); err != nil {
 		return err
 	}

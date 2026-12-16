@@ -21,10 +21,7 @@ import (
 	"github.com/trash2bin/agentygo/prompts"
 )
 
-type ToolProvider interface {
-	Discover(context.Context, []string) ([]core.ToolDef, error)
-	Execute(context.Context, string, json.RawMessage) (json.RawMessage, error)
-}
+type ToolProvider = core.ToolProvider
 
 type registeredTool struct {
 	definition core.ToolDef

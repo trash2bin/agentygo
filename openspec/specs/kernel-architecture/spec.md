@@ -48,7 +48,7 @@
 | `core` | `Message`, `Part`, `Event`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
 | `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
-| `tools` | `ToolProvider`, `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |
+| `tools` | `ToolProvider` (алиас `core.ToolProvider`), `NewRegistry`, `Register[In,Out]`, `SchemaOf`, `Provider`, `NewProvider` | тулы потребителя |
 | `store` | интерфейсы хранилищ, `UsageReader`, `SessionIndex`, `NewMemory`, `LoadDefaultBudget` | хранилища, чтение для фронта и их дефолт |
 | `store/filestore` | `Open(cfg)` | прод-хранилище на диске |
 | `meter` | `Meter`, `NewMemory`, `Noop` | метрики |
@@ -57,7 +57,8 @@
 
 `agent` экспортирует алиасы `core` (`StartRequest`, `Session`, `SessionRef`,
 `LoopConfig`, `Options`, `BudgetResource`, сентинелы): тип адреса доступен из фасада,
-а сборка дополнительно требует `tools` — его возвращает фабрика.
+а сборка дополнительно требует провайдера тулов `core.ToolProvider` — его отдаёт
+поле запроса или фабрика (`tools.ToolProvider` — алиас того же типа).
 `ErrConversationOwned` остаётся алиасом `store.ErrConversationOwned`.
 
 Состояние сессии потребитель читает из store (`SessionState`), а пишет только ядро.
@@ -99,9 +100,12 @@ Completions), в историю он не пишется. Необязатель
 имя control-тула, отсутствие `timeout_millis`) роняет запуск сессии;
 `Options.SkipInvalidProviderTools` возвращает прежнее поведение — лог и пропуск.
 
-Провайдер тулов не общий на процесс: `Dependencies.Tools` — фабрика, которой ядро
-передаёт `core.SessionRef` (сессия, пользователь, диалог) при сборке набора тулов.
-Экземпляр живёт, пока сессия живёт в процессе, и между сессиями ядро его не
+Провайдер тулов не общий на процесс: запуск может нести своего провайдера
+(`StartRequest.Tools`, необязательное поле) — тогда ядро берёт его для первого
+набора тулов сессии и кеширует на время её жизни, а фабрику не зовёт. Фабрика
+`Dependencies.Tools` обслуживает сессии, у которых запроса уже нет — возобновление
+паузы и привязку к прерванной сессии — и получает `core.SessionRef` (сессия,
+пользователь, диалог) при сборке набора тулов. Экземпляр живёт, пока сессия живёт в процессе, и между сессиями ядро его не
 переиспользует; сколько экземпляров разделяют общее состояние — решает фабрика,
 поэтому гарантия адреса держится на том, что экземпляр собран для одной сессии.
 Тот же приём уже работает для control-тулов: хендлер замыкается на сессию.
@@ -118,7 +122,7 @@ Completions), в историю он не пишется. Необязатель
 | `store.SessionStore`, `SessionSink`, `UsageSink`, `PlanResolver`, `ConversationStore` | `store.Memory` (тесты, демо), `filestore.Store` (прод) | да, все пять |
 | `store.UsageReader` (чтение usage для фронта) | те же реализации | нет для ядра, да для фронта с живым usage |
 | `store.SessionIndex` (последняя сессия диалога; ещё и необязательный `Dependencies.Index` для замещения сохранённой паузы) | те же реализации | необязателен для ядра, да для фронта с `:attach` по диалогу |
-| `tools.ToolProvider` (Discover, Execute), выданный фабрикой `agent.Dependencies.Tools` на сессию | `tools.Provider` поверх `tools.Registry`, реестр собирает потребитель | да |
+| `core.ToolProvider` (Discover, Execute), переданный в `StartRequest.Tools` или выданный фабрикой `agent.Dependencies.Tools` на сессию без запроса | `tools.Provider` поверх `tools.Registry`, реестр собирает потребитель | да (фабрика) |
 | `agent.InputGuard` (Validate) | `agent.NilGuard` (проверок нет); правила проверки ввода — приложение | да |
 | `meter.Meter` | `meter.Noop` подставляется молча | нет |
 | `*slog.Logger` | `slog.Default()` | нет |

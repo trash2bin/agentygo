@@ -1,3 +1,4 @@
 v0.1.6
 
 agent.Agent.Reply(ctx, sessionID, userID, reply), Stop(ctx, sessionID, userID) and Active(conversationID, userID) now address the session by its owner; a foreign door fails with ErrSessionOwned (Active answers false). Breaks implementers of agent.Agent and callers of the old signatures.
+core.Event gained Output json.RawMessage: the struct is no longer comparable with == (it was). tools.ToolProvider is now an alias of core.ToolProvider, a type declared in core.

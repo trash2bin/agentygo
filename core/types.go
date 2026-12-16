@@ -98,15 +98,16 @@ const (
 )
 
 type Event struct {
-	SessionID   string         `json:"session_id"`
-	Kind        EventKind      `json:"kind"`
-	Text        string         `json:"text,omitempty"`
-	ToolCallID  string         `json:"tool_call_id,omitempty"`
-	ToolName    string         `json:"tool_name,omitempty"`
-	Interaction *Interaction   `json:"interaction,omitempty"`
-	Result      *SessionResult `json:"result,omitempty"`
-	Error       string         `json:"error,omitempty"`
-	Failure     ToolFailure    `json:"failure,omitempty"`
+	SessionID   string          `json:"session_id"`
+	Kind        EventKind       `json:"kind"`
+	Text        string          `json:"text,omitempty"`
+	ToolCallID  string          `json:"tool_call_id,omitempty"`
+	ToolName    string          `json:"tool_name,omitempty"`
+	Output      json.RawMessage `json:"output,omitempty"`
+	Interaction *Interaction    `json:"interaction,omitempty"`
+	Result      *SessionResult  `json:"result,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Failure     ToolFailure     `json:"failure,omitempty"`
 }
 
 // ToolFailure типизированная причина провала вызова тула.

@@ -103,6 +103,10 @@ func (s *Engine) executeToolCalls(session *runtimeSession, calls []core.ToolCall
 				Kind: core.EventToolFinished, ToolCallID: result.CallID, ToolName: result.Name,
 				Error: result.Error, Failure: failure,
 			}
+			// вывод в событии только на успехе: причину отказа несут Error и Failure.
+			if failure == "" && result.Error == "" {
+				event.Output = result.Output
+			}
 			if err := s.emit(session, event); err != nil {
 				hookMu.Lock()
 				if hookErr == nil {

@@ -81,7 +81,7 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 	}
 
 	service, err := agent.NewService(agent.Dependencies{
-		LLM: router, Tools: func(ref core.SessionRef) tools.ToolProvider { return demoTools(ref, logger) },
+		LLM: router, Tools: func(core.SessionRef) tools.ToolProvider { return demoTools(logger) },
 		Sessions: mem, Plans: mem, SessionSink: mem, UsageSink: mem, Conversations: mem,
 		Guard: agent.NilGuard{}, Meter: metrics, Logger: logger,
 		Options: agent.Options{DisableAskUser: noAsk},
@@ -93,7 +93,9 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 		return fmt.Errorf("register front: %w", err)
 	}
 
-	session, err := service.Start(ctx, agent.StartRequest{FrontID: "cli", UserID: userID, Text: text})
+	session, err := service.Start(ctx, agent.StartRequest{
+		FrontID: "cli", UserID: userID, Text: text, Tools: demoTools(logger),
+	})
 	if err != nil {
 		return fmt.Errorf("start: %w", err)
 	}
@@ -176,7 +178,7 @@ type wordCountOutput struct {
 	Words int `json:"words"`
 }
 
-func demoTools(ref core.SessionRef, logger *slog.Logger) tools.ToolProvider {
+func demoTools(logger *slog.Logger) tools.ToolProvider {
 	registry := tools.NewRegistry()
 	err := tools.Register(registry, tools.Typed[wordCountInput, wordCountOutput]{
 		Name:          "count_words",
@@ -188,7 +190,7 @@ func demoTools(ref core.SessionRef, logger *slog.Logger) tools.ToolProvider {
 		},
 	})
 	if err != nil {
-		logger.Error("register demo tool", "session_id", ref.SessionID, "error", err)
+		logger.Error("register demo tool", "error", err)
 	}
 	return tools.NewProvider(registry)
 }

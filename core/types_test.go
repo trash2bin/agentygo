@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -147,5 +148,49 @@ func TestSessionStateSerializationKeepsSystemPrompt(t *testing.T) {
 	}
 	if strings.Contains(string(bare), "system_prompt") {
 		t.Fatalf("empty system prompt reached the wire: %s", bare)
+	}
+}
+
+func TestEventOutputRoundTripKeepsRawOutput(t *testing.T) {
+	data, err := json.Marshal(Event{Kind: EventToolFinished, ToolCallID: "c1", ToolName: "count_words", Output: json.RawMessage(`{"words":2}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"output":{"words":2}`) {
+		t.Fatalf("tool_finished without output: %s", data)
+	}
+	var got Event
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Output) != `{"words":2}` {
+		t.Fatalf("output round trip = %s", got.Output)
+	}
+	empty, err := json.Marshal(Event{Kind: EventToolFinished, ToolCallID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "output") {
+		t.Fatalf("empty output is not omitted: %s", empty)
+	}
+}
+
+type stubProvider struct{}
+
+func (stubProvider) Discover(context.Context, []string) ([]ToolDef, error) {
+	return nil, nil
+}
+
+func (stubProvider) Execute(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, nil
+}
+
+func TestStartRequestJSONDoesNotCarryProvider(t *testing.T) {
+	data, err := json.Marshal(StartRequest{FrontID: "cli", UserID: "u1", Text: "hi", Tools: stubProvider{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "tool") {
+		t.Fatalf("start request JSON leaks the provider field: %s", data)
 	}
 }

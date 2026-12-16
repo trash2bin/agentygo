@@ -1,5 +1,16 @@
 package core
 
+import (
+	"context"
+	"encoding/json"
+)
+
+// ToolProvider источник тулов сессии: описания и исполнение вызова.
+type ToolProvider interface {
+	Discover(context.Context, []string) ([]ToolDef, error)
+	Execute(context.Context, string, json.RawMessage) (json.RawMessage, error)
+}
+
 // StartRequest открывает сессию.
 type StartRequest struct {
 	FrontID string `json:"front_id"`
@@ -14,6 +25,8 @@ type StartRequest struct {
 	Budget *Budget `json:"budget,omitempty"`
 	// Ephemeral сессия без диалога, истории и состояния; только с пустым ConversationID.
 	Ephemeral bool `json:"ephemeral,omitempty"`
+	// Tools провайдер тулов запуска; nil означает провайдера от фабрики зависимостей.
+	Tools ToolProvider `json:"-"`
 }
 
 // SessionRef адрес сессии, в которой исполняется вызов тула.
