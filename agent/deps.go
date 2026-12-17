@@ -34,6 +34,7 @@ var (
 	ErrSessionOwned          = core.ErrSessionOwned
 	ErrSessionFinished       = core.ErrSessionFinished
 	ErrSessionExpired        = core.ErrSessionExpired
+	ErrInvalidReply          = core.ErrInvalidReply
 	ErrConversationNotFound  = core.ErrConversationNotFound
 	ErrConversationOwned     = store.ErrConversationOwned
 	ErrAdmissionFull         = core.ErrAdmissionFull

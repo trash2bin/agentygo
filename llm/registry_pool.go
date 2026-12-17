@@ -5,34 +5,11 @@ import (
 	"slices"
 )
 
-// ProviderChain строит цепочку пула в порядке объявления провайдеров.
+// возвращает объявленную цепочку пула в порядке обхода.
 func (r Registry) ProviderChain(pool string) ([]string, error) {
-	if pool != "free" && pool != "paid" {
-		return nil, fmt.Errorf("provider pool %q is not free or paid", pool)
+	chain, ok := r.Pools[pool]
+	if !ok {
+		return nil, fmt.Errorf("unknown provider pool %q", pool)
 	}
-	chain := make([]string, 0, len(r.Providers))
-	pools := []string{pool}
-	if pool == "free" {
-		pools = append(pools, "paid")
-	}
-	for _, poolName := range pools {
-		for _, name := range r.providerNames() {
-			if provider, ok := r.Providers[name]; ok && provider.Pool == poolName {
-				chain = append(chain, name)
-			}
-		}
-	}
-	return chain, nil
-}
-
-func (r Registry) providerNames() []string {
-	if len(r.providerOrder) > 0 {
-		return r.providerOrder
-	}
-	names := make([]string, 0, len(r.Providers))
-	for name := range r.Providers {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return slices.Clone(chain), nil
 }

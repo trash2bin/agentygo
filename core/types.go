@@ -110,7 +110,19 @@ type Event struct {
 	Result      *SessionResult  `json:"result,omitempty"`
 	Error       string          `json:"error,omitempty"`
 	Failure     ToolFailure     `json:"failure,omitempty"`
+	Budget      *BudgetEvent    `json:"budget,omitempty"`
+	WarningCode WarningCode     `json:"warning_code,omitempty"`
 }
+
+type BudgetEvent struct {
+	Resource BudgetResource `json:"resource"`
+	Limit    int64          `json:"limit,omitempty"`
+	Used     int64          `json:"used,omitempty"`
+}
+
+type WarningCode string
+
+const WarningReplyNotWaiting WarningCode = "reply_not_waiting"
 
 // ToolFailure типизированная причина провала вызова тула.
 type ToolFailure string
@@ -187,12 +199,16 @@ type Option struct {
 }
 
 type Reply struct {
-	Text    string   `json:"text,omitempty"`
+	// Text свободный ответ на единственный вопрос без выбора либо сообщение пользователя при отказе.
+	Text string `json:"text,omitempty"`
+	// Answers ответы на вопросы опросника; единственный исход для выбора и нескольких вопросов.
 	Answers []Answer `json:"answers,omitempty"`
 	// Payload ответ тулу приложения в форме этого тула: ядро его не толкует.
-	Payload  json.RawMessage `json:"payload,omitempty"`
-	Declined bool            `json:"declined,omitempty"`
-	Cancel   bool            `json:"cancel,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	// Declined единственный признак отказа; Text при нём читается как сообщение пользователя.
+	Declined bool `json:"declined,omitempty"`
+	// Cancel отмена сессии; несовместим с остальными исходами.
+	Cancel bool `json:"cancel,omitempty"`
 }
 
 type Answer struct {
@@ -323,7 +339,7 @@ func (state SessionState) Validate() error {
 		return errors.New("session state has no conversation id")
 	case !state.Status.Known():
 		return fmt.Errorf("session state has an unknown status %q", state.Status)
-	case state.Budget.Model == "" || state.Budget.MaxTurns < 1:
+	case state.Budget.Model == "" || state.Budget.Pool == "" || state.Budget.MaxTurns < 1:
 		return errors.New("session state has an incomplete budget")
 	case (state.PendingInput == nil) != (state.PendingCallID == ""):
 		return errors.New("session state has inconsistent pending input")

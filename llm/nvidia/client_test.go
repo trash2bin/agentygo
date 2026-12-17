@@ -137,7 +137,8 @@ const thinkingRegistry = `{
 		"effort-model": {"id":"effort-model","provider":"nvidia","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"effort":{"low":"low","medium":"medium"}}},"pricing":{}},
 		"plain-model": {"id":"plain-model","provider":"nvidia","capabilities":{"streaming":true},"pricing":{}}
 	},
-	"providers": {"nvidia": {"name":"nvidia","pool":"free","retries":1,"timeout_ms":5000}}
+	"providers": {"nvidia": {"name":"nvidia","retries":1,"timeout_ms":5000}},
+	"pools": {"free": ["nvidia"]}
 }`
 
 func newThinkingRouter(t *testing.T, client llm.Client, metrics meter.Meter) *llm.Router {

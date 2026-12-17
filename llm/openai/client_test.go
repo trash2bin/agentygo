@@ -28,7 +28,8 @@ const reasoningRegistry = `{
 		"effort-model": {"id":"effort-model","provider":"openai","capabilities":{"streaming":true,"thinking_levels":["low","medium"],"thinking":{"effort":{"low":"low","medium":"medium"}}},"pricing":{}},
 		"plain-model": {"id":"plain-model","provider":"openai","capabilities":{"streaming":true},"pricing":{}}
 	},
-	"providers": {"openai": {"name":"openai","pool":"paid","retries":1,"timeout_ms":5000}}
+	"providers": {"openai": {"name":"openai","retries":1,"timeout_ms":5000}},
+	"pools": {"paid": ["openai"]}
 }`
 
 func TestReasoningEffortResolvedFromRegistry(t *testing.T) {

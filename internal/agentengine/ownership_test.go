@@ -101,7 +101,7 @@ func TestForeignStopOnOrphanedRunningSessionChangesNothing(t *testing.T) {
 	state := core.SessionState{
 		ID: "s-orphan-foreign", UserID: "u-orphan", ConversationID: "c-orphan-foreign",
 		Status: core.StatusRunning, Turns: 2,
-		Budget: core.Budget{Model: "m", MaxTurns: 5, MaxDurationMillis: 60_000},
+		Budget: core.Budget{Model: "m", Pool: "free", MaxTurns: 5, MaxDurationMillis: 60_000},
 	}
 	seedStoredPause(t, storage, state, nil)
 	service := newStoreService(t, storage, &llm.ScriptedClient{})

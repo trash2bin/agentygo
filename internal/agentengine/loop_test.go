@@ -17,7 +17,8 @@ import (
 
 const usageTotalsRegistry = `{
 	"models": {"fake": {"id":"fake","provider":"p1","capabilities":{"streaming":true},"pricing":{"input_per_million":1000}}},
-	"providers": {"p1": {"name":"p1","pool":"free","retries":2,"timeout_ms":1000}}
+	"providers": {"p1": {"name":"p1","retries":2,"timeout_ms":1000}},
+	"pools": {"free": ["p1"]}
 }`
 
 type usageScriptClient struct {
@@ -272,9 +273,10 @@ func TestZeroExtraTurnsDisablesExtraTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	if completed.Result.Status != core.StatusSucceeded || completed.Result.Turns != 2 {
-		t.Fatalf("completion = %+v", completed.Result)
+	failed := readKind(t, session.Events, core.EventFailed)
+	if failed.Result.Status != core.StatusFailed || failed.Result.Reason != core.StopReasonBudget ||
+		failed.Result.BudgetResource != core.ResourceTurns || failed.Result.Turns != 2 {
+		t.Fatalf("result = %+v, want budget turns exhaustion on the final call", failed.Result)
 	}
 	if len(model.Requests) != 2 {
 		t.Fatalf("requests = %d, want 2 (wrap-up turn + forced final)", len(model.Requests))
@@ -312,6 +314,10 @@ func TestServiceWrapUpExtraTurnAndForcedFinalCall(t *testing.T) {
 		if event.Kind == core.EventBudget {
 			if event.Text != "Turn limit is almost exhausted." {
 				t.Fatalf("budget event text = %q", event.Text)
+			}
+			if event.Budget == nil || event.Budget.Resource != core.ResourceTurns ||
+				event.Budget.Limit != 1 || event.Budget.Used != 1 {
+				t.Fatalf("budget event fields = %+v", event.Budget)
 			}
 			budgetWarning = true
 		}
@@ -393,11 +399,37 @@ func TestForcedFinalTurnRejectsCallAndKeepsHistoryIntact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed := readKind(t, session.Events, core.EventCompleted)
-	history := historyOf(t, storage, completed.SessionID)
+	failed := readKind(t, session.Events, core.EventFailed)
+	if failed.Result.Status != core.StatusFailed || failed.Result.Reason != core.StopReasonBudget ||
+		failed.Result.BudgetResource != core.ResourceTurns {
+		t.Fatalf("result = %+v, want turns budget exhaustion", failed.Result)
+	}
+	history := historyOf(t, storage, failed.SessionID)
 	assertToolCallsHaveResults(t, history)
 	last := history[len(history)-1]
 	if last.Role != core.RoleTool || last.Parts[0].ToolResult == nil || last.Parts[0].ToolResult.Error != prompts.ToolUnavailableFinal() {
 		t.Fatalf("final turn call must get a rejection result: %+v", last)
+	}
+}
+
+func TestFinalTurnWithoutTextExhaustsTurns(t *testing.T) {
+	storage := store.NewMemory(core.Budget{MaxTurns: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: toolMessage("search_market", "a", `{"query":"one"}`)},
+		{Message: core.Message{Role: core.RoleAssistant}},
+	}}
+	service := newTestServiceLoop(t, model, &fakeProvider{}, storage, LoopConfig{ExtraTurns: 0, MaxToolParallelism: 2})
+	_ = service.RegisterFront("cli")
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-empty-final", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := readKind(t, session.Events, core.EventFailed)
+	if failed.Result.Status != core.StatusFailed || failed.Result.Reason != core.StopReasonBudget ||
+		failed.Result.BudgetResource != core.ResourceTurns {
+		t.Fatalf("result = %+v, want turns budget exhaustion for an empty final answer", failed.Result)
+	}
+	if len(model.Requests) != 2 || !model.Requests[1].Final {
+		t.Fatalf("requests = %+v, want the final call", model.Requests)
 	}
 }

@@ -183,17 +183,25 @@ func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
 		Choices:  []core.ChoiceQuestion{{ID: "color", Required: true, Options: []core.Option{{ID: "red"}, {ID: "blue"}}}},
 		FreeText: []core.FreeTextQuestion{{ID: "notes"}},
 	}
-	if err := validateReply(interaction, core.Reply{Answers: []core.Answer{{QuestionID: "color", Values: []string{"green"}}}}); err == nil {
+	if _, err := validateReply(interaction, core.Reply{Answers: []core.Answer{{QuestionID: "color", Values: []string{"green"}}}}); err == nil {
 		t.Fatal("unknown option was accepted")
 	}
-	if err := validateReply(interaction, core.Reply{Answers: []core.Answer{{QuestionID: "color", Values: []string{"red"}}, {QuestionID: "notes", Text: "optional"}}}); err != nil {
+	if _, err := validateReply(interaction, core.Reply{Answers: []core.Answer{{QuestionID: "color", Values: []string{"red"}}, {QuestionID: "notes", Text: "optional"}}}); err != nil {
 		t.Fatalf("valid answers rejected: %v", err)
 	}
-	if err := validateReply(interaction, core.Reply{Text: "fallback text"}); err != nil {
-		t.Fatalf("text fallback rejected: %v", err)
+	if _, err := validateReply(interaction, core.Reply{Text: "fallback text"}); !errors.Is(err, core.ErrInvalidReply) {
+		t.Fatalf("text with a choice question = %v, want ErrInvalidReply", err)
 	}
-	if err := validateReply(interaction, core.Reply{Declined: true}); err != nil {
-		t.Fatalf("decline rejected: %v", err)
+	if _, err := validateReply(interaction, core.Reply{Declined: true, Text: "never mind"}); err != nil {
+		t.Fatalf("decline with message rejected: %v", err)
+	}
+	single := &core.Interaction{FreeText: []core.FreeTextQuestion{{ID: "answer", Required: true}}}
+	normalized, err := validateReply(single, core.Reply{Text: "my answer"})
+	if err != nil {
+		t.Fatalf("text on single free-text question rejected: %v", err)
+	}
+	if len(normalized.Answers) != 1 || normalized.Answers[0].QuestionID != "answer" || normalized.Answers[0].Text != "my answer" || normalized.Text != "" {
+		t.Fatalf("normalized reply = %+v, want one answer for question id", normalized)
 	}
 }
 
@@ -201,10 +209,10 @@ func TestValidateReplyChecksQuestionIDsAndOptions(t *testing.T) {
 // ответы на вопросы, которых не задавали, отклоняются как раньше.
 func TestValidateReplyAcceptsPayloadReply(t *testing.T) {
 	approval := &core.Interaction{ID: "call-1", Kind: "approval", Payload: json.RawMessage(`{"plan":"restart nginx"}`)}
-	if err := validateReply(approval, core.Reply{Payload: json.RawMessage(`{"approved":true}`)}); err != nil {
+	if _, err := validateReply(approval, core.Reply{Payload: json.RawMessage(`{"approved":true}`)}); err != nil {
 		t.Fatalf("payload reply rejected: %v", err)
 	}
-	if err := validateReply(approval, core.Reply{Answers: []core.Answer{{QuestionID: "ghost", Text: "x"}}}); err == nil {
+	if _, err := validateReply(approval, core.Reply{Answers: []core.Answer{{QuestionID: "ghost", Text: "x"}}}); err == nil {
 		t.Fatal("answer to an unasked question was accepted")
 	}
 }
@@ -226,7 +234,7 @@ func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {
 		{"empty answer rejected", core.Answer{QuestionID: "color"}, false},
 	}
 	for _, test := range cases {
-		err := validateReply(interaction, core.Reply{Answers: []core.Answer{test.answer}})
+		_, err := validateReply(interaction, core.Reply{Answers: []core.Answer{test.answer}})
 		if test.ok && err != nil {
 			t.Fatalf("%s: rejected: %v", test.name, err)
 		}
@@ -241,7 +249,7 @@ func TestValidateReplyAcceptsOwnWordsOnChoice(t *testing.T) {
 		{QuestionID: "tags", Values: []string{"a"}, Text: "and c"},
 		{QuestionID: "tags", Text: "c"},
 	} {
-		if err := validateReply(multi, core.Reply{Answers: []core.Answer{answer}}); err != nil {
+		if _, err := validateReply(multi, core.Reply{Answers: []core.Answer{answer}}); err != nil {
 			t.Fatalf("multi own words rejected: %v", err)
 		}
 	}
@@ -310,6 +318,10 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 			}
 			if part.ToolResult != nil && part.ToolResult.Name == "ask_user" {
 				replyResults++
+				if !strings.Contains(string(part.ToolResult.Output), `"question_id":"category"`) ||
+					!strings.Contains(string(part.ToolResult.Output), `"text":"computers"`) {
+					t.Fatalf("ask_user result = %s, want the normalized answer with its question id", part.ToolResult.Output)
+				}
 			}
 			if message.Role == core.RoleUser && part.Text == "computers" {
 				userTexts++
@@ -324,8 +336,8 @@ func TestAskUserReplyStoredOnceAsToolResult(t *testing.T) {
 	if replyResults != 1 {
 		t.Fatalf("ask_user results = %d, want exactly one closing result", replyResults)
 	}
-	if userTexts != 1 {
-		t.Fatalf("reply text recorded %d times as a user message, want exactly once", userTexts)
+	if userTexts != 0 {
+		t.Fatalf("reply text recorded %d times as a user message, want zero: text answers the question", userTexts)
 	}
 }
 
@@ -475,7 +487,8 @@ func TestReplyOnRunningSessionEmitsWarning(t *testing.T) {
 		t.Fatalf("reply error = %v", err)
 	}
 	warning := readKind(t, session.Events, core.EventWarning)
-	if warning.SessionID != session.ID || warning.Text != "Session is not waiting for a reply." {
+	if warning.SessionID != session.ID || warning.Text != "Session is not waiting for a reply." ||
+		warning.WarningCode != core.WarningReplyNotWaiting {
 		t.Fatalf("warning = %+v", warning)
 	}
 	runtime.mu.Lock()
@@ -573,4 +586,73 @@ func TestReplyGuardCountsTheWholeReply(t *testing.T) {
 		t.Fatalf("reply within the limit: %v", err)
 	}
 	readKind(t, parked.Events, core.EventCompleted)
+}
+
+func TestReplyShapeRejectionsKeepPauseIntact(t *testing.T) {
+	storage := testMemoryStore()
+	model := &llm.ScriptedClient{Responses: []llm.Response{
+		{Message: askUserCall("ask-1")},
+		{Message: answerMessage("answered")},
+	}}
+	service := newStoreService(t, storage, model)
+	parked := startParked(t, service, "u-invalid-reply")
+
+	for name, reply := range map[string]core.Reply{
+		"empty":          {},
+		"decline+answer": {Declined: true, Answers: []core.Answer{{QuestionID: "category", Text: "x"}}},
+		"cancel+text":    {Cancel: true, Text: "stop"},
+		"text+answer":    {Text: "x", Answers: []core.Answer{{QuestionID: "category", Text: "x"}}},
+		"answer+payload": {Answers: []core.Answer{{QuestionID: "category", Text: "x"}}, Payload: json.RawMessage(`{}`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := service.Reply(context.Background(), parked.ID, "u-invalid-reply", reply)
+			if !errors.Is(err, core.ErrInvalidReply) {
+				t.Fatalf("error = %v, want ErrInvalidReply", err)
+			}
+			if state := startParkedState(t, storage, parked.ID); state.PendingInput == nil {
+				t.Fatal("invalid reply consumed the pause")
+			}
+		})
+	}
+	if len(model.Requests) != 1 {
+		t.Fatalf("model calls = %d, want no resume on invalid replies", len(model.Requests))
+	}
+	if err := service.Reply(context.Background(), parked.ID, "u-invalid-reply", core.Reply{Text: "computers"}); err != nil {
+		t.Fatalf("valid text reply: %v", err)
+	}
+	readKind(t, parked.Events, core.EventCompleted)
+}
+
+func TestReplyTextRejectedOnChoiceOrMultipleQuestions(t *testing.T) {
+	cases := map[string]string{
+		"choice":    `{"choices":[{"id":"color","title":"Pick","required":true,"options":[{"id":"red","label":"Red"}]}]}`,
+		"multiple":  `{"free_text":[{"id":"one","title":"One?","required":true},{"id":"two","title":"Two?","required":true}]}`,
+		"questions": `{"free_text":[{"id":"one","title":"One?"}],"choices":[{"id":"color","title":"Pick","options":[{"id":"red","label":"Red"}]}]}`,
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			storage := testMemoryStore()
+			model := &llm.ScriptedClient{Responses: []llm.Response{
+				{Message: toolMessage("ask_user", "ask-1", args)},
+				{Message: answerMessage("answered")},
+			}}
+			service := newStoreService(t, storage, model)
+			_ = service.RegisterFront("cli")
+			session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u-text-" + name, Text: "ask"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			readKind(t, session.Events, core.EventInteraction)
+			if err := service.Reply(context.Background(), session.ID, "u-text-"+name, core.Reply{Text: "plain"}); !errors.Is(err, core.ErrInvalidReply) {
+				t.Fatalf("error = %v, want ErrInvalidReply", err)
+			}
+			if state := startParkedState(t, storage, session.ID); state.PendingInput == nil {
+				t.Fatal("rejected reply consumed the pause")
+			}
+			// Payload on a questionnaire is rejected the same way.
+			if err := service.Reply(context.Background(), session.ID, "u-text-"+name, core.Reply{Payload: json.RawMessage(`{"x":1}`)}); !errors.Is(err, core.ErrInvalidReply) {
+				t.Fatalf("payload error = %v, want ErrInvalidReply", err)
+			}
+		})
+	}
 }

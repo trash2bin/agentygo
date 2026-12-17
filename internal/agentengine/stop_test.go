@@ -266,7 +266,7 @@ func TestStopClosesOrphanedRunningSession(t *testing.T) {
 			InputTokens: 100, OutputTokens: 40, ReasoningTokens: 7,
 			CacheReadTokens: 5, CacheWriteTokens: 3, CostUSD: 0.25,
 		},
-		Budget:    core.Budget{Model: "m", MaxTurns: 5, MaxDurationMillis: 60_000},
+		Budget:    core.Budget{Model: "m", Pool: "free", MaxTurns: 5, MaxDurationMillis: 60_000},
 		CommitSeq: 4,
 	}
 	seedStoredPause(t, storage, state, nil)
@@ -313,7 +313,7 @@ func TestStopRejectsTerminalSession(t *testing.T) {
 	state := core.SessionState{
 		ID: "s-finished", UserID: "u-finished", ConversationID: "c-finished",
 		Status: core.StatusSucceeded, Turns: 1,
-		Budget: core.Budget{Model: "m", MaxTurns: 2, MaxDurationMillis: 60_000},
+		Budget: core.Budget{Model: "m", Pool: "free", MaxTurns: 2, MaxDurationMillis: 60_000},
 	}
 	seedStoredPause(t, storage, state, nil)
 	restarted := newStoreService(t, storage, &llm.ScriptedClient{})

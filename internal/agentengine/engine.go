@@ -179,7 +179,8 @@ func (s *Engine) Reply(ctx context.Context, sessionID, userID string, reply core
 	session.mu.Lock()
 	pending := session.state.PendingInput
 	session.mu.Unlock()
-	if err := validateReply(pending, reply); err != nil {
+	normalized, err := validateReply(pending, reply)
+	if err != nil {
 		s.tryTransition(session, evUncapture)
 		return err
 	}
@@ -187,12 +188,15 @@ func (s *Engine) Reply(ctx context.Context, sessionID, userID string, reply core
 		s.tryTransition(session, evUncapture)
 		return err
 	}
-	go s.resume(session, reply)
+	go s.resume(session, normalized)
 	return nil
 }
 
 // проверяет ввод владельца сессии, поэтому идёт после сверки владельца.
 func (s *Engine) validateReplyInput(reply core.Reply) error {
+	if err := validateReplyShape(reply); err != nil {
+		return err
+	}
 	if reply.Cancel {
 		return nil
 	}
@@ -206,7 +210,10 @@ func (s *Engine) rejectReply(session *runtimeSession) {
 		return
 	}
 	select {
-	case session.events <- core.Event{SessionID: session.id, Kind: core.EventWarning, Text: "Session is not waiting for a reply."}:
+	case session.events <- core.Event{
+		SessionID: session.id, Kind: core.EventWarning,
+		Text: "Session is not waiting for a reply.", WarningCode: core.WarningReplyNotWaiting,
+	}:
 	default:
 	}
 }

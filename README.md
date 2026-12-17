@@ -51,7 +51,7 @@ is what outlives them all. One of the three is parked on purpose.
 ![shared and per-session state](docs/diagrams/03-sessions.svg)
 
 `Dependencies` is process-wide, and so is the router inside it: cooldowns, rate
-limits and provider pools are shared, because they describe the provider rather
+limits and pinned provider chains are shared, because they describe the provider rather
 than the conversation. A running session has a goroutine, an event channel and a
 history buffer; parking gives back the goroutine and the history, and keeps a
 shell — the channel and the mutex — so a reply has somewhere to land, with the
@@ -70,7 +70,7 @@ in for the rest; every constructor here returns an error.
 
 ```go
 mem := store.NewMemory(core.Budget{
-	Model: modelID, Pool: "paid",
+	Model: modelID, Pool: "paid", // pool name declared in the registry
 	MaxTurns: 20, MaxDurationMillis: 10 * 60 * 1000,
 })
 
@@ -150,12 +150,19 @@ A failed call closes with diagnostics in `error` and the cause in `failure`, and
 `cancelled`, `interrupted`, `unavailable`, `tool_error`. The last one is whatever
 the tool handler returned: the kernel does not classify domain errors. `warning` is
 not a failure: it means the input was not accepted, which today is a rejected
-`Reply`. The prose the model receives stays in the tool result in the history;
-`Text` on an event is display text and never that prose.
+`Reply`; its typed reason is in `warning_code` (`reply_not_waiting`). A `budget`
+event carries `budget: {resource, limit, used}` next to its display text. The prose
+the model receives stays in the tool result in the history; `Text` on an event is
+display text and never that prose.
 
 The clients map is keyed by provider name, so one router can carry several: `openai`
 here, `nvidia` for the NVIDIA NIM adapter, which speaks Chat Completions. Both ship
-in `llm/`, and the registry decides which model goes to which provider.
+in `llm/`, and the registry decides which model goes to which provider. Provider
+pools are declared in the registry under `pools` as named ordered chains
+(`{"smart": ["openai", "polza"]}`); the budget's pool name selects a chain, any
+non-empty name is allowed, and every provider must appear in at least one chain.
+There is no implicit fallback between pools — list the backup providers in the same
+chain. An unknown pool name fails the call with the pool name.
 
 Every session ends with a result that carries a typed stop reason next to the status:
 `completed` (the model answered), `budget` (a budget resource ran out, named separately
@@ -215,7 +222,13 @@ record, declared timeout or rate limit. The answer arrives as
 `core.Reply{Payload: ...}` — the parked call is closed with its own name from the
 history and the payload becomes the tool output verbatim (the built-in questionnaire
 keeps the old JSON `Reply` output), a decline closes it with an error, and the tool
-handler is not called again on resume.
+handler is not called again on resume. A `Reply` names exactly one outcome:
+`Declined: true` (optional `Text` is the user message), `Answers`, `Payload` or
+`Cancel: true`. Mixing outcomes, an empty `Reply`, `Cancel` with other fields and
+`Payload` on a questionnaire fail with `agent.ErrInvalidReply` before the session
+state changes. `Text` without `Declined`, `Answers` and `Payload` answers the single
+free-text question of a questionnaire that has no choice questions; the kernel fills
+its `question_id`. With choices or several questions use `Answers`.
 
 `Guard` has no default on purpose: `agent.NilGuard{}` disables input checking
 visibly instead of by omission. `Options: agent.Options{DisableAskUser: true}`
@@ -238,10 +251,10 @@ field names (`disable_ask_user`, `skip_invalid_provider_tools`) are now part of 
 state shape. The budget is
 resolved per user from `Plans`, unless the start request carries one: a ready
 `StartRequest.Budget` is used as is and the resolver is never asked. Either way the
-budget has to name a model, a turn limit and a duration limit; cost and tool-call
-limits are optional, zero meaning no limit. `Pool` and `model_fallbacks` aren't
-validated at that point: the router rejects an unknown value at call time, which
-fails the session rather than the config. A `thinking` level the model doesn't
+budget has to name a model, a pool, a turn limit and a duration limit; cost and
+tool-call limits are optional, zero meaning no limit. `model_fallbacks` and an
+unknown pool name are rejected by the router at call time, which fails the session
+rather than the config: the engine does not hold the registry. A `thinking` level the model doesn't
 declare is dropped silently.
 
 A session can be declared ephemeral with `StartRequest.Ephemeral`: it creates no
@@ -304,9 +317,11 @@ usage is written, and a finished session rejects the call with `ErrSessionFinish
 The questionnaire a session parks on is a `core.Interaction` of kind `question` with
 two lists: `free_text` for questions the user answers in their own words, and
 `choices` for questions answered from `options`, where `multiple` marks a
-multi-select. Question ids are unique across both lists; a `core.Reply` references
-them by `question_id` and carries `values` for a selection or `text` for free-form
-words. A request saved before the kind existed reads as `question`. Upgrading across
+multi-select. Question ids are unique across both lists; `core.Reply.Answers`
+references them by `question_id` and carries `values` for a selection or `text` for
+free-form words. A lone free-text question accepts `Reply.Text` directly; a decline
+is only `Declined: true`. A request saved before the kind existed reads as
+`question`. Upgrading across
 a parked session is not supported: `pending_input` written by an older version
 decodes silently and loses its choices, so finish or cancel parked sessions before
 the upgrade.

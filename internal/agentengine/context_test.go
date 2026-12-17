@@ -597,7 +597,18 @@ func TestNewMessagesReachHistoryAndContext(t *testing.T) {
 	if len(history) < 4 || len(contextMessages) != len(history) {
 		t.Fatalf("history = %d messages, context = %d, want both with the full turn", len(history), len(contextMessages))
 	}
-	if !historyHasText(contextMessages, "done") || !historyHasText(contextMessages, "laptops") {
-		t.Fatalf("context misses the new messages: %+v", contextMessages)
+	if !historyHasText(contextMessages, "done") {
+		t.Fatalf("context misses the new answer: %+v", contextMessages)
+	}
+	foundAnswer := false
+	for _, message := range contextMessages {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil && strings.Contains(string(part.ToolResult.Output), "laptops") {
+				foundAnswer = true
+			}
+		}
+	}
+	if !foundAnswer {
+		t.Fatalf("context misses the reply answer in the tool result: %+v", contextMessages)
 	}
 }

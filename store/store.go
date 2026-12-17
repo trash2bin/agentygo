@@ -322,7 +322,7 @@ func LoadDefaultBudget(path string) (core.Budget, error) {
 		return core.Budget{}, err
 	}
 	if budget.MaxTurns < 1 || budget.MaxDurationMillis < 1 ||
-		budget.Model == "" || budget.Pool != "free" && budget.Pool != "paid" {
+		budget.Model == "" || budget.Pool == "" {
 		return core.Budget{}, errors.New("default budget is incomplete")
 	}
 	return budget, nil

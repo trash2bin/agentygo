@@ -36,7 +36,7 @@ func newWaitRouter(t *testing.T, spec ProviderSpec, client Client) *Router {
 
 func rateSpec(name string, ratePerSecond float64, waitMillis int64) ProviderSpec {
 	return ProviderSpec{
-		Name: name, Pool: "paid", Retries: 1, TimeoutMillis: 5000,
+		Name: name, Retries: 1, TimeoutMillis: 5000,
 		RatePerSecond: ratePerSecond, Burst: 1, RateWaitMillis: waitMillis,
 		RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,
 	}
@@ -149,6 +149,7 @@ func TestChainWithoutTargetsReportsNoProviders(t *testing.T) {
 	registry.Models["m9"] = ModelSpec{ID: "m9", Provider: "p9", Capabilities: Capabilities{Streaming: true}}
 	providerSpec := rateSpec("p9", 4, 0)
 	registry.Providers["p9"] = providerSpec
+	registry.Pools["paid"] = append(registry.Pools["paid"], "p9")
 	router, err := NewRouter(registry, map[string]Client{"p1": &counterClient{}},
 		store.NewMemory(core.Budget{}), meter.Noop{}, nil)
 	if err != nil {

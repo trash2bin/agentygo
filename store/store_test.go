@@ -465,3 +465,23 @@ func TestLoadStateClonesOptions(t *testing.T) {
 		t.Fatalf("stored options changed through the snapshot: %+v", again.Options)
 	}
 }
+
+func TestLoadDefaultBudgetAcceptsAnyPoolNameAndRejectsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	body := `{"max_turns":3,"model":"fake","pool":"smart","max_duration_ms":60000}`
+	okPath := filepath.Join(dir, "ok.json")
+	if err := os.WriteFile(okPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	budget, err := LoadDefaultBudget(okPath)
+	if err != nil || budget.Pool != "smart" {
+		t.Fatalf("budget=%+v err=%v, want an arbitrary non-empty pool name", budget, err)
+	}
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`{"max_turns":3,"model":"fake","pool":"","max_duration_ms":60000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadDefaultBudget(badPath); err == nil {
+		t.Fatal("empty pool was accepted")
+	}
+}

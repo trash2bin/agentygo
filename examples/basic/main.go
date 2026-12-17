@@ -33,7 +33,7 @@ func main() {
 	modelsPath := flag.String("models", "examples/basic/models.json", "path to the model registry")
 	baseURL := flag.String("base-url", "", "provider base URL, empty for the default")
 	modelID := flag.String("model", "gpt-6-luna", "model id from the registry")
-	pool := flag.String("pool", "paid", "provider pool: free or paid")
+	pool := flag.String("pool", "paid", "provider pool name from the registry pools")
 	userID := flag.String("user", "demo", "user id the budget is resolved for")
 	noAsk := flag.Bool("no-ask", false, "assemble the service without the ask_user control tool")
 	flag.Parse()

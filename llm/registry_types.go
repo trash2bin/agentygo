@@ -9,11 +9,11 @@ import (
 type Registry struct {
 	Models    map[string]ModelSpec    `json:"models"`
 	Providers map[string]ProviderSpec `json:"providers"`
+	Pools     map[string][]string     `json:"pools"`
 
-	modelOrder    []string
-	providerOrder []string
-	rules         map[string][]patternRule
-	cacheTTL      map[string]time.Duration
+	modelOrder []string
+	rules      map[string][]patternRule
+	cacheTTL   map[string]time.Duration
 }
 
 func (r Registry) modelForProvider(provider, modelID string) (ModelSpec, bool) {
@@ -64,7 +64,6 @@ type Pricing struct {
 
 type ProviderSpec struct {
 	Name                    string         `json:"name"`
-	Pool                    string         `json:"pool"`
 	Retries                 int            `json:"retries"`
 	TimeoutMillis           int64          `json:"timeout_ms"`
 	RatePerSecond           float64        `json:"rate_per_second,omitempty"`

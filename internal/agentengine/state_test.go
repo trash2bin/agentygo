@@ -505,3 +505,21 @@ func TestStateReadsLiveCountersDuringToolCalls(t *testing.T) {
 		t.Errorf("stored counters = calls %d counts %+v, want 2 search_market calls", state.ToolCalls, state.ToolCounts)
 	}
 }
+
+func TestStartRejectsBudgetWithoutPool(t *testing.T) {
+	storage := testMemoryStore()
+	missing := core.Budget{MaxTurns: 3, MaxDurationMillis: 60_000, Model: "requested"}
+	service := newTestService(t, &llm.ScriptedClient{}, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := service.Start(context.Background(), StartRequest{
+		FrontID: "cli", UserID: "u-request-no-pool", Text: "hello", Budget: &missing,
+	})
+	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("budget without pool error = %v, want a preparation error", err)
+	}
+	if conversations, err := storage.ListConversations(context.Background(), "u-request-no-pool"); err != nil || len(conversations) != 0 {
+		t.Fatalf("rejected start left conversations: %+v err=%v", conversations, err)
+	}
+}

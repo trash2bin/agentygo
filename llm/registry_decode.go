@@ -38,9 +38,6 @@ func DecodeRegistry(reader io.Reader) (Registry, error) {
 	if registry.modelOrder, err = declaredIDs(data, "models"); err != nil {
 		return Registry{}, fmt.Errorf("decode model registry: %w", err)
 	}
-	if registry.providerOrder, err = declaredIDs(data, "providers"); err != nil {
-		return Registry{}, fmt.Errorf("decode model registry: %w", err)
-	}
 	if err := registry.Validate(); err != nil {
 		return Registry{}, err
 	}

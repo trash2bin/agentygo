@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/trash2bin/agentygo/core"
 	"github.com/trash2bin/agentygo/llm"
@@ -96,7 +97,15 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 		turn := session.budget.startTurn()
 		finalCall := turn > session.budget.turnLimit()+s.deps.Loop.ExtraTurns
 		if turn == session.budget.turnLimit() {
-			if err := s.emit(session, core.Event{Kind: core.EventBudget, Text: "Turn limit is almost exhausted."}); err != nil {
+			if err := s.emit(session, core.Event{
+				Kind: core.EventBudget,
+				Text: "Turn limit is almost exhausted.",
+				Budget: &core.BudgetEvent{
+					Resource: core.ResourceTurns,
+					Limit:    int64(session.budget.turnLimit()),
+					Used:     int64(turn),
+				},
+			}); err != nil {
 				return "", err
 			}
 			if s.deps.Loop.WrapUpPrompt != "" {
@@ -143,7 +152,11 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 			return "", err
 		}
 		if len(calls) == 0 {
-			return messageText(response.Message), nil
+			text := messageText(response.Message)
+			if finalCall && strings.TrimSpace(text) == "" {
+				return "", &core.BudgetExhausted{Resource: core.ResourceTurns}
+			}
+			return text, nil
 		}
 		if finalCall {
 			for _, call := range calls {
@@ -161,7 +174,7 @@ func (s *Engine) runLoop(session *runtimeSession) (string, error) {
 					return "", appendErr
 				}
 			}
-			return messageText(response.Message), nil
+			return "", &core.BudgetExhausted{Resource: core.ResourceTurns}
 		}
 		results, err := s.executeToolCalls(session, calls)
 		if err != nil {

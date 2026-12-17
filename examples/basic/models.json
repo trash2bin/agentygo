@@ -106,6 +106,24 @@
         "reasoning_per_million": 0.35736524
       }
     },
+    "deepseek/deepseek-v4.1-flash-1214": {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "provider": "polza",
+      "cache_ttl": "5m",
+      "capabilities": {
+        "streaming": true,
+        "tool_calling": true,
+        "thinking_levels": ["low", "high", "max"],
+        "thinking": {"effort": {"low": "low", "high": "high", "max": "max"}}
+      },
+      "pricing": {
+        "input_per_million": 0,
+        "output_per_million": 0,
+        "cache_read_per_million": 0,
+        "cache_write_per_million": 0,
+        "reasoning_per_million": 0
+      }
+    },
     "xiaomi/mimo-v2.6-flash": {
       "id": "xiaomi/mimo-v2.6-flash",
       "provider": "polza",
@@ -127,7 +145,6 @@
   "providers": {
     "openai": {
       "name": "openai",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 120000,
       "rate_per_second": 5,
@@ -143,7 +160,6 @@
     },
     "anthropic": {
       "name": "anthropic",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 120000,
       "rate_per_second": 5,
@@ -159,7 +175,6 @@
     },
     "polza": {
       "name": "polza",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 60000,
       "rate_per_second": 1,
@@ -176,7 +191,6 @@
     },
     "nvidia": {
       "name": "nvidia",
-      "pool": "free",
       "retries": 3,
       "timeout_ms": 30000,
       "rate_per_second": 0.5,
@@ -191,5 +205,9 @@
         {"pattern": "429|rate limit|too many requests", "wait": "1m"}
       ]
     }
+  },
+  "pools": {
+    "free": ["nvidia", "openai", "anthropic", "polza"],
+    "paid": ["openai", "anthropic", "polza"]
   }
 }

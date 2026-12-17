@@ -127,7 +127,6 @@
   "providers": {
     "openai": {
       "name": "openai",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 120000,
       "rate_per_second": 5,
@@ -143,7 +142,6 @@
     },
     "anthropic": {
       "name": "anthropic",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 120000,
       "rate_per_second": 5,
@@ -159,7 +157,6 @@
     },
     "polza": {
       "name": "polza",
-      "pool": "paid",
       "retries": 3,
       "timeout_ms": 60000,
       "rate_per_second": 1,
@@ -176,7 +173,6 @@
     },
     "nvidia": {
       "name": "nvidia",
-      "pool": "free",
       "retries": 3,
       "timeout_ms": 30000,
       "rate_per_second": 0.5,
@@ -191,5 +187,9 @@
         {"pattern": "429|rate limit|too many requests", "wait": "1m"}
       ]
     }
+  },
+  "pools": {
+    "free": ["nvidia", "openai", "anthropic", "polza"],
+    "paid": ["openai", "anthropic", "polza"]
   }
 }

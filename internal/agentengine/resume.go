@@ -232,7 +232,7 @@ func (s *Engine) closePendingInput(session *runtimeSession, state core.SessionSt
 	if name == "" {
 		return fmt.Errorf("pending tool call %q is missing from history", state.PendingCallID)
 	}
-	declined := reply.Declined || reply.Text != "" || len(reply.Answers) == 0 && len(reply.Payload) == 0
+	declined := reply.Declined
 	result := core.ToolResult{CallID: state.PendingCallID, Name: name}
 	switch {
 	case declined:

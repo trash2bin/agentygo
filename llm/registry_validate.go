@@ -11,8 +11,8 @@ import (
 )
 
 func (r Registry) Validate() error {
-	if len(r.Models) == 0 || len(r.Providers) == 0 {
-		return errors.New("model registry must define models and providers")
+	if len(r.Models) == 0 || len(r.Providers) == 0 || len(r.Pools) == 0 {
+		return errors.New("model registry must define models, providers and pools")
 	}
 	for id, model := range r.Models {
 		if id == "" || model.ID != id || model.Provider == "" {
@@ -35,8 +35,8 @@ func (r Registry) Validate() error {
 		}
 	}
 	for name, provider := range r.Providers {
-		if name == "" || provider.Name != name || provider.Pool != "free" && provider.Pool != "paid" {
-			return fmt.Errorf("provider %q must have matching name and a valid pool", name)
+		if name == "" || provider.Name != name {
+			return fmt.Errorf("provider %q must have a matching name", name)
 		}
 		if provider.Retries < 1 || provider.TimeoutMillis < 1 || provider.RatePerSecond < 0 ||
 			provider.Burst < 0 || provider.RateWaitMillis < 0 ||
@@ -57,6 +57,39 @@ func (r Registry) Validate() error {
 			if _, err := compilePattern(name, i, pattern); err != nil {
 				return err
 			}
+		}
+	}
+	poolNames := make([]string, 0, len(r.Pools))
+	for name := range r.Pools {
+		poolNames = append(poolNames, name)
+	}
+	slices.Sort(poolNames)
+	used := make(map[string]bool, len(r.Providers))
+	for _, pool := range poolNames {
+		chain := r.Pools[pool]
+		if pool == "" || len(chain) == 0 {
+			return fmt.Errorf("pool %q must have a non-empty name and chain", pool)
+		}
+		seen := make(map[string]bool, len(chain))
+		for _, name := range chain {
+			if _, ok := r.Providers[name]; !ok {
+				return fmt.Errorf("pool %q references unknown provider %q", pool, name)
+			}
+			if seen[name] {
+				return fmt.Errorf("pool %q repeats provider %q", pool, name)
+			}
+			seen[name] = true
+			used[name] = true
+		}
+	}
+	providerNames := make([]string, 0, len(r.Providers))
+	for name := range r.Providers {
+		providerNames = append(providerNames, name)
+	}
+	slices.Sort(providerNames)
+	for _, name := range providerNames {
+		if !used[name] {
+			return fmt.Errorf("provider %q is not referenced by any pool", name)
 		}
 	}
 	return nil

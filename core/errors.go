@@ -12,6 +12,7 @@ var (
 	ErrSessionOwned          = errors.New("session belongs to another user")
 	ErrSessionFinished       = errors.New("session is already finished")
 	ErrSessionExpired        = errors.New("parked session expired")
+	ErrInvalidReply          = errors.New("reply has no valid single outcome")
 	ErrConversationNotFound  = errors.New("conversation not found")
 	ErrAdmissionFull         = errors.New("session admission capacity is exhausted")
 )

@@ -75,7 +75,7 @@ func TestLoadDefaultRegistry(t *testing.T) {
 }
 
 func TestDecodeRegistryValidatesCooldownScope(t *testing.T) {
-	const base = `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1%s}}}`
+	const base = `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1%s}},"pools":{"paid":["p"]}}`
 	registry, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, "")))
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestFreeProviderRetriesFitSessionDurationBudget(t *testing.T) {
 }
 
 func thinkingRegistryJSON(capabilities string) string {
-	return `{"models":{"m":{"id":"m","provider":"p","capabilities":{` + capabilities + `},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+	return `{"models":{"m":{"id":"m","provider":"p","capabilities":{` + capabilities + `},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
 }
 
 func TestDecodeRegistryValidatesThinkingDeclaration(t *testing.T) {
@@ -207,7 +207,7 @@ func TestDecodeRegistryValidatesCacheTTL(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true}` + test.cacheTTL + `}},
-				"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+				"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
 			_, err := DecodeRegistry(strings.NewReader(input))
 			if test.wantErr == "" {
 				if err != nil {
@@ -226,7 +226,7 @@ func TestRegistryExposesDeclaredCacheTTLs(t *testing.T) {
 	input := `{"models":{
 			"cached":{"id":"cached","provider":"p","capabilities":{"streaming":true},"cache_ttl":"5m"},
 			"plain":{"id":"plain","provider":"p","capabilities":{"streaming":true}}},
-		"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+		"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
 	registry, err := DecodeRegistry(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
@@ -240,14 +240,18 @@ func TestRegistryExposesDeclaredCacheTTLs(t *testing.T) {
 	}
 }
 
-func TestProviderChainPreservesProviderDeclarationOrder(t *testing.T) {
+func TestProviderChainPreservesDeclaredPoolOrder(t *testing.T) {
 	input := `{
 		"models": {"m": {"id":"m","provider":"paid-first","capabilities":{"streaming":true},"pricing":{}}},
 		"providers": {
-			"paid-first": {"name":"paid-first","pool":"paid","retries":1,"timeout_ms":1},
-			"free-a": {"name":"free-a","pool":"free","retries":1,"timeout_ms":1},
-			"paid-second": {"name":"paid-second","pool":"paid","retries":1,"timeout_ms":1},
-			"free-b": {"name":"free-b","pool":"free","retries":1,"timeout_ms":1}
+			"paid-first": {"name":"paid-first","retries":1,"timeout_ms":1},
+			"free-a": {"name":"free-a","retries":1,"timeout_ms":1},
+			"paid-second": {"name":"paid-second","retries":1,"timeout_ms":1},
+			"free-b": {"name":"free-b","retries":1,"timeout_ms":1}
+		},
+		"pools": {
+			"free": ["free-a", "free-b", "paid-first", "paid-second"],
+			"paid": ["paid-first", "paid-second"]
 		}
 	}`
 	registry, err := DecodeRegistry(strings.NewReader(input))
@@ -259,18 +263,51 @@ func TestProviderChainPreservesProviderDeclarationOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{"free-a", "free-b", "paid-first", "paid-second"}; !slices.Equal(free, want) {
-		t.Fatalf("free chain = %v, want declaration order %v", free, want)
+		t.Fatalf("free chain = %v, want declared order %v", free, want)
 	}
 	paid, err := registry.ProviderChain("paid")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"paid-first", "paid-second"}; !slices.Equal(paid, want) {
-		t.Fatalf("paid chain = %v, want declaration order %v", paid, want)
+		t.Fatalf("paid chain = %v, want declared order %v", paid, want)
 	}
 }
 
-func TestProviderChainOfCodeBuiltRegistryUsesProviderNameOrder(t *testing.T) {
+func TestProviderChainUsesArbitraryPoolNames(t *testing.T) {
+	input := `{
+		"models": {"m": {"id":"m","provider":"p1","capabilities":{"streaming":true},"pricing":{}}},
+		"providers": {
+			"p1": {"name":"p1","retries":1,"timeout_ms":1},
+			"p2": {"name":"p2","retries":1,"timeout_ms":1},
+			"p3": {"name":"p3","retries":1,"timeout_ms":1}
+		},
+		"pools": {
+			"smart": ["p1", "p2"],
+			"stupid": ["p3"]
+		}
+	}`
+	registry, err := DecodeRegistry(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	smart, err := registry.ProviderChain("smart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(smart, []string{"p1", "p2"}) {
+		t.Fatalf("smart chain = %v", smart)
+	}
+	stupid, err := registry.ProviderChain("stupid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stupid, []string{"p3"}) {
+		t.Fatalf("stupid chain = %v", stupid)
+	}
+}
+
+func TestProviderChainOfCodeBuiltRegistry(t *testing.T) {
 	registry := testRegistry()
 	paid, err := registry.ProviderChain("paid")
 	if err != nil {
@@ -287,34 +324,62 @@ func TestProviderChainRejectsUnknownPool(t *testing.T) {
 	if err == nil || chain != nil {
 		t.Fatalf("chain=%v err=%v, want a planning error instead of an empty chain", chain, err)
 	}
-	if !strings.Contains(err.Error(), `provider pool "gold" is not free or paid`) {
+	if !strings.Contains(err.Error(), `unknown provider pool "gold"`) {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestDecodeRegistryRejectsModelPoolField(t *testing.T) {
-	input := `{"models":{"m":{"id":"m","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+	input := `{"models":{"m":{"id":"m","provider":"p","pool":"paid","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
 	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Fatalf("model pool field error = %v, want unknown field", err)
 	}
 }
 
-func TestDecodeRegistryRejectsProviderWithoutPool(t *testing.T) {
-	input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}}}`
-	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil {
-		t.Fatal("provider without a pool was accepted")
+func TestDecodeRegistryRejectsProviderPoolField(t *testing.T) {
+	input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
+	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("provider pool field error = %v, want unknown field", err)
+	}
+}
+
+func TestDecodeRegistryRejectsProviderOutsidePools(t *testing.T) {
+	input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1},"orphan":{"name":"orphan","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
+	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "not referenced by any pool") {
+		t.Fatalf("provider outside pools error = %v", err)
+	}
+}
+
+func TestDecodeRegistryRejectsBrokenPools(t *testing.T) {
+	const base = `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":%s}`
+	for _, test := range []struct {
+		name    string
+		pools   string
+		wantErr string
+	}{
+		{name: "empty chain", pools: `{"paid":[]}`, wantErr: `pool "paid"`},
+		{name: "empty name", pools: `{"":["p"]}`, wantErr: `pool ""`},
+		{name: "unknown provider", pools: `{"paid":["ghost"]}`, wantErr: `unknown provider "ghost"`},
+		{name: "repeated provider", pools: `{"paid":["p","p"]}`, wantErr: `repeats provider "p"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(base, test.pools)))
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("error = %v, want %q", err, test.wantErr)
+			}
+		})
 	}
 }
 
 func TestDecodeRegistryRejectsInvalidErrorPatternAndReference(t *testing.T) {
-	input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"[","wait":"1s"}]}}}`
+	input := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"[","wait":"1s"}]}},"pools":{"paid":["p"]}}`
 	if _, err := DecodeRegistry(strings.NewReader(input)); err == nil {
 		t.Fatal("invalid regex was accepted")
 	}
 }
 
 func TestDecodeRegistryRejectsNonPositiveWait(t *testing.T) {
-	template := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"429","wait":"%s"}]}}}`
+	template := `{"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1,"error_patterns":[{"pattern":"429","wait":"%s"}]}},"pools":{"paid":["p"]}}`
 	for _, wait := range []string{"-5m", "0s"} {
 		if _, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(template, wait))); err == nil {
 			t.Errorf("negative/zero wait %q was accepted", wait)
@@ -323,7 +388,7 @@ func TestDecodeRegistryRejectsNonPositiveWait(t *testing.T) {
 }
 
 func TestDecodeRegistryPreservesModelDeclarationOrder(t *testing.T) {
-	input := `{"models":{"zz-first":{"id":"zz-first","provider":"p","capabilities":{"streaming":true},"pricing":{}},"aaa-second":{"id":"aaa-second","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","pool":"paid","retries":1,"timeout_ms":1}}}`
+	input := `{"models":{"zz-first":{"id":"zz-first","provider":"p","capabilities":{"streaming":true},"pricing":{}},"aaa-second":{"id":"aaa-second","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
 	registry, err := DecodeRegistry(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)

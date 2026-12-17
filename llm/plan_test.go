@@ -279,7 +279,8 @@ func TestRouterSendsEachRequestModelOnlyToItsProvider(t *testing.T) {
 
 func TestRouterSkipsProviderThatServesNoRequestedModel(t *testing.T) {
 	registry := testRegistry()
-	registry.Providers["p3"] = ProviderSpec{Name: "p3", Pool: "paid", Retries: 1, TimeoutMillis: 1000}
+	registry.Providers["p3"] = ProviderSpec{Name: "p3", Retries: 1, TimeoutMillis: 1000}
+	registry.Pools["paid"] = append(registry.Pools["paid"], "p3")
 	foreign := &attemptClient{}
 	serving := &attemptClient{responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}}}
 	unused := &attemptClient{}
@@ -305,11 +306,12 @@ func TestRouterFailsWhenNoProviderServesRequestedModels(t *testing.T) {
 			"m2": {ID: "m2", Provider: "p4", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{
-			"p1": {Name: "p1", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
-			"p2": {Name: "p2", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
-			"p3": {Name: "p3", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
-			"p4": {Name: "p4", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
+			"p1": {Name: "p1", Retries: 1, TimeoutMillis: 1000},
+			"p2": {Name: "p2", Retries: 1, TimeoutMillis: 1000},
+			"p3": {Name: "p3", Retries: 1, TimeoutMillis: 1000},
+			"p4": {Name: "p4", Retries: 1, TimeoutMillis: 1000},
 		},
+		Pools: map[string][]string{"paid": {"p1", "p2", "p3", "p4"}},
 	}
 	router, err := NewRouter(registry, map[string]Client{"p1": &attemptClient{}, "p2": &attemptClient{}}, store.NewMemory(core.Budget{}), meter.Noop{}, nil)
 	if err != nil {
@@ -329,9 +331,10 @@ func TestRouterDoesNotSubstituteModelOnAnotherProvider(t *testing.T) {
 			"aaa-second": {ID: "aaa-second", Provider: "p2", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{
-			"p1": {Name: "p1", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
-			"p2": {Name: "p2", Pool: "paid", Retries: 2, TimeoutMillis: 1000},
+			"p1": {Name: "p1", Retries: 1, TimeoutMillis: 1000},
+			"p2": {Name: "p2", Retries: 2, TimeoutMillis: 1000},
 		},
+		Pools: map[string][]string{"paid": {"p1", "p2"}},
 	}
 	primary := &attemptClient{errors: []error{errors.New("403 forbidden")}}
 	foreign := &attemptClient{responses: []Response{{Message: core.Message{Role: core.RoleAssistant}}}}
@@ -358,9 +361,10 @@ func TestRouterCrossProviderFallbackUsesDeclaredModelAndLogsIt(t *testing.T) {
 			"paid-model": {ID: "paid-model", Provider: "z-paid", Capabilities: Capabilities{Streaming: true}},
 		},
 		Providers: map[string]ProviderSpec{
-			"a-free": {Name: "a-free", Pool: "free", Retries: 1, TimeoutMillis: 1000},
-			"z-paid": {Name: "z-paid", Pool: "paid", Retries: 1, TimeoutMillis: 1000},
+			"a-free": {Name: "a-free", Retries: 1, TimeoutMillis: 1000},
+			"z-paid": {Name: "z-paid", Retries: 1, TimeoutMillis: 1000},
 		},
+		Pools: map[string][]string{"free": {"a-free", "z-paid"}, "paid": {"z-paid"}},
 	}
 	free := &attemptClient{errors: []error{errors.New("403 model is not allowed")}}
 	paid := &attemptClient{responses: []Response{{Message: core.Message{Role: core.RoleAssistant}, Usage: core.Usage{InputTokens: 10, OutputTokens: 4}}}}

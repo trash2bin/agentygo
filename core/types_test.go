@@ -404,3 +404,52 @@ func TestStartRequestAndStateCarrySessionOptions(t *testing.T) {
 		t.Fatalf("state without options decoded as %+v", legacy.Options)
 	}
 }
+
+func TestTypedEventFieldsJSONShape(t *testing.T) {
+	data, err := json.Marshal(Event{
+		SessionID: "s1", Kind: EventBudget, Text: "Turn limit is almost exhausted.",
+		Budget: &BudgetEvent{Resource: ResourceTurns, Limit: 5, Used: 5},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"budget":{"resource":"turns","limit":5,"used":5}`) {
+		t.Fatalf("budget event JSON = %s", data)
+	}
+	warning, err := json.Marshal(Event{SessionID: "s1", Kind: EventWarning, WarningCode: WarningReplyNotWaiting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(warning), `"warning_code":"reply_not_waiting"`) {
+		t.Fatalf("warning event JSON = %s", warning)
+	}
+	var plain Event
+	if err := json.Unmarshal([]byte(`{"session_id":"s1","kind":"status"}`), &plain); err != nil {
+		t.Fatal(err)
+	}
+	if plain.Budget != nil || plain.WarningCode != "" {
+		t.Fatalf("empty typed fields decoded: %+v", plain)
+	}
+}
+
+func TestReplyJSONShapeIsStable(t *testing.T) {
+	data, err := json.Marshal(Reply{
+		Text: "my answer", Answers: []Answer{{QuestionID: "q1", Values: []string{"red"}}},
+		Payload: json.RawMessage(`{"ok":true}`), Declined: true, Cancel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{`"text":"my answer"`, `"answers":[{"question_id":"q1","values":["red"]}]`, `"payload":{"ok":true}`, `"declined":true`, `"cancel":true`} {
+		if !strings.Contains(string(data), fragment) {
+			t.Fatalf("reply JSON %s misses %s", data, fragment)
+		}
+	}
+	var decoded Reply
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Text != "my answer" || !decoded.Declined || !decoded.Cancel || string(decoded.Payload) != `{"ok":true}` {
+		t.Fatalf("reply round trip = %+v", decoded)
+	}
+}

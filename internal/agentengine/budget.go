@@ -20,7 +20,7 @@ type sessionBudget struct {
 }
 
 func validateBudget(budget core.Budget) error {
-	if budget.MaxTurns < 1 || budget.MaxDurationMillis < 1 || budget.Model == "" {
+	if budget.MaxTurns < 1 || budget.MaxDurationMillis < 1 || budget.Model == "" || budget.Pool == "" {
 		return errors.New("resolved budget is incomplete")
 	}
 	return nil

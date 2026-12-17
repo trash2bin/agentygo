@@ -133,15 +133,16 @@ func testRegistry() Registry {
 		},
 		Providers: map[string]ProviderSpec{
 			"p1": {
-				Name: "p1", Pool: "paid", Retries: 2, TimeoutMillis: 1000,
+				Name: "p1", Retries: 2, TimeoutMillis: 1000,
 				RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,
 				Patterns: []ErrorPattern{{Pattern: "429", Wait: "1h"}},
 			},
 			"p2": {
-				Name: "p2", Pool: "paid", Retries: 1, TimeoutMillis: 1000,
+				Name: "p2", Retries: 1, TimeoutMillis: 1000,
 				RetryBackoffMillis: 1, RetryBackoffLimitMillis: 1,
 			},
 		},
+		Pools: map[string][]string{"paid": {"p1", "p2"}},
 	}
 }
 
