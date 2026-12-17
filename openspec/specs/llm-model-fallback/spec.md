@@ -23,9 +23,9 @@ The system SHALL try the selected model first, then the models declared in the r
 
 #### Scenario: Fallback model lives on another provider
 
-- **GIVEN** the provider chain contains providers from both pools and the fallback model is served by a paid provider
-- **WHEN** the selected model is exhausted on its free provider
-- **THEN** the fallback model is attempted on the provider that declares it
+- **GIVEN** the session pool chain lists several providers and the fallback model is served by a later provider in the chain
+- **WHEN** the selected model is exhausted on the first provider serving it
+- **THEN** the fallback model is attempted on the next provider in the chain that declares it
 
 ### Requirement: Model fallback attempts are accounted separately
 
