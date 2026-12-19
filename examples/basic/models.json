@@ -1,4 +1,5 @@
 {
+  "currency": "USD",
   "models": {
     "nvidia/nemotron-3.5-lightning-30b-a3b": {
       "id": "nvidia/nemotron-3.5-lightning-30b-a3b",

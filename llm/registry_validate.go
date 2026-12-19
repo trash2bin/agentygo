@@ -14,6 +14,9 @@ func (r Registry) Validate() error {
 	if len(r.Models) == 0 || len(r.Providers) == 0 || len(r.Pools) == 0 {
 		return errors.New("model registry must define models, providers and pools")
 	}
+	if r.Currency != "" && !validCurrency(r.Currency) {
+		return fmt.Errorf("registry currency %q must be an ISO 4217 code", r.Currency)
+	}
 	for id, model := range r.Models {
 		if id == "" || model.ID != id || model.Provider == "" {
 			return fmt.Errorf("model %q must have matching id and provider", id)
@@ -93,6 +96,18 @@ func (r Registry) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validCurrency(value string) bool {
+	if len(value) != 3 {
+		return false
+	}
+	for _, char := range value {
+		if char < 'A' || char > 'Z' {
+			return false
+		}
+	}
+	return true
 }
 
 func validateCacheTTL(value string) error {

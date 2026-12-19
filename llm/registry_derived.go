@@ -35,6 +35,9 @@ func compilePattern(provider string, index int, pattern ErrorPattern) (patternRu
 }
 
 func (r *Registry) derive() error {
+	if r.Currency == "" {
+		r.Currency = defaultCurrency
+	}
 	rules := make(map[string][]patternRule, len(r.Providers))
 	for name, spec := range r.Providers {
 		for index, pattern := range spec.Patterns {

@@ -243,6 +243,7 @@ func (s *Engine) finalize(session *runtimeSession, status core.SessionStatus, ru
 			BudgetResource:   resource,
 			Turns:            turns,
 			CostUSD:          usage.CostUSD,
+			Currency:         usage.Currency,
 			ToolCalls:        toolCalls,
 			InputTokens:      usage.InputTokens,
 			OutputTokens:     usage.OutputTokens,

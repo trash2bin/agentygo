@@ -74,6 +74,7 @@ type Usage struct {
 	CacheReadTokens    int64   `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens   int64   `json:"cache_write_tokens,omitempty"`
 	CostUSD            float64 `json:"cost_usd,omitempty"`
+	Currency           string  `json:"currency,omitempty"`
 	WaitTimeMillis     int64   `json:"wait_time_ms,omitempty"`
 	ResponseTimeMillis int64   `json:"response_time_ms,omitempty"`
 }
@@ -274,6 +275,7 @@ type SessionResult struct {
 	BudgetResource   BudgetResource `json:"budget_resource,omitempty"`
 	Turns            int            `json:"turns"`
 	CostUSD          float64        `json:"cost_usd"`
+	Currency         string         `json:"currency,omitempty"`
 	ToolCalls        int            `json:"tool_calls"`
 	InputTokens      int64          `json:"input_tokens"`
 	OutputTokens     int64          `json:"output_tokens"`

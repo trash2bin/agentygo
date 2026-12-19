@@ -433,3 +433,47 @@ func TestFinalTurnWithoutTextExhaustsTurns(t *testing.T) {
 		t.Fatalf("requests = %+v, want the final call", model.Requests)
 	}
 }
+
+const currencyRegistry = `{
+	"currency": "RUB",
+	"models": {"fake": {"id":"fake","provider":"p1","capabilities":{"streaming":true},"pricing":{"input_per_million":1000}}},
+	"providers": {"p1": {"name":"p1","retries":1,"timeout_ms":1000}},
+	"pools": {"free": ["p1"]}
+}`
+
+func TestSessionResultCarriesRegistryCurrency(t *testing.T) {
+	storage := testMemoryStore()
+	storage.SetBudget("u1", core.Budget{MaxTurns: 5, MaxCostUSD: 1, MaxToolCalls: 10, MaxDurationMillis: 10000, Model: "fake", Pool: "free"})
+	registry, err := llm.DecodeRegistry(strings.NewReader(currencyRegistry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &llm.ScriptedClient{Responses: []llm.Response{{
+		Message: answerMessage("done"),
+		Usage:   core.Usage{InputTokens: 1000},
+	}}}
+	router, err := llm.NewRouter(registry, map[string]llm.Client{"p1": client}, storage, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(t, router, &fakeProvider{}, storage)
+	if err := service.RegisterFront("cli"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Start(context.Background(), StartRequest{FrontID: "cli", UserID: "u1", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := readKind(t, session.Events, core.EventCompleted)
+	if completed.Result == nil || completed.Result.Currency != "RUB" {
+		t.Fatalf("completed result = %+v, want currency RUB", completed.Result)
+	}
+	records := storage.SessionRecords()
+	if len(records) != 1 || records[0].Result.Currency != "RUB" {
+		t.Fatalf("stored session records = %+v, want currency RUB", records)
+	}
+	usageRecords := storage.UsageRecords()
+	if len(usageRecords) != 1 || usageRecords[0].Usage.Currency != "RUB" {
+		t.Fatalf("usage records = %+v, want currency RUB", usageRecords)
+	}
+}

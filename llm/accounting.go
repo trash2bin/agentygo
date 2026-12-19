@@ -62,6 +62,7 @@ func (r *Router) recordAttempt(
 		usage.WaitTimeMillis = out.firstEvent.Sub(out.waitStarted).Milliseconds()
 	}
 	usage.CostUSD = calculateCost(target.model.Pricing, usage)
+	usage.Currency = r.registry.Currency
 	appendErr := r.usage.AppendUsage(ctx, store.UsageRecord{
 		At:                out.started,
 		SessionID:         request.SessionID,
@@ -95,6 +96,7 @@ func addAttemptUsage(total, attempt core.Usage) core.Usage {
 	total.CacheReadTokens += attempt.CacheReadTokens
 	total.CacheWriteTokens += attempt.CacheWriteTokens
 	total.CostUSD += attempt.CostUSD
+	total.Currency = attempt.Currency
 	total.Provider = attempt.Provider
 	total.Model = attempt.Model
 	total.ResponseTimeMillis = attempt.ResponseTimeMillis
@@ -115,6 +117,7 @@ func (r *Router) logAttempt(target planTarget, attempt int, usage core.Usage, ca
 		"wait_time_ms", usage.WaitTimeMillis,
 		"response_time_ms", usage.ResponseTimeMillis,
 		"cost_usd", usage.CostUSD,
+		"currency", usage.Currency,
 	}
 	if callErr != nil {
 		r.logger.Warn("LLM provider attempt failed", append(attrs, "error", callErr)...)

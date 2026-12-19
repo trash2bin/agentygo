@@ -78,6 +78,9 @@ func (b *sessionBudget) addUsage(usage core.Usage) {
 	b.usage.CacheReadTokens += usage.CacheReadTokens
 	b.usage.CacheWriteTokens += usage.CacheWriteTokens
 	b.usage.CostUSD += usage.CostUSD
+	if usage.Currency != "" {
+		b.usage.Currency = usage.Currency
+	}
 	b.usage.WaitTimeMillis += usage.WaitTimeMillis
 	b.usage.ResponseTimeMillis += usage.ResponseTimeMillis
 }

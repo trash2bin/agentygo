@@ -7,6 +7,7 @@ import (
 )
 
 type Registry struct {
+	Currency  string                  `json:"currency,omitempty"`
 	Models    map[string]ModelSpec    `json:"models"`
 	Providers map[string]ProviderSpec `json:"providers"`
 	Pools     map[string][]string     `json:"pools"`
@@ -97,4 +98,7 @@ type ErrorPattern struct {
 	Wait    string `json:"wait"`
 }
 
-const waitUntilTomorrow = "until_tomorrow"
+const (
+	waitUntilTomorrow = "until_tomorrow"
+	defaultCurrency   = "USD"
+)

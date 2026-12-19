@@ -276,3 +276,28 @@ func TestLastTargetSkipIsLoggedWithSessionProviderModel(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterLabelsUsageWithRegistryCurrency(t *testing.T) {
+	registry := testRegistry()
+	registry.Currency = "RUB"
+	provider := &attemptClient{responses: []Response{{
+		Message: core.Message{Role: core.RoleAssistant},
+		Usage:   core.Usage{InputTokens: 1000, OutputTokens: 100},
+	}}}
+	usage := store.NewMemory(core.Budget{})
+	router, err := NewRouter(registry, map[string]Client{"p1": provider}, usage, meter.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := router.Stream(context.Background(), Request{Model: "m1", Pool: "paid", SessionID: "s1", Turn: 1}, func(StreamEvent) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Usage.Currency != "RUB" {
+		t.Fatalf("response usage currency = %q, want RUB", got.Usage.Currency)
+	}
+	records := usage.UsageRecords()
+	if len(records) != 1 || records[0].Usage.Currency != "RUB" {
+		t.Fatalf("attempt records = %+v, want currency RUB", records)
+	}
+}

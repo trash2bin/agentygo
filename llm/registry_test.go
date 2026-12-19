@@ -19,6 +19,9 @@ func TestLoadDefaultRegistry(t *testing.T) {
 	if len(registry.Models) != 7 {
 		t.Fatalf("unexpected registry size: %d models", len(registry.Models))
 	}
+	if registry.Currency != "USD" {
+		t.Fatalf("default registry currency = %q, want USD", registry.Currency)
+	}
 	paid, err := registry.ProviderChain("paid")
 	if err != nil {
 		t.Fatal(err)
@@ -395,5 +398,29 @@ func TestDecodeRegistryPreservesModelDeclarationOrder(t *testing.T) {
 	}
 	if len(registry.modelOrder) != 2 || registry.modelOrder[0] != "zz-first" || registry.modelOrder[1] != "aaa-second" {
 		t.Fatalf("model declaration order = %v, want [zz-first aaa-second]", registry.modelOrder)
+	}
+}
+
+func TestDecodeRegistryCurrency(t *testing.T) {
+	const format = `{"currency":%q,"models":{"m":{"id":"m","provider":"p","capabilities":{"streaming":true},"pricing":{}}},"providers":{"p":{"name":"p","retries":1,"timeout_ms":1}},"pools":{"paid":["p"]}}`
+	registry, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(format, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registry.Currency != "USD" {
+		t.Fatalf("default registry currency = %q, want USD", registry.Currency)
+	}
+	registry, err = DecodeRegistry(strings.NewReader(fmt.Sprintf(format, "RUB")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registry.Currency != "RUB" {
+		t.Fatalf("declared registry currency = %q, want RUB", registry.Currency)
+	}
+	for _, currency := range []string{"rub", "RUBLE", "US", "US1", "$"} {
+		_, err := DecodeRegistry(strings.NewReader(fmt.Sprintf(format, currency)))
+		if err == nil || !strings.Contains(err.Error(), "ISO 4217") {
+			t.Fatalf("decode registry with currency %q = %v, want ISO 4217 error", currency, err)
+		}
 	}
 }

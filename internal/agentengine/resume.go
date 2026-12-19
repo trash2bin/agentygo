@@ -86,6 +86,7 @@ func (s *Engine) recordDetachedResult(state core.SessionState) {
 		Reason:           core.StopReasonCancelled,
 		Turns:            state.Turns,
 		CostUSD:          state.Usage.CostUSD,
+		Currency:         state.Usage.Currency,
 		ToolCalls:        state.ToolCalls,
 		InputTokens:      state.Usage.InputTokens,
 		OutputTokens:     state.Usage.OutputTokens,
