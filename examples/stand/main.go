@@ -18,9 +18,6 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-
 	"github.com/trash2bin/agentygo/agent"
 	"github.com/trash2bin/agentygo/core"
 	"github.com/trash2bin/agentygo/llm"
@@ -108,12 +105,7 @@ func newEnv(cfg config) (*env, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load registry: %w", err)
 	}
-	options := []option.RequestOption{option.WithAPIKey(apiKey())}
-	if cfg.baseURL != "" {
-		options = append(options, option.WithBaseURL(cfg.baseURL))
-	}
-	sdkClient := sdk.NewClient(options...)
-	client, err := openai.New(&sdkClient)
+	client, err := openai.NewClient(apiKey(), cfg.baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("openai client: %w", err)
 	}

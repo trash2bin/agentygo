@@ -17,9 +17,6 @@ import (
 	"os"
 	"strings"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-
 	"github.com/trash2bin/agentygo/agent"
 	"github.com/trash2bin/agentygo/core"
 	"github.com/trash2bin/agentygo/llm"
@@ -63,12 +60,7 @@ func run(modelsPath, baseURL, modelID, pool, userID string, noAsk bool, text str
 	if err != nil {
 		return fmt.Errorf("load registry: %w", err)
 	}
-	options := []option.RequestOption{option.WithAPIKey(os.Getenv("OPENAI_API_KEY"))}
-	if baseURL != "" {
-		options = append(options, option.WithBaseURL(baseURL))
-	}
-	sdkClient := sdk.NewClient(options...)
-	client, err := openai.New(&sdkClient)
+	client, err := openai.NewClient(os.Getenv("OPENAI_API_KEY"), baseURL)
 	if err != nil {
 		return fmt.Errorf("openai client: %w", err)
 	}

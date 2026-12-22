@@ -66,7 +66,11 @@ while a verify session in the same process never gets the tool.
 ## Integration
 
 The kernel is a library, so wiring is the whole integration. One error check stands
-in for the rest; every constructor here returns an error.
+in for the rest; every constructor here returns an error. `openai.NewClient` builds
+the SDK client from the API key and base URL — an empty base URL means the
+provider's default endpoint — and leaves retries to the router, because the retry
+policy comes from the registry. `openai.New(*sdk.Client)` stays available when the
+caller needs custom SDK options.
 
 ```go
 mem := store.NewMemory(core.Budget{
@@ -76,8 +80,7 @@ mem := store.NewMemory(core.Budget{
 
 metrics := meter.NewMemory()
 
-sdkClient := sdk.NewClient(option.WithAPIKey(apiKey))
-client, err := openai.New(&sdkClient)
+client, err := openai.NewClient(apiKey, baseURL)
 
 registry, err := llm.LoadRegistry(modelsPath)
 router, err := llm.NewRouter(

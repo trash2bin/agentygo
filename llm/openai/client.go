@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	sdk "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 
 	"github.com/trash2bin/agentygo/core"
@@ -23,6 +25,25 @@ func New(client *sdk.Client) (*Client, error) {
 		return nil, errors.New("OpenAI SDK client is required")
 	}
 	return &Client{sdk: client}, nil
+}
+
+// NewClient builds the SDK client from the API key and base URL; retries stay with the router.
+func NewClient(apiKey, baseURL string) (*Client, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, errors.New("OpenAI API key is required")
+	}
+	options := []option.RequestOption{option.WithAPIKey(apiKey), option.WithMaxRetries(0)}
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL != "" {
+		parsed, err := url.Parse(baseURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, errors.New("OpenAI base URL must be an absolute http(s) URL")
+		}
+		options = append(options, option.WithBaseURL(baseURL))
+	}
+	sdkClient := sdk.NewClient(options...)
+	return New(&sdkClient)
 }
 
 func (c *Client) Stream(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) (llm.Response, error) {

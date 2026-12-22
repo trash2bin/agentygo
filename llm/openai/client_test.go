@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,5 +503,54 @@ func TestSystemPromptTravelsAsInstructions(t *testing.T) {
 	}
 	if _, ok := bare["instructions"]; ok {
 		t.Fatalf("empty prompt was sent as instructions: %s", empty)
+	}
+}
+
+func TestNewClientValidation(t *testing.T) {
+	if _, err := NewClient("", "https://api.example.invalid/v1"); err == nil || !strings.Contains(err.Error(), "API key") {
+		t.Fatalf("empty key error = %v", err)
+	}
+	if _, err := NewClient("key", "api.example.invalid/v1"); err == nil {
+		t.Fatal("relative base URL accepted")
+	}
+	if _, err := NewClient("key", "://user:secret-marker@bad"); err == nil || strings.Contains(err.Error(), "secret-marker") {
+		t.Fatalf("malformed base URL error = %v", err)
+	}
+	if _, err := NewClient("key", ""); err != nil {
+		t.Fatalf("default base URL rejected: %v", err)
+	}
+}
+
+func TestNewClientUsesBaseURLAndDisablesSDKRetries(t *testing.T) {
+	var requests atomic.Int32
+	var gotPath, gotAuth atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		gotPath.Store(r.URL.Path)
+		gotAuth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"rate limit","type":"rate_limit_error","code":"rate_limit"}}`)
+	}))
+	defer server.Close()
+	client, err := NewClient("test-key", server.URL+"/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Stream(context.Background(), llm.Request{
+		Model:    "gpt-6-luna",
+		Messages: []core.Message{{Role: core.RoleUser, Parts: []core.Part{{Kind: "text", Text: "hello"}}}},
+	}, func(llm.StreamEvent) error { return nil })
+	if err == nil {
+		t.Fatal("HTTP 429 accepted as success")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1: SDK retries must stay off", got)
+	}
+	if path, _ := gotPath.Load().(string); path != "/v1/responses" {
+		t.Fatalf("request path = %q, want configured base URL", path)
+	}
+	if auth, _ := gotAuth.Load().(string); auth != "Bearer test-key" {
+		t.Fatalf("authorization header = %q", auth)
 	}
 }

@@ -48,7 +48,8 @@
 | `agent` | `NewService`, `Dependencies`, `Agent` (включая `State` и `Active`), `InputGuard`, `NilGuard` | единственная точка сборки сессии |
 | `core` | `Message`, `Part`, `Event`, `BudgetEvent`, `WarningCode`, `Session`, `SessionRef`, `SessionState`, `SessionStatus`, `SessionResult`, `StopReason`, `BudgetResource`, `Usage`, `Reply`, `ToolDef`, `ThinkingLevel`, `Interaction`, `InteractionKind`, сентинелы ошибок | общий словарь протокола |
 | `llm` | `LoadRegistry`, `NewRouter`, `Registry` (пулы — секция `pools`), `Client`, `Request`, `Response`, `StreamEvent`, `WithProviderWait`, `ScriptedClient` | маршрутизация и вызов провайдера |
-| `llm/openai`, `llm/nvidia` | `New` | готовые адаптеры провайдеров |
+| `llm/openai` | `New`, `NewClient` | готовый адаптер провайдера |
+| `llm/nvidia` | `New` | готовый адаптер провайдера |
 | `tools` | `ToolProvider` (алиас `core.ToolProvider`), `NewRegistry`, `Register[In,Out]`, `Typed`, `SchemaOf`, `Park`, `ParkOf`, `Provider`, `NewProvider` | тулы потребителя |
 | `store` | интерфейсы хранилищ, `UsageReader`, `SessionIndex`, `NewMemory`, `LoadDefaultBudget` | хранилища, чтение для фронта и их дефолт |
 | `store/filestore` | `Open(cfg)` | прод-хранилище на диске |
@@ -180,9 +181,9 @@ control едет в описании тула (`core.ToolDef.Control`), хенд
   нужно фронту. Удаление или перенос имени — ломающее изменение публичной поверхности,
   отдельным change'ем (возможно, в будущем).
 - `llm.ScriptedClient` — тест-дабл в продакшн-пакете, публичен ради демо-режима приложений.
-- SDK OpenAI повторяет 429 собственными задержками (по умолчанию две попытки), поэтому на
-  этом адаптере ретраи двухслойные: политика ядра и политика SDK. Решение
-  (`option.WithMaxRetries(0)`) меняет поведение и отложено.
+- Ручная сборка адаптера через `llm/openai.New(*sdk.Client)` оставляет политику SDK
+  (включая ретраи) на усмотрение потребителя: готовый `llm/openai.NewClient` выключает
+  ретраи SDK, потому что политика ретраев принадлежит ядру.
 
 ## Requirements
 
